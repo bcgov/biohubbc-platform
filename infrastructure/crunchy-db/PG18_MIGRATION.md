@@ -75,8 +75,21 @@ The Crunchy image has no `roaringbitmap`, so the clusters run an image built fro
    The new cluster requests 5Gi volumes (`values-$ENV.yaml`): one in DEV, two in TEST and PROD. The namespace
    quota is 32Gi. In DEV, confirm 5Gi is free; in TEST and PROD, confirm 10Gi will be free once step A5 has
    released one of the old cluster's volumes. Raise the request before step A6 if the database is over 2Gi.
-2. **Old cluster health.** `oc exec $(primary $OLD) -c database -- patronictl list` shows a running leader and
-   streaming replicas.
+2. **Old cluster health and access.** `oc exec $(primary $OLD) -c database -- patronictl list` shows a running
+   leader and streaming replicas. The migration copies access exactly, gaps included, so check that
+   `biohub_api` can use every table it should before copying it. This returns no rows apart from `migration`,
+   `migration_lock` and `spatial_ref_sys`:
+   ```bash
+   oc exec -i $(primary $OLD) -c database -- psql -d $OLD -At <<'SQL'
+   SELECT schemaname, tablename FROM pg_tables
+   WHERE schemaname IN ('biohub', 'public')
+     AND NOT (has_table_privilege('biohub_api', format('%I.%I', schemaname, tablename), 'SELECT')
+          AND has_table_privilege('biohub_api', format('%I.%I', schemaname, tablename), 'INSERT')
+          AND has_table_privilege('biohub_api', format('%I.%I', schemaname, tablename), 'UPDATE')
+          AND has_table_privilege('biohub_api', format('%I.%I', schemaname, tablename), 'DELETE'));
+   SQL
+   ```
+   Grant anything it lists on the old cluster first, so the copy has it too.
 3. **Full backup** of the old cluster, and note its label:
    ```bash
    oc exec $OLD-repo-host-0 -c pgbackrest -- pgbackrest backup --stanza=db --repo=2 --type=full
@@ -137,25 +150,16 @@ The Crunchy image has no `roaringbitmap`, so the clusters run an image built fro
    oc logs -f job/biohub-platform-db-migration
    oc get job biohub-platform-db-migration -o jsonpath='{.status.succeeded}'   # 1
    ```
-3. **Verify.** Run each query on both clusters (swap `$OLD` for `$NEW`) and diff the output.
-   - Row counts per table:
-     ```bash
-     oc exec -i $(primary $OLD) -c database -- psql -d $OLD -At <<'SQL' > counts-old.txt
-     SELECT format('SELECT %L, count(*) FROM %I.%I', schemaname || '.' || tablename, schemaname, tablename)
-     FROM pg_tables WHERE schemaname = 'biohub' ORDER BY 1 \gexec
-     SQL
-     ```
-   - `SELECT postgis_full_version()` reports PostGIS 3.6 on the new cluster.
-   - Grants: this returns no rows on the new cluster apart from `migration`, `migration_lock` and
-     `spatial_ref_sys`:
-     ```sql
-     SELECT schemaname, tablename FROM pg_tables
-     WHERE schemaname IN ('biohub', 'public')
-       AND NOT (has_table_privilege('biohub_api', format('%I.%I', schemaname, tablename), 'SELECT')
-            AND has_table_privilege('biohub_api', format('%I.%I', schemaname, tablename), 'INSERT')
-            AND has_table_privilege('biohub_api', format('%I.%I', schemaname, tablename), 'UPDATE')
-            AND has_table_privilege('biohub_api', format('%I.%I', schemaname, tablename), 'DELETE'));
-     ```
+3. **Check the job's comparison.** The job ends by comparing the two databases, and fails if anything
+   differs. It compares every owner, table, column, schema, function and type privilege, default privilege,
+   database privilege, role attribute, role setting (`search_path`, `statement_timeout`) and role membership,
+   plus every table's exact row count. A pass ends with:
+   ```text
+   Match: <n> access-control entries and <n> tables' row counts are identical.
+   ```
+   A difference prints as a diff (`<` old database, `>` new database) and the job exits 1. The apps still point
+   at the old cluster then, so stop and fix it; nothing users see has changed. Then confirm by hand that
+   `SELECT postgis_full_version()` on the new database reports PostGIS 3.6.
 
 ## C. Switch the apps
 
