@@ -1,5 +1,5 @@
 import SQL from 'sql-template-strings';
-import { SECURITY_SCOPE_ANCHOR_BATCH_SIZE } from '../../constants/security';
+import { SECURITY_SCOPE_ANCHOR_BATCH_SIZE, SECURITY_SCOPE_LOCK_TIMEOUT } from '../../constants/security';
 import { getKnex } from '../../database/db';
 import { ApiExecuteSQLError } from '../../errors/api-error';
 import { PolicyEffect } from '../../models/policy-statement';
@@ -713,6 +713,24 @@ export class SecurityScopeRepository extends BaseRepository {
   }
 
   /**
+   * Limit how long the rest of this transaction waits for a row lock, to `SECURITY_SCOPE_LOCK_TIMEOUT`.
+   *
+   * Run by a request before it locks scope rows for a write to their feature bitmaps. A bitmap build
+   * holds a scope's row for the whole build, so without a limit the request would wait for it, past
+   * the gateway's timeout, and then commit with nobody listening. With the limit, the lock statement
+   * fails with `55P03` (lock_not_available), which the connection reports as a conflict (409) the
+   * caller can retry.
+   *
+   * `SET LOCAL` lasts until the transaction ends, so every later lock wait in it is bounded too.
+   *
+   * @returns {Promise<void>}
+   * @memberof SecurityScopeRepository
+   */
+  async setScopeLockTimeout(): Promise<void> {
+    await this.connection.query(`SET LOCAL lock_timeout = '${SECURITY_SCOPE_LOCK_TIMEOUT}'`);
+  }
+
+  /**
    * Lock the row of every security scope whose URN matches a submission — the scopes naming it and the
    * wildcard scopes — for a write to their feature bitmaps, until the transaction ends.
    *
@@ -787,9 +805,10 @@ export class SecurityScopeRepository extends BaseRepository {
    * bitmap build, or another request giving the same scope to a team. A scope a team already holds
    * is not locked.
    *
-   * Rows are locked in `security_scope_id` order within one call. A caller that locks for several
-   * policies in one transaction takes locks across calls in the order it makes them, so it can
-   * still deadlock with another writer of the same rows; PostgreSQL then aborts one of the two.
+   * Rows are locked in `security_scope_id` order, the order every other writer of these rows uses
+   * ({@link lockSecurityScopesForSubmissionFeatureIdsUpdate}). A request must lock all its scopes in
+   * one call: locking for one policy and then another takes the rows out of that order and can
+   * deadlock with another writer.
    *
    * @param {string[]} securityScopeIds Security scope identifiers to check.
    * @returns {Promise<SecurityScopeId[]>} The locked scopes: those no team held when the statement ran.

@@ -92,11 +92,13 @@ export class TeamPolicyService extends DBService {
 
     // Materialize the access cache for newly created team-policy associations.
     // Pre-existing policies already had their cache rows materialized on first creation.
-    for (const policyId of policyIdsToCreate) {
-      const materialized = await this.securityScopeService.materializePolicyStatementScopes(policyId);
-      if (materialized) {
-        await this.securityScopeService.grantTeamAccessForPolicy(teamId, policyId);
-      }
+    // All the new policies go in one call, so their scopes are locked once, in one order.
+    const materializedPolicyIds = await this.securityScopeService.materializeStatementScopesForPolicies(
+      policyIdsToCreate
+    );
+
+    for (const policyId of materializedPolicyIds) {
+      await this.securityScopeService.grantTeamAccessForPolicy(teamId, policyId);
     }
 
     return createdTeamPolicies;

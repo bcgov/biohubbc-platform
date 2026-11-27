@@ -141,18 +141,50 @@ export class SecurityScopeService extends DBService {
    *   had no active ALLOW statements (gate-filtered or not approved)
    */
   async materializePolicyStatementScopes(policyId: string): Promise<boolean> {
-    const statements = await this.securityScopeRepository.findActiveAllowStatementsForApprovedPolicy(policyId);
+    const materializedPolicyIds = await this.materializeStatementScopesForPolicies([policyId]);
 
-    if (statements.length === 0) {
-      return false;
+    return materializedPolicyIds.has(policyId);
+  }
+
+  /**
+   * Materialize the policy-wide access-cache rows for the ALLOW statements of several policies, in
+   * one pass: {@link materializePolicyStatementScopes} for a request that links more than one policy.
+   *
+   * The scopes of every policy are locked in a single statement, in `security_scope_id` order. A
+   * request that locked for one policy and then the next would take the rows out of that order and
+   * could deadlock with another writer of the same rows. A scope shared by two of the policies is
+   * cleared and queued once.
+   *
+   * @param policyIds UUIDs of the policies whose ALLOW statements should be materialized
+   * @returns The policies whose statement scopes were materialized: those that are approved and
+   *   have at least one active ALLOW statement
+   */
+  async materializeStatementScopesForPolicies(policyIds: string[]): Promise<Set<string>> {
+    const materializedPolicyIds = new Set<string>();
+    const scopeIds = new Set<string>();
+
+    for (const policyId of policyIds) {
+      const statements = await this.securityScopeRepository.findActiveAllowStatementsForApprovedPolicy(policyId);
+
+      if (statements.length > 0) {
+        materializedPolicyIds.add(policyId);
+      }
+
+      for (const statement of statements) {
+        scopeIds.add(statement.security_scope_id);
+      }
+    }
+
+    if (scopeIds.size === 0) {
+      return materializedPolicyIds;
     }
 
     // A scope no team holds has had no bitmap refresh while it was unheld. Clear its bitmap before the
     // caller grants it, so it grants nothing until the build queued below has run.
     // The lock and the clear are two statements: the clear re-checks for holders after the lock is held.
-    const unheldScopes = await this.securityScopeRepository.lockUnheldSecurityScopesForFeatureIdsUpdate(
-      statements.map((statement) => statement.security_scope_id)
-    );
+    // The request waits a bounded time for the rows: a bitmap build holds a scope's row for the whole build.
+    await this.securityScopeRepository.setScopeLockTimeout();
+    const unheldScopes = await this.securityScopeRepository.lockUnheldSecurityScopesForFeatureIdsUpdate([...scopeIds]);
 
     if (unheldScopes.length > 0) {
       await this.securityScopeRepository.updateUnheldSecurityScopeFeatureIdsToNull(
@@ -160,18 +192,18 @@ export class SecurityScopeService extends DBService {
       );
     }
 
-    for (const statement of statements) {
+    for (const securityScopeId of scopeIds) {
       await SecurityScopeService.dependencies.publishComputeScopeAnchorsJob(this.connection, {
-        securityScopeId: statement.security_scope_id,
+        securityScopeId,
         submissionId: null
       });
       await SecurityScopeService.dependencies.publishComputeScopeFeatureBitmapJob(this.connection, {
-        securityScopeId: statement.security_scope_id,
+        securityScopeId,
         submissionId: null
       });
     }
 
-    return true;
+    return materializedPolicyIds;
   }
 
   /**
@@ -439,6 +471,9 @@ export class SecurityScopeService extends DBService {
   async revokeSubmissionFromScopeFeatureBitmaps(submissionId: number): Promise<void> {
     const lockedScopeIds = new Set<string>();
     let lockedNewScope = true;
+
+    // The request waits a bounded time for the rows: a bitmap build holds a scope's row for the whole build.
+    await this.securityScopeRepository.setScopeLockTimeout();
 
     while (lockedNewScope) {
       const scopes = await this.securityScopeRepository.lockSecurityScopesForSubmissionFeatureIdsUpdate(submissionId);
