@@ -2,10 +2,13 @@ import chai, { expect } from 'chai';
 import { describe } from 'mocha';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
-import { createSubmissionDownload } from '.';
+import { createSubmissionDownload, POST } from '.';
 import { getMockDBConnection, getRequestHandlerMocks } from '../../../../__mocks__/db';
+import { getOperationHandler } from '../../../../__mocks__/operation';
 import * as db from '../../../../database/db';
 import { ApiNotFoundError } from '../../../../errors/api-error';
+import { HTTP403 } from '../../../../errors/http-error';
+import { authorizationDependencies } from '../../../../request-handlers/security/authorization';
 import { DownloadService } from '../../../../services/download/download-service';
 import { UserService } from '../../../../services/user-service';
 
@@ -21,7 +24,6 @@ describe('paths/submission/{submissionId}/download', () => {
       const dbConnectionObj = getMockDBConnection({ systemUserId: () => 42 });
       sinon.stub(db.dbDependencies, 'getDBConnection').returns(dbConnectionObj);
       sinon.stub(UserService.prototype, 'getUserById').resolves({} as any);
-      const apiUserStub = sinon.stub(db.dbDependencies, 'getAPIUserDBConnection');
       const createStub = sinon
         .stub(DownloadService.prototype, 'createSubmissionDownloadRequest')
         .resolves({ download_id: 'download-uuid-auth' });
@@ -32,33 +34,10 @@ describe('paths/submission/{submissionId}/download', () => {
 
       await createSubmissionDownload()(mockReq, mockRes, mockNext);
 
-      // Authenticated requests run on the user's connection, never the shared API-user one.
-      expect(apiUserStub).to.not.have.been.called;
       expect(createStub).to.have.been.calledOnceWithExactly({ submissionId: 14, requestedBy: 42 });
       expect(mockRes.statusValue).to.equal(201);
       expect(mockRes.jsonValue).to.have.property('download_id', 'download-uuid-auth');
       expect(mockRes.jsonValue.download_url).to.match(/\/api\/download\/download-uuid-auth$/);
-    });
-
-    it('runs anonymously with requestedBy null', async () => {
-      const dbConnectionObj = getMockDBConnection();
-      const apiUserStub = sinon.stub(db.dbDependencies, 'getAPIUserDBConnection').returns(dbConnectionObj);
-      const dbConnStub = sinon.stub(db.dbDependencies, 'getDBConnection');
-      const createStub = sinon
-        .stub(DownloadService.prototype, 'createSubmissionDownloadRequest')
-        .resolves({ download_id: 'download-uuid-anon' });
-
-      const { mockReq, mockRes, mockNext } = getRequestHandlerMocks();
-      mockReq.keycloak_token = undefined as any;
-      mockReq.params = { submissionId: '14' };
-
-      await createSubmissionDownload()(mockReq, mockRes, mockNext);
-
-      // Anonymous requests run on the shared API-user connection, so the export holds only unsecured features.
-      expect(apiUserStub).to.have.been.calledOnce;
-      expect(dbConnStub).to.not.have.been.called;
-      expect(createStub).to.have.been.calledOnceWithExactly({ submissionId: 14, requestedBy: null });
-      expect(mockRes.statusValue).to.equal(201);
     });
 
     it('rolls back, releases, and propagates when the service throws', async () => {
@@ -86,6 +65,42 @@ describe('paths/submission/{submissionId}/download', () => {
         expect(rollbackStub).to.have.been.calledOnce;
         expect(releaseStub).to.have.been.calledOnce;
       }
+    });
+  });
+
+  describe('POST authorization', () => {
+    it("authorizes only the submission's team", async () => {
+      sinon.stub(authorizationDependencies, 'authorizeRequest').resolves(true);
+      const { mockReq, mockRes, mockNext } = getRequestHandlerMocks();
+      mockReq.params = { submissionId: '14' };
+
+      await getOperationHandler(POST, 0)(mockReq, mockRes, mockNext);
+
+      expect(mockReq.authorization_scheme).to.eql({
+        and: [{ discriminator: 'Team', entity: 'submission', submissionId: 14 }]
+      });
+      expect(mockNext).to.have.been.calledOnce;
+    });
+
+    it('rejects users outside the submission team before creating a download', async () => {
+      sinon.stub(authorizationDependencies, 'authorizeRequest').resolves(false);
+      const createStub = sinon.stub(DownloadService.prototype, 'createSubmissionDownloadRequest');
+      const { mockReq, mockRes, mockNext } = getRequestHandlerMocks();
+      mockReq.params = { submissionId: '14' };
+
+      try {
+        await getOperationHandler(POST, 0)(mockReq, mockRes, mockNext);
+        expect.fail('Expected authorization failure');
+      } catch (error_) {
+        expect(error_).to.be.instanceOf(HTTP403);
+      }
+
+      expect(mockNext).not.to.have.been.called;
+      expect(createStub).not.to.have.been.called;
+    });
+
+    it('documents bearer authentication only, with no anonymous access', () => {
+      expect(POST.apiDoc?.security).to.eql([{ Bearer: [] }]);
     });
   });
 });
