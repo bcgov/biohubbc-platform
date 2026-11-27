@@ -218,7 +218,8 @@ describe('TeamAuthorizationRepository', () => {
           expect(sql).to.include('successor.submission_id = chain.submission_id');
           expect(sql).to.include('submission_feature_closure');
           expect(sql).to.include('rb_contains');
-          expect(sql).to.include('rb_or_agg');
+          expect(sql).to.match(/^with "caller_grants" as materialized \(/);
+          expect(sql.match(/rb_or_agg/g) || []).to.have.lengthOf(1);
           expect(sql).to.not.include('security_scope_anchor');
           expect(sql).to.include('with recursive historical_ancestry');
           expect(sql).to.include('and not (sf.record_effective_date <= now()');

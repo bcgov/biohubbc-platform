@@ -13,7 +13,7 @@ import {
   isAndEqualityExpression
 } from './expression-predicate-sql';
 import { applySearchQueryOptions } from './search-feature-pagination-sql';
-import { buildSecurityFilter, callerGrantedFeatureIds, isSubmissionFeatureCurrent } from './sql-fragments';
+import { buildCallerGrantsQuery, buildSecurityFilter, isSubmissionFeatureCurrent } from './sql-fragments';
 
 /**
  * Pure SQL builders that compile an expression tree into Knex
@@ -133,6 +133,9 @@ export function buildBroadFeatureTypeSubquery(
   if (securityFilter) {
     query = query.whereRaw(securityFilter);
   }
+  if (systemUserId) {
+    query = query.withMaterialized('caller_grants', buildCallerGrantsQuery(knex, systemUserId));
+  }
 
   applySearchQueryOptions(query, 'sf', options);
 
@@ -158,7 +161,14 @@ export function buildBroadFeatureTypeCountSubquery(
   const knex = getKnex();
   const denied = buildDeniedEvidenceFeatureIdsQuery(knex, systemUserId);
 
+  // `denied` reads caller_grants, so caller_grants is declared first.
   return knex
+    .queryBuilder()
+    .modify((query) => {
+      if (systemUserId !== null) {
+        query.withMaterialized('caller_grants', buildCallerGrantsQuery(knex, systemUserId));
+      }
+    })
     .with('denied', denied)
     .from('submission_feature as sf')
     .select('sf.submission_feature_id')
@@ -217,7 +227,14 @@ export function buildExpressionTreeCountFeatureIdsSubquery(
   const denied = buildDeniedEvidenceFeatureIdsQuery(knex, systemUserId);
   const matchingAnchors = buildCountClauseAnchorIdsQuery(expression, anchorFeatureType, knex);
 
+  // `denied` reads caller_grants, so caller_grants is declared first.
   return knex
+    .queryBuilder()
+    .modify((query) => {
+      if (systemUserId !== null) {
+        query.withMaterialized('caller_grants', buildCallerGrantsQuery(knex, systemUserId));
+      }
+    })
     .with('denied', denied)
     .from(matchingAnchors.as('matching_anchors'))
     .select('matching_anchors.submission_feature_id')
@@ -537,8 +554,8 @@ function buildAndEqualityAnchorIdsQuery(
  *
  * Count estimates deliberately start from the sparse active-security set rather than applying the
  * result-path security predicate to every evidence row. For a signed-in caller the secured set is
- * filtered to the ids that are not in the caller's scope bitmap union (`callerGrantedFeatureIds`),
- * which is built once for the statement; a NULL union denies every secured id. The result path remains
+ * filtered to the ids that are not in the caller's scope bitmap union (the `caller_grants` CTE, which
+ * the query that uses this one declares); a NULL union denies every secured id. The result path remains
  * authoritative and fail-closed; this estimate omits closure self-loop eligibility so historical or
  * not-yet-closed evidence may make the displayed approximate total high.
  */
@@ -552,9 +569,9 @@ function buildDeniedEvidenceFeatureIdsQuery(knex: Knex, systemUserId: number | n
   return knex
     .from(secured.as('secured'))
     .select('secured.submission_feature_id')
-    .whereRaw(`NOT COALESCE(rb_contains(${callerGrantedFeatureIds()}, secured.submission_feature_id), false)`, [
-      systemUserId
-    ]);
+    .whereRaw(
+      'NOT COALESCE(rb_contains((SELECT feature_ids FROM caller_grants), secured.submission_feature_id), false)'
+    );
 }
 
 /** Builds feature IDs affected by currently enforcing security assignments. */
@@ -633,6 +650,10 @@ function buildExpressionTargetIdsQuery(
   const anchorSecurityFilter = buildSecurityFilter(knex, systemUserId, 'anchor_sf.submission_feature_id');
   if (anchorSecurityFilter) {
     query.whereRaw(anchorSecurityFilter);
+  }
+  // Declared once on the anchor query; the evidence filters nested in the expression clauses read the same CTE.
+  if (systemUserId) {
+    query.withMaterialized('caller_grants', buildCallerGrantsQuery(knex, systemUserId));
   }
 
   applySearchQueryOptions(query, 'anchor_sf', options);

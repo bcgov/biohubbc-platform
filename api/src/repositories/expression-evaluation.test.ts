@@ -630,13 +630,59 @@ describe('expression-evaluation', () => {
     it('removes the denied set once from current features', () => {
       const sql = buildBroadFeatureTypeCountSubquery('fish', 42).toString();
 
-      expect(sql).to.include('with "denied" as');
+      // caller_grants is declared before denied, which reads it.
+      expect(sql).to.match(/^with "caller_grants" as materialized \([\s\S]*\), "denied" as \(/);
+      expect(sql.match(/rb_or_agg/g)).to.have.length(1);
       expect(sql).to.include('from "submission_feature" as "sf"');
       expect(sql).to.include('sf.successor_submission_feature_id IS NULL');
       expect(sql).to.include('denied.submission_feature_id = sf.submission_feature_id');
       expect(sql).to.include('rb_contains');
       expect(sql).to.not.include('security_scope_anchor');
       expect(sql).to.not.include('self_closure');
+    });
+  });
+
+  describe('caller_grants declaration', () => {
+    const twoCrossTypePredicates: NormalizedExpressionTree = {
+      type: 'expression',
+      operator: 'AND',
+      clauses: [
+        normalizedPredicate(47, null, { type: 'number', operator: 'GreaterThan', value: 5 }),
+        normalizedPredicate(48, null, { type: 'number', operator: 'LessThan', value: 10 })
+      ]
+    };
+
+    it('builds the caller union once for a signed-in expression search, however many filters read it', () => {
+      const sql = buildExpressionTreeFeatureIdsSubquery('survey', twoCrossTypePredicates, 42).toString();
+
+      expect(sql).to.match(/^with "caller_grants" as materialized \(/);
+      expect(sql.match(/rb_or_agg/g)).to.have.length(1);
+      // Anchor filter plus a forward and a reverse evidence filter per predicate.
+      expect(sql.match(/\(SELECT feature_ids FROM caller_grants\)/g)).to.have.length(5);
+      expect(sql.match(/caller_tm\.system_user_id = 42/g)).to.have.length(1);
+    });
+
+    it('declares caller_grants once for a signed-in broad search', () => {
+      const sql = buildBroadFeatureTypeSubquery('survey', 42).toString();
+
+      expect(sql).to.match(/^with "caller_grants" as materialized \(/);
+      expect(sql.match(/rb_or_agg/g)).to.have.length(1);
+    });
+
+    it('declares no caller_grants for anonymous or internal callers', () => {
+      const queries = [
+        buildExpressionTreeFeatureIdsSubquery('survey', twoCrossTypePredicates, null),
+        buildExpressionTreeFeatureIdsSubquery('survey', twoCrossTypePredicates, undefined),
+        buildUnfilteredExpressionTreeFeatureIdsSubquery('survey', twoCrossTypePredicates),
+        buildBroadFeatureTypeSubquery('survey', null),
+        buildBroadFeatureTypeSubquery('survey', undefined),
+        buildBroadFeatureTypeCountSubquery('survey', null),
+        buildExpressionTreeCountFeatureIdsSubquery('survey', twoCrossTypePredicates, null)
+      ];
+
+      for (const query of queries) {
+        expect(query.toString()).to.not.include('caller_grants');
+      }
     });
   });
 
@@ -791,7 +837,9 @@ describe('expression-evaluation', () => {
       expect(sql).to.include('submission_feature_security');
       expect(sql).to.include('security_closure');
       expect(sql).to.include('rb_contains');
-      expect(sql).to.include('rb_or_agg(caller_scope.feature_ids)');
+      expect(sql).to.match(/^with "caller_grants" as materialized \(/);
+      expect(sql.match(/rb_or_agg\(caller_scope\.feature_ids\)/g)).to.have.length(1);
+      expect(sql).to.include('rb_contains((SELECT feature_ids FROM caller_grants), secured.submission_feature_id)');
       expect(sql).to.not.include('security_scope_anchor');
       expect(sql).to.include('team_security_scope');
       expect(sql).to.include('FROM team_member caller_tm');

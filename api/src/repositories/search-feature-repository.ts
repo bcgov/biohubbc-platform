@@ -21,6 +21,7 @@ import { ApiCursorPaginationOptions, ApiPaginationOptions } from '../zod-schema/
 import { BaseRepository } from './base-repository';
 import { dependencies as expressionEvaluation } from './expression-evaluation';
 import {
+  buildCallerGrantsQuery,
   codePropertyValueJson,
   featureReferencePropertyValueJson,
   isAccessibleToUser,
@@ -352,7 +353,9 @@ export class SearchFeatureRepository extends BaseRepository {
     // secured here, so isAccessibleToUser falls through to its scope-bitmap branch.
     // Anonymous context: every secured match is hidden.
     if (securityContext.type === 'user') {
-      existsQuery.whereRaw(`NOT ${isAccessibleToUser('sf.submission_feature_id')}`, [securityContext.systemUserId]);
+      existsQuery
+        .withMaterialized('caller_grants', buildCallerGrantsQuery(knex, securityContext.systemUserId))
+        .whereRaw(`NOT ${isAccessibleToUser('sf.submission_feature_id')}`);
     }
 
     const response = await this.connection.knex(existsQuery);

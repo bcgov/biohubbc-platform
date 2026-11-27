@@ -540,7 +540,9 @@ describe('SearchFeatureRepository', () => {
       expect(sql).to.match(/NOT \(\s*-- Branch 1/);
       expect(sql).to.include('team_member');
       expect(sql).to.include('rb_contains');
-      expect(sql).to.include('rb_or_agg');
+      expect(sql).to.match(/^with "caller_grants" as materialized \(/);
+      expect(sql.match(/rb_or_agg/g)).to.have.length(1);
+      expect(sql).to.include('caller_tm.system_user_id = 42');
       expect(sql).to.not.include('security_scope_anchor');
       // "unfiltered" drops only the access/security filter, never search-result eligibility.
       expect(sql).to.include('sfc.source_submission_feature_id = sf.submission_feature_id');

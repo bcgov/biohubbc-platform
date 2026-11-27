@@ -196,24 +196,31 @@ export function isEffectivelySecured(featureIdExpr: string): string {
 }
 
 /**
- * The union of the feature-id bitmaps of every scope the caller's active teams hold.
+ * Body of the `caller_grants` CTE: the union of the feature-id bitmaps of every scope the caller's active teams hold,
+ * as a single row with one `feature_ids` column.
+ *
+ * A query that applies {@link isAccessibleToUser} (directly or through {@link buildSecurityFilter}) for a signed-in
+ * caller must declare this as `caller_grants AS MATERIALIZED (...)`. The CTE is visible to every subquery nested in
+ * the query that declares it, so the union is built once per query that declares `caller_grants`, however many
+ * times the check appears inside it. A query that applies the check without declaring the CTE fails with
+ * "relation caller_grants does not exist"; it never grants access.
  *
  * The caller's scopes are reached through `team_member` -> `team` -> `team_security_scope`, with the end-date checks
  * on the membership and the team. A scope is read once however many of the caller's teams hold it.
  *
- * The subquery references no outer row, so PostgreSQL builds the union once per place the fragment appears in a
- * statement (an InitPlan), never once per candidate feature.
+ * `rb_or_agg` skips NULL bitmaps. `feature_ids` is NULL when the caller holds no scope, or only scopes whose bitmap
+ * has never been built. A null `systemUserId` matches no membership, so it also yields NULL.
  *
- * `rb_or_agg` skips NULL bitmaps. The result is NULL when the caller holds no scope, or only scopes whose bitmap has
- * never been built.
+ * The aliases carry the `caller_` prefix so they cannot capture an alias of the query the CTE is declared in.
  *
- * The fragment's aliases carry the `caller_` prefix so they cannot capture an alias of the query it is placed in.
- *
- * @returns Scalar subquery SQL (a `roaringbitmap`, or NULL) with a single `?` placeholder for `systemUserId`.
+ * @param knex - Knex instance
+ * @param systemUserId - The authenticated user's ID, or null for anonymous.
+ * @returns Raw `SELECT` returning one row (`feature_ids`: a `roaringbitmap`, or NULL), bound to `systemUserId`.
  */
-export function callerGrantedFeatureIds(): string {
-  return `(
-    SELECT rb_or_agg(caller_scope.feature_ids)
+export function buildCallerGrantsQuery(knex: Knex, systemUserId: number | null): Knex.Raw {
+  return knex.raw(
+    `
+    SELECT rb_or_agg(caller_scope.feature_ids) AS feature_ids
     FROM security_scope caller_scope
     WHERE caller_scope.security_scope_id IN (
       SELECT caller_tss.security_scope_id
@@ -222,10 +229,11 @@ export function callerGrantedFeatureIds(): string {
         ON caller_team.team_id = caller_tm.team_id
         AND caller_team.record_end_date IS NULL
       JOIN team_security_scope caller_tss ON caller_tss.team_id = caller_tm.team_id
-      WHERE caller_tm.system_user_id = ?  -- bound by caller
+      WHERE caller_tm.system_user_id = ?
         AND caller_tm.record_end_date IS NULL
-    )
-  )`;
+    )`,
+    [systemUserId]
+  );
 }
 
 /**
@@ -233,12 +241,14 @@ export function callerGrantedFeatureIds(): string {
  * A feature is accessible when either:
  *
  * 1. The feature is NOT effectively secured (no enforcing security assignment in its closure ancestry), OR
- * 2. The feature's id is in the caller's bitmap union ({@link callerGrantedFeatureIds}) AND the feature has its
- *    closure self-loop.
+ * 2. The feature's id is in the caller's bitmap union (the `caller_grants` CTE, {@link buildCallerGrantsQuery}) AND
+ *    the feature has its closure self-loop.
  *
- * Returns a parenthesised boolean SQL expression with a single `?` placeholder for `systemUserId`.
+ * Returns a parenthesised boolean SQL expression with zero `?` placeholders. It reads `caller_grants`, which the
+ * query it is placed in (or a query that one is nested in) must declare.
  *
- * - The union is built once per place this fragment appears in a statement, not once per candidate.
+ * - The union is built once per query that declares `caller_grants`, not once per place this fragment appears and
+ *   not once per candidate.
  * - A NULL union (no scopes, or only scopes whose bitmap was never built) grants nothing.
  * - The self-loop probe keeps a granted feature whose closure is not built hidden. Not every reader probes the
  *   candidate's self-loop itself, so the check lives here. It is a primary-key probe.
@@ -265,7 +275,7 @@ export function isAccessibleToUser(featureIdExpr: string): string {
     NOT ${isEffectivelySecured(featureIdExpr)}
     -- Branch 2: the feature's id is in the caller's bitmap union, and the feature has its closure self-loop
     OR (
-      COALESCE(rb_contains(${callerGrantedFeatureIds()}, ${featureIdExpr}), false)
+      COALESCE(rb_contains((SELECT feature_ids FROM caller_grants), ${featureIdExpr}), false)
       AND EXISTS (
         SELECT 1
         FROM submission_feature_closure granted_ready
@@ -290,9 +300,10 @@ export function isAccessibleToUser(featureIdExpr: string): string {
  *   closure snapshot has a currently enforcing security assignment.
  * - `isAccessibleToUser` — tests the candidate's id against the caller's bitmap union.
  *
- * The union is built once per place the filter appears in a statement; each candidate then costs a couple of
- * primary-key closure probes and one in-memory bitmap test — cost is O(candidates), not O(features in scope)
- * and not O(scopes the caller holds).
+ * For a signed-in caller the filter reads the `caller_grants` CTE, which the query that owns the filter must declare
+ * from {@link buildCallerGrantsQuery}. The union is built once per query that declares `caller_grants`; each
+ * candidate then costs a couple of primary-key closure probes and one in-memory bitmap test — cost is
+ * O(candidates), not O(features in scope) and not O(scopes the caller holds).
  *
  * A bitmap is a computed cache the filter trusts; see `isAccessibleToUser` for what a stale id grants and until when.
  *
@@ -303,7 +314,7 @@ export function isAccessibleToUser(featureIdExpr: string): string {
  * @param systemUserId - The authenticated user's ID, or null for anonymous, or undefined
  *   for internal callers that should not be security-filtered.
  * @param submissionFeatureIdColumn - Fully-qualified candidate feature id column.
- * @returns Raw SQL fragment for WHERE clause, or null if no filtering needed.
+ * @returns Raw SQL fragment for WHERE clause with no bindings, or null if no filtering needed.
  */
 export function buildSecurityFilter(
   knex: Knex,
@@ -320,7 +331,7 @@ export function buildSecurityFilter(
   }
 
   // Authenticated: feature is unsecured OR its id is in the caller's scope bitmap union
-  return knex.raw(`${isAccessibleToUser(submissionFeatureIdColumn)}`, [systemUserId]);
+  return knex.raw(isAccessibleToUser(submissionFeatureIdColumn));
 }
 
 /**
