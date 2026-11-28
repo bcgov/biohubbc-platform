@@ -151,3 +151,27 @@ export const AdminSubmissionPaginatedListResponseSchema: OpenAPIV3.SchemaObject 
     pagination: paginationResponseSchema
   }
 };
+
+/** One page of a submission's or an upload's features. */
+export const SubmissionFeatureListResponseSchema: OpenAPIV3.SchemaObject = {
+  type: 'object',
+  required: ['features', 'pagination'],
+  additionalProperties: false,
+  properties: {
+    features: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['submission_id', 'submission_feature_id', 'feature_type_name', 'feature_type_id'],
+        additionalProperties: false,
+        properties: {
+          submission_id: { type: 'integer', minimum: 1 },
+          submission_feature_id: { type: 'integer', minimum: 1 },
+          feature_type_name: { type: 'string' },
+          feature_type_id: { type: 'integer', minimum: 1 }
+        }
+      }
+    },
+    pagination: paginationResponseSchema
+  }
+};
