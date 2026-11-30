@@ -1,7 +1,7 @@
 import Chip from '@mui/material/Chip';
 import Typography from '@mui/material/Typography';
 import { GridColDef } from '@mui/x-data-grid';
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import CustomDataGrid from 'components/data-grid/CustomDataGrid';
 import { PageSection } from 'components/section/PageSection';
 import { DATE_FORMAT } from 'constants/dateTimeFormats';
@@ -18,6 +18,7 @@ import { ISubmissionUploadResponse } from 'interfaces/useSubmissionsApi.interfac
 import { useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { getFormattedDate } from 'utils/Utils';
+import { keepPreviousDataWithin } from 'utils/query-client';
 import { submissionQueryKeys } from 'utils/query-keys/submission-query-keys';
 
 interface PortalSubmissionUploadsProps {
@@ -42,7 +43,7 @@ export const PortalSubmissionUploads = ({ submissionId, submissionUuid }: Portal
   const query = useQuery({
     queryKey: submissionQueryKeys.uploads(submissionId, grid.apiPagination),
     queryFn: ({ signal }) => api.submissions.listSubmissionUploads(submissionUuid, grid.apiPagination, { signal }),
-    placeholderData: keepPreviousData
+    placeholderData: keepPreviousDataWithin(submissionQueryKeys.submission(submissionId))
   });
   const columns = useMemo<GridColDef<ISubmissionUploadResponse>[]>(
     () => [

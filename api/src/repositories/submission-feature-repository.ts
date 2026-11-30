@@ -223,7 +223,9 @@ export class SubmissionFeatureRepository extends BaseRepository {
    * Current security metadata comes from the optimized closure path. Because the closure contains only current
    * features, security metadata for any other feature uses a minimal walk of its immutable parent links. Only the
    * relationship graph is historical: security assignments are evaluated as they exist now. The recursive CTE is seeded
-   * only for a specific non-current ID, so current point reads remain closure-backed and perform no parent traversal.
+   * only for a specific non-current ID, so current point reads remain closure-backed and perform no parent traversal. An
+   * unreviewed feature has no effective date, which makes the current predicate null, so the seed treats null as not
+   * current.
    * Bulk feature reads must never reuse this point-read query.
    *
    * @param {'JOIN LATERAL' | 'LEFT JOIN LATERAL'} terminalJoin `JOIN LATERAL` requires the feature to still resolve to a
@@ -286,7 +288,7 @@ export class SubmissionFeatureRepository extends BaseRepository {
             ARRAY[historical.submission_feature_id]::integer[] AS path
           FROM submission_feature historical
           WHERE historical.submission_feature_id = sf.submission_feature_id
-            AND NOT (${isSubmissionFeatureCurrent('sf')})
+            AND NOT COALESCE((${isSubmissionFeatureCurrent('sf')}), false)
 
           UNION ALL
 

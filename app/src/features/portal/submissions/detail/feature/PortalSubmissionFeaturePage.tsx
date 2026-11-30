@@ -55,18 +55,8 @@ export const PortalSubmissionFeaturePage = () => {
   const submissionUploadId = new URLSearchParams(location.search).get(URL_PARAMS.UPLOAD);
   const submissionSearch = submissionUploadId ? '?tab=uploads' : location.search;
   const pathResolvers = useMemo(
-    () => ({
-      ...buildSubmissionPropertyValuePathResolvers('/portal/submission', location.search),
-      // The query string describes this submission, so it is not carried to a feature of another one.
-      getSubmissionFeaturePath: (referencedSubmissionId: number, referencedFeatureId: number) =>
-        buildSubmissionFeaturePath(
-          '/portal/submission',
-          referencedSubmissionId,
-          referencedFeatureId,
-          referencedSubmissionId === submissionId ? location.search : ''
-        )
-    }),
-    [location.search, submissionId]
+    () => buildSubmissionPropertyValuePathResolvers('/portal/submission', location.search),
+    [location.search]
   );
 
   const propertyGrid = useServerPaginatedGridState({ defaultSort: { field: 'property', sort: 'asc' } });

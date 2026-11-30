@@ -814,6 +814,34 @@ describe('SubmissionRepository', () => {
       expect(bindings).to.include.members([7, 'upload-id', 1000]);
     });
 
+    it('orders pages by the requested sort, then by feature ID', async () => {
+      const { connection, queries } = captureKnex();
+      const repository = new SubmissionRepository(connection);
+      const pagination = { page: 2, limit: 10, sort: 'feature_type_name', order: 'desc' as const };
+
+      await repository.getSubmissionFeatures(7, 1000, { lifecycle: 'all' }, pagination);
+      await repository.getSubmissionUploadFeatures(7, 'upload-id', 1000, pagination);
+
+      for (const { sql } of queries) {
+        expect(sql).to.include('order by "feature_type_name" desc, "submission_feature_id" asc');
+      }
+      expect(queries).to.have.lengthOf(2);
+    });
+
+    it('orders pages by feature ID when no sort is requested', async () => {
+      const { connection, queries } = captureKnex();
+      const repository = new SubmissionRepository(connection);
+      const pagination = { page: 1, limit: 10 };
+
+      await repository.getSubmissionFeatures(7, 1000, { lifecycle: 'all' }, pagination);
+      await repository.getSubmissionUploadFeatures(7, 'upload-id', 1000, pagination);
+
+      for (const { sql } of queries) {
+        expect(sql).to.include('order by "submission_feature_id" asc');
+      }
+      expect(queries).to.have.lengthOf(2);
+    });
+
     it("counts an upload's features with the same predicates", async () => {
       const { connection, queries } = captureKnex([{ count: 3 }]);
 

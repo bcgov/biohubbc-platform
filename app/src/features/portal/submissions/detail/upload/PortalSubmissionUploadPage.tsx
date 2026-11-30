@@ -26,7 +26,8 @@ type PortalSubmissionUploadTab = 'features' | 'about';
  *
  * Lists every feature the upload stored, whatever its lifecycle: unreviewed features of an upload awaiting review, and
  * features a later upload has since superseded. Selecting a feature opens its Portal feature page. A caller who is
- * neither in the submission's team nor an administrator is sent to the forbidden page, and an upload that is not in the submission is not found.
+ * neither in the submission's team nor an administrator is sent to the forbidden page, and an upload that is not in the
+ * submission is not found.
  *
  * The Features tab lists the upload's features and the About tab its metadata; the selected tab is kept in the `tab`
  * query parameter.

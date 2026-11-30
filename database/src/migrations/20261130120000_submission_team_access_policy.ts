@@ -40,9 +40,24 @@ export async function up(knex: Knex): Promise<void> {
       AND t.record_end_date IS NULL
     WHERE s.record_end_date IS NULL
       AND NOT EXISTS (
+        -- Policy names are not unique, so the named policy must also grant this team this submission's scope.
         SELECT 1
         FROM policy p
+        JOIN team_policy tp
+          ON tp.policy_id = p.policy_id
+          AND tp.team_id = s.team_id
+          AND tp.record_end_date IS NULL
+        JOIN policy_statement ps
+          ON ps.policy_id = p.policy_id
+          AND ps.effect = 'allow'
+          AND ps.record_end_date IS NULL
+        JOIN security_scope ss
+          ON ss.security_scope_id = ps.security_scope_id
+          AND ss.urn_submission_id = s.submission_id::text
+          AND ss.urn_feature_type = '*'
+          AND ss.urn_feature_id = '*'
         WHERE p.name = 'Submission Policy ' || s.uuid
+          AND p.status = 'approved'
           AND p.record_end_date IS NULL
       );
 
@@ -101,6 +116,8 @@ export async function up(knex: Knex): Promise<void> {
         WHERE closure_ready.source_submission_feature_id = sf.submission_feature_id
           AND closure_ready.target_submission_feature_id = sf.submission_feature_id
       );
+
+    ANALYZE submission_policy_secured_feature;
 
     INSERT INTO security_scope_anchor (security_scope_id, anchor_submission_feature_id)
     SELECT ss.security_scope_id, secured.submission_feature_id

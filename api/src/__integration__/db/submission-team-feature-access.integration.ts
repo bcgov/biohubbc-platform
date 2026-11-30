@@ -231,6 +231,46 @@ describe('Submission team feature access (integration)', function () {
     }
   });
 
+  it('reports the security of an unreviewed feature, applied to it or to its parent', async () => {
+    const parent = await createFeature();
+    const child = await createFeature();
+    const unsecured = await createFeature();
+
+    await connection.sql(SQL`
+      UPDATE submission_feature SET parent_submission_feature_id = ${parent.submissionFeatureId}
+      WHERE submission_feature_id = ${child.submissionFeatureId};
+    `);
+    await connection.sql(SQL`
+      UPDATE submission_feature SET record_effective_date = NULL
+      WHERE submission_feature_id IN (
+        ${parent.submissionFeatureId}, ${child.submissionFeatureId}, ${unsecured.submissionFeatureId}
+      );
+    `);
+
+    const rule = await connection.sql(SQL`
+      SELECT security_rule_id, name FROM security_rule WHERE record_end_date IS NULL LIMIT 1;
+    `);
+    await connection.sql(SQL`
+      INSERT INTO submission_feature_security (submission_feature_id, security_rule_id, record_effective_date)
+      VALUES (${parent.submissionFeatureId}, ${rule.rows[0].security_rule_id}, now());
+    `);
+
+    const repository = new SubmissionFeatureRepository(connection);
+
+    for (const { submissionFeatureId } of [parent, child]) {
+      const read = await repository.getSubmissionFeatureBySubmissionId(submissionId, submissionFeatureId);
+      expect(read.secured).to.be.true;
+      expect(read.security_reasons).to.eql([rule.rows[0].name]);
+    }
+
+    const unsecuredRead = await repository.getSubmissionFeatureBySubmissionId(
+      submissionId,
+      unsecured.submissionFeatureId
+    );
+    expect(unsecuredRead.secured).to.be.false;
+    expect(unsecuredRead.security_reasons).to.eql([]);
+  });
+
   it("returns an unreviewed feature's properties", async () => {
     const { blueprintFeatureTypePropertyId } = await createBlueprintFeatureTypeProperty(
       connection,

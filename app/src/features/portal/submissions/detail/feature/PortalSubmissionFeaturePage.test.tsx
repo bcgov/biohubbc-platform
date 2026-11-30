@@ -159,25 +159,20 @@ describe('PortalSubmissionFeaturePage', () => {
     ]);
   });
 
-  it('carries the upload to referenced features of the same submission only', async () => {
+  it('carries the upload to referenced features', async () => {
     const properties = [
-      { id: 'feature:1', property: 'site', value: { urn: 'urn:1:sample_site:20', label: 'Same submission' } },
-      { id: 'feature:2', property: 'site', value: { urn: 'urn:2:sample_site:30', label: 'Other submission' } }
+      { id: 'feature:1', property: 'site', value: { urn: 'urn:1:sample_site:20', label: 'Sample site' } }
     ];
     mockGetSubmissionFeaturePropertiesBySubmissionId.mockResolvedValue({
       properties,
-      pagination: { total: 2, current_page: 1, last_page: 1, per_page: 10 }
+      pagination: { total: 1, current_page: 1, last_page: 1, per_page: 10 }
     });
 
     const { findByRole } = renderPage('/portal/submission/1/feature/10?upload=upload-1');
 
-    expect(await findByRole('link', { name: 'Same submission' })).toHaveAttribute(
+    expect(await findByRole('link', { name: 'Sample site' })).toHaveAttribute(
       'href',
       '/portal/submission/1/feature/20?upload=upload-1'
-    );
-    expect(await findByRole('link', { name: 'Other submission' })).toHaveAttribute(
-      'href',
-      '/portal/submission/2/feature/30'
     );
   });
 

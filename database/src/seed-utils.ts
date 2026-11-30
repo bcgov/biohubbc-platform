@@ -93,3 +93,64 @@ export const computeSubmissionFeatureClosureForUpload = async (
     [submission_upload_id]
   );
 };
+
+/**
+ * Grant a seeded submission's team an approved access policy over the whole submission (`urn:<submissionId>:*:*`).
+ *
+ * Mirrors `SubmissionService.insertSubmissionRecord` as a standalone knex helper, since the database package cannot
+ * import the api service. The migration that backfills this policy runs before seeds, so seeds MUST call this for every
+ * submission they create.
+ *
+ * Scope anchors are not written, because the submission has no features yet when its policy is created, so the policy
+ * does not reach secured features in search or downloads until the scope's anchors are computed.
+ *
+ * @param {SeedConnection} knex
+ * @param {number} submission_id Submission whose team receives the policy.
+ * @returns {Promise<void>}
+ */
+export const insertSubmissionTeamPolicy = async (knex: SeedConnection, submission_id: number): Promise<void> => {
+  await knex.raw(
+    `
+      WITH target AS (
+        SELECT
+          submission_id,
+          uuid,
+          team_id,
+          create_user,
+          encode(sha256(convert_to('urn:' || submission_id || ':*:*', 'UTF8')), 'hex') AS scope_hash
+        FROM submission
+        WHERE submission_id = ?
+      ),
+      scope AS (
+        INSERT INTO security_scope (scope_hash, urn_submission_id, urn_feature_type, urn_feature_id)
+        SELECT scope_hash, submission_id::text, '*', '*'
+        FROM target
+        RETURNING security_scope_id
+      ),
+      new_policy AS (
+        INSERT INTO policy (name, description, status, create_user)
+        SELECT
+          'Submission Policy ' || uuid,
+          'Auto-generated policy granting the team of submission ' || uuid || ' access to its features.',
+          'approved',
+          create_user
+        FROM target
+        RETURNING policy_id
+      ),
+      new_statement AS (
+        INSERT INTO policy_statement (policy_id, effect, security_scope_id, create_user)
+        SELECT new_policy.policy_id, 'allow', scope.security_scope_id, target.create_user
+        FROM target, new_policy, scope
+      ),
+      new_team_policy AS (
+        INSERT INTO team_policy (team_id, policy_id, create_user)
+        SELECT target.team_id, new_policy.policy_id, target.create_user
+        FROM target, new_policy
+      )
+      INSERT INTO team_security_scope (team_id, security_scope_id)
+      SELECT target.team_id, scope.security_scope_id
+      FROM target, scope;
+    `,
+    [submission_id]
+  );
+};

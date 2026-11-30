@@ -1364,6 +1364,8 @@ export class SubmissionRepository extends BaseRepository {
     const baseQuery = this._getSubmissionFeaturesBaseQuery(knex, submissionId, systemUserId, filters);
 
     this.applyPagination(baseQuery, pagination);
+    // Requested sorts can tie, so the unique ID keeps pages deterministic.
+    baseQuery.orderBy('submission_feature_id');
 
     const response = await this.connection.knex(baseQuery, SubmissionFeatureForReview);
 
@@ -1419,6 +1421,8 @@ export class SubmissionRepository extends BaseRepository {
     const baseQuery = knex.with('base_features', featuresQuery).select('*').from('base_features');
 
     this.applyPagination(baseQuery, pagination);
+    // Requested sorts can tie, so the unique ID keeps pages deterministic.
+    baseQuery.orderBy('submission_feature_id');
 
     const response = await this.connection.knex(baseQuery, SubmissionFeatureForReview);
 

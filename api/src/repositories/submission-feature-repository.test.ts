@@ -104,7 +104,7 @@ describe('SubmissionFeatureRepository feature lookup', () => {
     expect(text).to.include('c.contributor_id = s.contributor_id');
     expect(text).to.include('successor.submission_id = chain.submission_id');
     expect(text).to.include('WITH RECURSIVE historical_ancestry');
-    expect(text).to.include(`NOT (${isSubmissionFeatureCurrent('sf')})`);
+    expect(text).to.include(`NOT COALESCE((${isSubmissionFeatureCurrent('sf')}), false)`);
     expect(text).to.include('parent.parent_submission_feature_id');
     expect(text).to.not.include('sf.record_end_date <= sfs.record_end_date');
     expect(text).to.not.include('sfs.record_effective_date <= sf.record_end_date');

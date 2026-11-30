@@ -92,14 +92,6 @@ const features = (submissionId: number, pagination: ApiPaginationRequestOptions)
   [...submission(submissionId), 'features', { pagination }] as const;
 
 /**
- * Key prefix of every page of a submission's uploads as its team sees them.
- *
- * @param {number} submissionId The submission.
- * @returns The submission uploads key prefix.
- */
-const uploadLists = (submissionId: number) => [...submission(submissionId), 'uploads'] as const;
-
-/**
  * Key of one page of a submission's uploads as its team sees them.
  *
  * @param {number} submissionId The submission.
@@ -107,7 +99,7 @@ const uploadLists = (submissionId: number) => [...submission(submissionId), 'upl
  * @returns The submission uploads key.
  */
 const uploads = (submissionId: number, pagination: ApiPaginationRequestOptions) =>
-  [...uploadLists(submissionId), { pagination }] as const;
+  [...submission(submissionId), 'uploads', { pagination }] as const;
 
 /**
  * Key prefix of everything cached for one of a submission's uploads as its team sees it.
