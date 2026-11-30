@@ -5,6 +5,7 @@ import sinonChai from 'sinon-chai';
 import { createSubmissionDownload, POST } from '.';
 import { getMockDBConnection, getRequestHandlerMocks } from '../../../../__mocks__/db';
 import { getOperationHandler } from '../../../../__mocks__/operation';
+import { SYSTEM_ROLE } from '../../../../constants/roles';
 import * as db from '../../../../database/db';
 import { ApiNotFoundError } from '../../../../errors/api-error';
 import { HTTP403 } from '../../../../errors/http-error';
@@ -69,7 +70,7 @@ describe('paths/submission/{submissionId}/download', () => {
   });
 
   describe('POST authorization', () => {
-    it("authorizes only the submission's team", async () => {
+    it("authorizes only the submission's team and data administrators", async () => {
       sinon.stub(authorizationDependencies, 'authorizeRequest').resolves(true);
       const { mockReq, mockRes, mockNext } = getRequestHandlerMocks();
       mockReq.params = { submissionId: '14' };
@@ -77,7 +78,10 @@ describe('paths/submission/{submissionId}/download', () => {
       await getOperationHandler(POST, 0)(mockReq, mockRes, mockNext);
 
       expect(mockReq.authorization_scheme).to.eql({
-        and: [{ discriminator: 'Team', entity: 'submission', submissionId: 14 }]
+        or: [
+          { discriminator: 'Team', entity: 'submission', submissionId: 14 },
+          { discriminator: 'SystemRole', validSystemRoles: [SYSTEM_ROLE.DATA_ADMINISTRATOR] }
+        ]
       });
       expect(mockNext).to.have.been.calledOnce;
     });

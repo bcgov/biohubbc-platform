@@ -68,8 +68,8 @@ describe('SubmissionFeaturePropertyGeometryService', () => {
     const service = new SubmissionFeaturePropertyGeometryService(getMockDBConnection());
     const extent = { bbox: [-125.1, 49.1, -125.0, 49.2] as [number, number, number, number], geometry_count: 2 };
     const featureStub = sinon
-      .stub(SubmissionFeatureRepository.prototype, 'getSubmissionFeatureById')
-      .resolves({ submission_feature_id: 34, submission_id: 12 } as any);
+      .stub(SubmissionFeatureRepository.prototype, 'getSubmissionIdBySubmissionFeatureId')
+      .resolves({ submission_id: 12 });
     const extentStub = sinon
       .stub(SubmissionFeaturePropertyGeometryRepository.prototype, 'getActiveGeometryExtent')
       .resolves(extent);

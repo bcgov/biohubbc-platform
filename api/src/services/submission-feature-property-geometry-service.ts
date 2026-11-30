@@ -96,10 +96,12 @@ export class SubmissionFeaturePropertyGeometryService extends DBService {
   async getActiveGeometryExtentBySubmissionFeatureId(
     submissionFeatureId: number
   ): Promise<{ submissionId: number; bbox: GeometryBoundingBox | null; geometry_count: number }> {
-    const feature = await this.submissionFeatureRepository.getSubmissionFeatureById(submissionFeatureId);
-    const extent = await this.getActiveGeometryExtent(feature.submission_id, submissionFeatureId);
+    const { submission_id: submissionId } = await this.submissionFeatureRepository.getSubmissionIdBySubmissionFeatureId(
+      submissionFeatureId
+    );
+    const extent = await this.getActiveGeometryExtent(submissionId, submissionFeatureId);
 
-    return { submissionId: feature.submission_id, ...extent };
+    return { submissionId, ...extent };
   }
 
   /**

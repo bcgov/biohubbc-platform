@@ -1,6 +1,7 @@
 import SQL from 'sql-template-strings';
 import { ApiExecuteSQLError } from '../errors/api-error';
 import { CountResult } from '../models/count';
+import { SubmissionFeatureSubmissionId } from '../models/submission-feature';
 import { BaseRepository } from './base-repository';
 import {
   buildSubmissionFeatureTerminalSubquery,
@@ -176,6 +177,38 @@ export class SubmissionFeatureRepository extends BaseRepository {
     if (response.rowCount !== 1) {
       throw new ApiExecuteSQLError('Failed to get submission feature record', [
         'SubmissionFeatureRepository->getSubmissionFeatureByUuid',
+        `rowCount was ${response.rowCount}, expected rowCount === 1`
+      ]);
+    }
+
+    return response.rows[0];
+  }
+
+  /**
+   * Get the ID of the submission that owns a published feature.
+   *
+   * Reads only the owning submission, for callers that do not need the security and successor metadata resolved by
+   * `getSubmissionFeatureById`. Access to the feature is enforced by the route gate.
+   *
+   * @param {number} submissionFeatureId Submission feature ID.
+   * @returns {Promise<SubmissionFeatureSubmissionId>} ID of the owning submission.
+   * @throws {ApiExecuteSQLError} If the feature does not exist or has not been published.
+   * @memberof SubmissionFeatureRepository
+   */
+  async getSubmissionIdBySubmissionFeatureId(submissionFeatureId: number): Promise<SubmissionFeatureSubmissionId> {
+    const sqlStatement = SQL`
+      SELECT sf.submission_id
+      FROM submission_feature sf
+      WHERE sf.submission_feature_id = ${submissionFeatureId}
+    `;
+    // The lifecycle fragment is raw, zero-placeholder SQL and must be appended as text.
+    sqlStatement.append(` AND ${isSubmissionFeaturePublished('sf')};`);
+
+    const response = await this.connection.sql(sqlStatement, SubmissionFeatureSubmissionId);
+
+    if (response.rowCount !== 1) {
+      throw new ApiExecuteSQLError('Failed to get submission ID of submission feature', [
+        'SubmissionFeatureRepository->getSubmissionIdBySubmissionFeatureId',
         `rowCount was ${response.rowCount}, expected rowCount === 1`
       ]);
     }

@@ -1,5 +1,6 @@
 import { RequestHandler } from 'express';
 import { Operation } from 'express-openapi';
+import { SYSTEM_ROLE } from '../../../../constants/roles';
 import { getDBConnection } from '../../../../database/db';
 import { defaultErrorResponses } from '../../../../openapi/schemas/http-responses';
 import { authorizeRequestHandler } from '../../../../request-handlers/security/authorization';
@@ -12,11 +13,15 @@ const defaultLog = getLogger('paths/submission/{submissionId}/download');
 
 export const POST: Operation = [
   authorizeRequestHandler((req) => ({
-    and: [
+    or: [
       {
         discriminator: 'Team',
         entity: 'submission',
         submissionId: Number(req.params.submissionId)
+      },
+      {
+        discriminator: 'SystemRole',
+        validSystemRoles: [SYSTEM_ROLE.DATA_ADMINISTRATOR]
       }
     ]
   })),
@@ -25,7 +30,7 @@ export const POST: Operation = [
 
 POST.apiDoc = {
   description:
-    "Create a download of the submission's features that the requesting user can access, named after the submission. Available only to active members of the submission's team and to system administrators. Returns a download id and a URL the caller can poll for status.",
+    "Create a download of the submission's features that the requesting user can access, named after the submission. Available only to active members of the submission's team and to data and system administrators. Returns a download id and a URL the caller can poll for status.",
   tags: ['download'],
   security: [{ Bearer: [] }],
   parameters: [
@@ -67,10 +72,11 @@ POST.apiDoc = {
 };
 
 /**
- * Create a download of one submission's features for a member of the submission's team.
+ * Create a download of one submission's features for a member of the submission's team or an administrator.
  *
- * Mirrors `POST /api/download` with no expression, limited to the submission. Team membership allows the request but
- * grants no feature access: the export holds only the features the user can access, re-evaluated when it is built.
+ * Mirrors `POST /api/download` with no expression, limited to the submission. Team membership or an administrator role
+ * allows the request but grants no feature access: the export holds only the features the user can access, re-evaluated
+ * when it is built.
  *
  * Delegates the orchestration to `DownloadService.createSubmissionDownloadRequest`. The route owns the
  * transaction boundary and response shaping.

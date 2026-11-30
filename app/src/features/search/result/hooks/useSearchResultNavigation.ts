@@ -30,7 +30,7 @@ export const useSearchResultNavigation = (featureTypeLinks: ISearchContainerLink
   const handleResultClick = useCallback(
     (result: Pick<SearchFeatureResultWithRelevancy, 'submission_feature_id'>) => {
       // Global search uses its route segment for the feature type, so the parameter is not carried to the feature
-      // page, whose breadcrumb returns to this search.
+      // page. The remaining parameters are kept for its Search breadcrumb, which opens the default feature type.
       const params = new URLSearchParams(location.search);
       params.delete(URL_PARAMS.FEATURE_TYPE);
       const queryString = params.toString();
