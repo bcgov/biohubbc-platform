@@ -182,7 +182,7 @@ export class SecurityScopeService extends DBService {
     // A scope no team holds has had no bitmap refresh while it was unheld. Clear its bitmap before the
     // caller grants it, so it grants nothing until the build queued below has run.
     // The lock and the clear are two statements: the clear re-checks for holders after the lock is held.
-    // The request waits a bounded time for the rows: a bitmap build holds a scope's row for the whole build.
+    // The request waits a bounded time for the rows: a bitmap writer holds a scope's row for one batch.
     await this.securityScopeRepository.setScopeLockTimeout();
     const unheldScopes = await this.securityScopeRepository.lockUnheldSecurityScopesForFeatureIdsUpdate([...scopeIds]);
 
@@ -415,22 +415,54 @@ export class SecurityScopeService extends DBService {
   }
 
   /**
-   * Rebuild the feature bitmap of a security scope from the features its anchors grant.
+   * Start a full build of a security scope's feature bitmap: give the scope an empty bitmap if it has
+   * none. The build then runs {@link buildScopeFeatureBitmapBatch} until it returns null.
    *
-   * A scope URN naming one submission limits the build to that submission; a wildcard scope spans
-   * every submission. Rebuilding on unchanged data stores the same bitmap, so a retry is safe.
+   * The caller holds the scope's row lock ({@link lockScopeFeatureBitmap}).
    *
-   * The scope's row is locked first, so a build that overlaps a per-submission refresh waits for it
-   * and then reads the data it committed, instead of overwriting it with an older view.
+   * @param securityScopeId UUID of the security scope
+   */
+  async startScopeFeatureBitmapBuild(securityScopeId: string): Promise<void> {
+    await this.securityScopeRepository.updateSecurityScopeFeatureIdsToEmptyIfNull(securityScopeId);
+  }
+
+  /**
+   * Build one keyset batch of a security scope's feature bitmap: replace the next batch of submissions'
+   * part of it with what the scope grants in them.
+   *
+   * A scope URN naming one submission has one batch, that submission; a wildcard scope pages through
+   * every submission. The scope's row is locked for this batch only, so the batch waits for any other
+   * writer of the bitmap (a refresh, a rule removal) and then works from what it committed, and a
+   * request waits behind one batch at most. A batch on unchanged data writes nothing, so a retry is safe.
    *
    * @param securityScopeId UUID of the security scope
    * @param urn URN components resolved via `resolveUrnForScope`
+   * @param afterSubmissionId Keyset cursor — pass 0 to start from the beginning
+   * @returns The last submission id of the batch, or null when no submissions remain
    */
-  async buildScopeFeatureBitmap(securityScopeId: string, urn: SecurityScopeUrn): Promise<void> {
-    const submissionId = SecurityScopeService.getAnchorSubmissionId(urn, null);
+  async buildScopeFeatureBitmapBatch(
+    securityScopeId: string,
+    urn: SecurityScopeUrn,
+    afterSubmissionId: number
+  ): Promise<number | null> {
+    const urnSubmissionId = SecurityScopeService.getAnchorSubmissionId(urn, null);
+    let submissionIds: number[];
+
+    if (urnSubmissionId === null) {
+      const submissions = await this.securityScopeRepository.findSubmissionIdsForFeatureIdsBuild(afterSubmissionId);
+      submissionIds = submissions.map((submission) => submission.submission_id);
+    } else {
+      submissionIds = afterSubmissionId < urnSubmissionId ? [urnSubmissionId] : [];
+    }
+
+    if (submissionIds.length === 0) {
+      return null;
+    }
 
     await this.securityScopeRepository.lockSecurityScopeForFeatureIdsUpdate(securityScopeId);
-    await this.securityScopeRepository.updateSecurityScopeFeatureIds(securityScopeId, urn, submissionId);
+    await this.securityScopeRepository.updateSecurityScopeFeatureIdsForSubmissions(securityScopeId, urn, submissionIds);
+
+    return submissionIds[submissionIds.length - 1];
   }
 
   /**
@@ -438,8 +470,8 @@ export class SecurityScopeService extends DBService {
    * other submission as they are.
    *
    * The scope's row is locked first, so the refresh waits for any other writer of the bitmap (a full
-   * build, another refresh) and then works from what it committed. A bitmap that was never built
-   * stays NULL, and an unchanged bitmap is not rewritten, so a retry is safe.
+   * build's batch, another refresh) and then works from what it committed. A bitmap that was never
+   * built stays NULL, and an unchanged bitmap is not rewritten, so a retry is safe.
    *
    * @param securityScopeId UUID of the security scope
    * @param urn URN components resolved via `resolveUrnForScope`
@@ -451,7 +483,9 @@ export class SecurityScopeService extends DBService {
     submissionId: number
   ): Promise<void> {
     await this.securityScopeRepository.lockSecurityScopeForFeatureIdsUpdate(securityScopeId);
-    await this.securityScopeRepository.updateSecurityScopeFeatureIdsForSubmission(securityScopeId, urn, submissionId);
+    await this.securityScopeRepository.updateSecurityScopeFeatureIdsForSubmissions(securityScopeId, urn, [
+      submissionId
+    ]);
   }
 
   /**
@@ -463,7 +497,7 @@ export class SecurityScopeService extends DBService {
    * Every matching scope is cleared, with or without a linked team.
    *
    * The matching rows are locked first, so the clear waits for any other writer of those bitmaps (a
-   * full build, a refresh) and then works from what it committed. A scope committed while a lock
+   * full build's batch, a refresh) and then works from what it committed. A scope committed while a lock
    * pass was waiting is not seen by that pass, so the pass is repeated until it locks nothing new.
    *
    * @param submissionId The submission whose rule assignments were removed
@@ -472,7 +506,7 @@ export class SecurityScopeService extends DBService {
     const lockedScopeIds = new Set<string>();
     let lockedNewScope = true;
 
-    // The request waits a bounded time for the rows: a bitmap build holds a scope's row for the whole build.
+    // The request waits a bounded time for the rows: a bitmap writer holds a scope's row for one batch.
     await this.securityScopeRepository.setScopeLockTimeout();
 
     while (lockedNewScope) {

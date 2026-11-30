@@ -521,59 +521,85 @@ describe('SecurityScopeService', () => {
     });
   });
 
-  describe('buildScopeFeatureBitmap', () => {
-    it('builds a wildcard scope across every submission', async () => {
-      const urn = { urn_submission_id: '*', urn_feature_type: 'telemetry', urn_feature_id: '*' };
-      const stub = sinon.stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIds').resolves();
+  describe('startScopeFeatureBitmapBuild', () => {
+    it('gives the scope an empty bitmap if it has none', async () => {
+      const stub = sinon
+        .stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIdsToEmptyIfNull')
+        .resolves();
 
-      await service.buildScopeFeatureBitmap('scope-1', urn);
+      await service.startScopeFeatureBitmapBuild('scope-1');
 
-      expect(stub).to.have.been.calledOnceWith('scope-1', urn, null);
+      expect(stub).to.have.been.calledOnceWith('scope-1');
     });
+  });
 
-    it('limits a scope naming one submission to that submission', async () => {
-      const urn = { urn_submission_id: '7', urn_feature_type: 'telemetry', urn_feature_id: '*' };
-      const stub = sinon.stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIds').resolves();
+  describe('buildScopeFeatureBitmapBatch', () => {
+    const wildcardUrn = { urn_submission_id: '*', urn_feature_type: 'telemetry', urn_feature_id: '*' };
 
-      await service.buildScopeFeatureBitmap('scope-1', urn);
-
-      expect(stub).to.have.been.calledOnceWith('scope-1', urn, 7);
-    });
-
-    it('propagates a repository failure', async () => {
-      const urn = { urn_submission_id: '*', urn_feature_type: 'telemetry', urn_feature_id: '*' };
-      sinon
-        .stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIds')
-        .rejects(new Error('update failed'));
-
-      try {
-        await service.buildScopeFeatureBitmap('scope-1', urn);
-        expect.fail('Should have thrown');
-      } catch (error) {
-        expect((error as Error).message).to.equal('update failed');
-      }
-    });
-
-    it("locks the scope's row before it rebuilds the bitmap", async () => {
-      const urn = { urn_submission_id: '*', urn_feature_type: 'telemetry', urn_feature_id: '*' };
+    it("builds a wildcard scope's next page of submissions under the row lock and returns the last id", async () => {
+      const findStub = sinon
+        .stub(SecurityScopeRepository.prototype, 'findSubmissionIdsForFeatureIdsBuild')
+        .resolves([{ submission_id: 3 }, { submission_id: 7 }]);
       const lockStub = sinon.stub(SecurityScopeRepository.prototype, 'lockSecurityScopeForFeatureIdsUpdate').resolves();
-      const updateStub = sinon.stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIds').resolves();
+      const updateStub = sinon
+        .stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIdsForSubmissions')
+        .resolves();
 
-      await service.buildScopeFeatureBitmap('scope-1', urn);
+      const result = await service.buildScopeFeatureBitmapBatch('scope-1', wildcardUrn, 2);
 
+      expect(findStub).to.have.been.calledOnceWith(2);
       expect(lockStub).to.have.been.calledOnceWith('scope-1');
+      expect(updateStub).to.have.been.calledOnceWith('scope-1', wildcardUrn, [3, 7]);
       expect(lockStub).to.have.been.calledBefore(updateStub);
+      expect(result).to.equal(7);
     });
 
-    it('does not rebuild the bitmap when the lock fails', async () => {
-      const urn = { urn_submission_id: '*', urn_feature_type: 'telemetry', urn_feature_id: '*' };
+    it('returns null without locking when no submissions remain', async () => {
+      sinon.stub(SecurityScopeRepository.prototype, 'findSubmissionIdsForFeatureIdsBuild').resolves([]);
+      const lockStub = sinon.stub(SecurityScopeRepository.prototype, 'lockSecurityScopeForFeatureIdsUpdate').resolves();
+      const updateStub = sinon
+        .stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIdsForSubmissions')
+        .resolves();
+
+      const result = await service.buildScopeFeatureBitmapBatch('scope-1', wildcardUrn, 7);
+
+      expect(result).to.be.null;
+      expect(lockStub).not.to.have.been.called;
+      expect(updateStub).not.to.have.been.called;
+    });
+
+    it('builds a scope naming one submission in one batch, without paging submissions', async () => {
+      const namedUrn = { ...wildcardUrn, urn_submission_id: '7' };
+      const findStub = sinon
+        .stub(SecurityScopeRepository.prototype, 'findSubmissionIdsForFeatureIdsBuild')
+        .resolves([]);
+      sinon.stub(SecurityScopeRepository.prototype, 'lockSecurityScopeForFeatureIdsUpdate').resolves();
+      const updateStub = sinon
+        .stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIdsForSubmissions')
+        .resolves();
+
+      const first = await service.buildScopeFeatureBitmapBatch('scope-1', namedUrn, 0);
+      const second = await service.buildScopeFeatureBitmapBatch('scope-1', namedUrn, first ?? 0);
+
+      expect(first).to.equal(7);
+      expect(second).to.be.null;
+      expect(updateStub).to.have.been.calledOnceWith('scope-1', namedUrn, [7]);
+      expect(findStub).not.to.have.been.called;
+    });
+
+    it('does not write the batch when the lock fails', async () => {
+      sinon
+        .stub(SecurityScopeRepository.prototype, 'findSubmissionIdsForFeatureIdsBuild')
+        .resolves([{ submission_id: 3 }]);
       sinon
         .stub(SecurityScopeRepository.prototype, 'lockSecurityScopeForFeatureIdsUpdate')
         .rejects(new Error('lock failed'));
-      const updateStub = sinon.stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIds').resolves();
+      const updateStub = sinon
+        .stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIdsForSubmissions')
+        .resolves();
 
       try {
-        await service.buildScopeFeatureBitmap('scope-1', urn);
+        await service.buildScopeFeatureBitmapBatch('scope-1', wildcardUrn, 0);
         expect.fail('Should have thrown');
       } catch (error) {
         expect((error as Error).message).to.equal('lock failed');
@@ -589,28 +615,26 @@ describe('SecurityScopeService', () => {
     it("locks the scope's row, then refreshes the submission's part of the bitmap", async () => {
       const lockStub = sinon.stub(SecurityScopeRepository.prototype, 'lockSecurityScopeForFeatureIdsUpdate').resolves();
       const refreshStub = sinon
-        .stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIdsForSubmission')
+        .stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIdsForSubmissions')
         .resolves();
-      const buildStub = sinon.stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIds').resolves();
 
       await service.refreshScopeFeatureBitmapForSubmission('scope-1', urn, 42);
 
       expect(lockStub).to.have.been.calledOnceWith('scope-1');
-      expect(refreshStub).to.have.been.calledOnceWith('scope-1', urn, 42);
+      expect(refreshStub).to.have.been.calledOnceWith('scope-1', urn, [42]);
       expect(lockStub).to.have.been.calledBefore(refreshStub);
-      expect(buildStub).not.to.have.been.called;
     });
 
     it('refreshes the triggering submission, not the one a scope URN names', async () => {
       const namedUrn = { ...urn, urn_submission_id: '7' };
       sinon.stub(SecurityScopeRepository.prototype, 'lockSecurityScopeForFeatureIdsUpdate').resolves();
       const refreshStub = sinon
-        .stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIdsForSubmission')
+        .stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIdsForSubmissions')
         .resolves();
 
       await service.refreshScopeFeatureBitmapForSubmission('scope-1', namedUrn, 42);
 
-      expect(refreshStub).to.have.been.calledOnceWith('scope-1', namedUrn, 42);
+      expect(refreshStub).to.have.been.calledOnceWith('scope-1', namedUrn, [42]);
     });
 
     it('does not refresh the bitmap when the lock fails', async () => {
@@ -618,7 +642,7 @@ describe('SecurityScopeService', () => {
         .stub(SecurityScopeRepository.prototype, 'lockSecurityScopeForFeatureIdsUpdate')
         .rejects(new Error('lock failed'));
       const refreshStub = sinon
-        .stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIdsForSubmission')
+        .stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIdsForSubmissions')
         .resolves();
 
       try {
@@ -634,7 +658,7 @@ describe('SecurityScopeService', () => {
     it('propagates a repository failure', async () => {
       sinon.stub(SecurityScopeRepository.prototype, 'lockSecurityScopeForFeatureIdsUpdate').resolves();
       sinon
-        .stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIdsForSubmission')
+        .stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIdsForSubmissions')
         .rejects(new Error('update failed'));
 
       try {

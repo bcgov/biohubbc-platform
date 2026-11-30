@@ -1,9 +1,13 @@
 import SQL from 'sql-template-strings';
-import { SECURITY_SCOPE_ANCHOR_BATCH_SIZE, SECURITY_SCOPE_LOCK_TIMEOUT } from '../../constants/security';
+import {
+  SECURITY_SCOPE_ANCHOR_BATCH_SIZE,
+  SECURITY_SCOPE_BITMAP_BATCH_SIZE,
+  SECURITY_SCOPE_LOCK_TIMEOUT
+} from '../../constants/security';
 import { getKnex } from '../../database/db';
 import { ApiExecuteSQLError } from '../../errors/api-error';
 import { PolicyEffect } from '../../models/policy-statement';
-import { SecurityScope, SecurityScopeId } from '../../models/security-scope';
+import { SecurityScope, SecurityScopeBuildSubmission, SecurityScopeId } from '../../models/security-scope';
 import { AnchorBatchResult, SecurityScopeUrn } from '../../services/access-policy/security-scope-service.interface';
 import { BaseRepository } from '../base-repository';
 import { isEffectivelySecured, isSubmissionFeatureCurrent } from '../sql-fragments';
@@ -529,15 +533,14 @@ export class SecurityScopeRepository extends BaseRepository {
   }
 
   /**
-   * SQL text of the subquery that aggregates the features a scope grants into one bitmap, shared by
-   * the full build ({@link updateSecurityScopeFeatureIds}) and the per-submission refresh
-   * ({@link updateSecurityScopeFeatureIdsForSubmission}) so the two cannot drift.
+   * SQL text of the subquery that aggregates the features a scope grants into one bitmap, used by
+   * {@link updateSecurityScopeFeatureIdsForSubmissions}.
    *
    * The result is NULL, not an empty bitmap, when the scope grants nothing; callers COALESCE it.
    *
    * @param {ScopeUrnSql} urnSql SQL text for the scope URN components.
-   * @param {string} submissionPredicate `AND`-prefixed predicate limiting `anchor` to one submission, or
-   * an empty string for every submission. Trusted text only, never user input.
+   * @param {string} submissionPredicate `AND`-prefixed predicate limiting `anchor` to some submissions.
+   * Trusted text only, never user input.
    * @returns {string} A scalar `SELECT rb_build_agg(...)` subquery, without enclosing parentheses.
    * @memberof SecurityScopeRepository
    */
@@ -575,97 +578,87 @@ export class SecurityScopeRepository extends BaseRepository {
   }
 
   /**
-   * Rebuild the feature bitmap of a security scope: `security_scope.feature_ids`.
+   * Start a scope's feature bitmap as an empty bitmap if it has none, so the batches of a full build
+   * ({@link updateSecurityScopeFeatureIdsForSubmissions}) have a bitmap to add to. A bitmap that
+   * exists is left as it is: a rebuild replaces it one batch of submissions at a time, so a scope that
+   * is in use never shows fewer features than it grants while it is rebuilt.
    *
-   * The bitmap holds every feature the scope grants: each anchor of the scope and the anchor's
-   * descendants (closure rows with `is_ancestor = true`, which include the anchor's own self-loop),
-   * limited to available features — current, with a closure self-loop. Descendants are not tested
-   * against the URN or for security: an anchor grants its whole subtree, other feature types included.
-   *
-   * Anchors are re-derived here with the predicates `computeAnchorBatch` uses rather than read from
-   * `security_scope_anchor`, because the anchor job may not have run when this does. A scope that
-   * grants nothing stores an empty bitmap, not NULL.
-   *
-   * The whole set is aggregated and run-optimised inside the database in one statement; no feature
-   * id is returned to the caller. Rebuilding on unchanged data stores the same value, so a retry is safe.
-   *
-   * **Submission scope:** when `submissionId` is set, anchors are limited to that submission's features
-   * with an indexable equality on `submission_feature (submission_id, submission_feature_id)`. Closure
-   * is per submission, so the members are that submission's features too.
-   *
-   * @param {string} securityScopeId Security scope identifier whose bitmap is rebuilt.
-   * @param {SecurityScopeUrn} urn URN components resolved through {@link resolveUrnForScope}.
-   * @param {number | null} submissionId Submission the scope URN names, or null for every submission.
+   * @param {string} securityScopeId Security scope identifier whose bitmap is started.
    * @returns {Promise<void>}
-   * @throws {ApiExecuteSQLError} If the scope row was not updated.
    * @memberof SecurityScopeRepository
    */
-  async updateSecurityScopeFeatureIds(
-    securityScopeId: string,
-    urn: SecurityScopeUrn,
-    submissionId: number | null
-  ): Promise<void> {
-    const values: (string | number)[] = [
-      securityScopeId,
-      urn.urn_submission_id,
-      urn.urn_feature_type,
-      urn.urn_feature_id
-    ];
-    const urnSql: ScopeUrnSql = { submissionId: '$2', featureType: '$3', featureId: '$4' };
-    let anchorSubmissionPredicate = '';
+  async updateSecurityScopeFeatureIdsToEmptyIfNull(securityScopeId: string): Promise<void> {
+    const sqlStatement = SQL`
+      UPDATE security_scope
+      SET feature_ids = rb_build('{}'::integer[])
+      WHERE security_scope_id = ${securityScopeId}
+        AND feature_ids IS NULL;
+    `;
 
-    if (submissionId !== null) {
-      values.push(submissionId);
-      anchorSubmissionPredicate = 'AND anchor.submission_id = $5::integer';
-    }
-
-    const result = await this.connection.query(
-      `UPDATE security_scope ss
-       SET feature_ids = rb_runoptimize(COALESCE((
-         ${this.buildScopeFeatureIdsQuery(urnSql, anchorSubmissionPredicate)}
-       ), rb_build('{}'::integer[])))
-       WHERE ss.security_scope_id = $1`,
-      values
-    );
-
-    if (result.rowCount !== 1) {
-      throw new ApiExecuteSQLError('Failed to update security scope feature ids', [
-        'SecurityScopeRepository->updateSecurityScopeFeatureIds',
-        `rowCount was ${result.rowCount}, expected 1`
-      ]);
-    }
+    await this.connection.sql(sqlStatement);
   }
 
   /**
-   * Refresh one submission's part of a security scope's feature bitmap: `security_scope.feature_ids`.
+   * Find one keyset page of submission ids, in id order, for a full build of a scope's feature bitmap.
    *
-   * Every feature id of the submission, current or not, is removed from the stored bitmap, and the
-   * ids a full build would grant for that submission are added back, so superseded and ended
-   * features leave the bitmap and ids of other submissions are untouched. The stored bitmap is read
-   * from the row being updated; the caller locks that row first
+   * @param {number} afterSubmissionId Keyset cursor; pass zero to start with the first submission.
+   * @returns {Promise<SecurityScopeBuildSubmission[]>} Up to `SECURITY_SCOPE_BITMAP_BATCH_SIZE` submissions, none when no submissions remain.
+   * @memberof SecurityScopeRepository
+   */
+  async findSubmissionIdsForFeatureIdsBuild(afterSubmissionId: number): Promise<SecurityScopeBuildSubmission[]> {
+    const sqlStatement = SQL`
+      SELECT submission_id
+      FROM submission
+      WHERE submission_id > ${afterSubmissionId}
+      ORDER BY submission_id
+      LIMIT ${SECURITY_SCOPE_BITMAP_BATCH_SIZE};
+    `;
+
+    const response = await this.connection.sql(sqlStatement, SecurityScopeBuildSubmission);
+
+    return response.rows;
+  }
+
+  /**
+   * Replace some submissions' part of a security scope's feature bitmap: `security_scope.feature_ids`.
+   *
+   * Every feature id of those submissions, current or not, is removed from the stored bitmap, and the
+   * ids the scope grants in them are added back, so superseded and ended features leave the bitmap
+   * and ids of other submissions are untouched. One submission is the refresh after its feature graph
+   * changes; a full build runs this over every submission in keyset batches.
+   *
+   * The bitmap holds each anchor of the scope and the anchor's descendants (closure rows with
+   * `is_ancestor = true`, which include the anchor's own self-loop), limited to available features:
+   * current, with a closure self-loop. Descendants are not tested against the URN or for security: an
+   * anchor grants its whole subtree, other feature types included. Anchors are re-derived with the
+   * predicates `computeAnchorBatch` uses rather than read from `security_scope_anchor`, because the
+   * anchor job may not have run when this does. Closure is per submission, so the members are those
+   * submissions' features too.
+   *
+   * The stored bitmap is read from the row being updated; the caller locks that row first
    * ({@link lockSecurityScopeForFeatureIdsUpdate}) so writers of one scope's bitmap run one at a time.
    *
-   * Updating no row is a normal result and does not throw: the refreshed bitmap equals the stored
-   * one (the row is not rewritten), the bitmap is NULL (the full build owns the first build), or the
-   * scope no longer exists.
+   * Updating no row is a normal result and does not throw: the new bitmap equals the stored one (the
+   * row is not rewritten), the bitmap is NULL (a full build starts it, see
+   * {@link updateSecurityScopeFeatureIdsToEmptyIfNull}), or the scope no longer exists.
    *
-   * @param {string} securityScopeId Security scope identifier whose bitmap is refreshed.
+   * @param {string} securityScopeId Security scope identifier whose bitmap is updated.
    * @param {SecurityScopeUrn} urn URN components resolved through {@link resolveUrnForScope}.
-   * @param {number} submissionId Submission whose ids are replaced in the bitmap.
+   * @param {number[]} submissionIds Submissions whose ids are replaced in the bitmap.
    * @returns {Promise<void>}
    * @memberof SecurityScopeRepository
    */
-  async updateSecurityScopeFeatureIdsForSubmission(
+  async updateSecurityScopeFeatureIdsForSubmissions(
     securityScopeId: string,
     urn: SecurityScopeUrn,
-    submissionId: number
+    submissionIds: number[]
   ): Promise<void> {
-    const values: (string | number)[] = [
+    const values: (string | number[])[] = [
       securityScopeId,
       urn.urn_submission_id,
       urn.urn_feature_type,
       urn.urn_feature_id,
-      submissionId
+      submissionIds
     ];
     const urnSql: ScopeUrnSql = { submissionId: '$2', featureType: '$3', featureId: '$4' };
 
@@ -674,19 +667,19 @@ export class SecurityScopeRepository extends BaseRepository {
        SET feature_ids = rb_runoptimize(rb_or(rb_andnot(ss.feature_ids, part.submission_ids), part.fresh_ids))
        FROM (
          SELECT
-           -- Every feature row of the submission, current or not.
+           -- Every feature row of the submissions, current or not.
            COALESCE((
              SELECT rb_build_agg(sf.submission_feature_id)
              FROM submission_feature sf
-             WHERE sf.submission_id = $5::integer
+             WHERE sf.submission_id = ANY($5::integer[])
            ), rb_build('{}'::integer[])) AS submission_ids,
            COALESCE((
-         ${this.buildScopeFeatureIdsQuery(urnSql, 'AND anchor.submission_id = $5::integer')}
+         ${this.buildScopeFeatureIdsQuery(urnSql, 'AND anchor.submission_id = ANY($5::integer[])')}
            ), rb_build('{}'::integer[])) AS fresh_ids
        ) part
        WHERE ss.security_scope_id = $1
          AND ss.feature_ids IS NOT NULL
-         -- Skip the write when the refreshed bitmap equals the stored one.
+         -- Skip the write when the new bitmap equals the stored one.
          AND ss.feature_ids IS DISTINCT FROM
              rb_runoptimize(rb_or(rb_andnot(ss.feature_ids, part.submission_ids), part.fresh_ids))`,
       values
@@ -715,9 +708,9 @@ export class SecurityScopeRepository extends BaseRepository {
   /**
    * Limit how long the rest of this transaction waits for a row lock, to `SECURITY_SCOPE_LOCK_TIMEOUT`.
    *
-   * Run by a request before it locks scope rows for a write to their feature bitmaps. A bitmap build
-   * holds a scope's row for the whole build, so without a limit the request would wait for it, past
-   * the gateway's timeout, and then commit with nobody listening. With the limit, the lock statement
+   * Run by a request before it locks scope rows for a write to their feature bitmaps. Another request
+   * holds a scope's row until it commits, and a bitmap job for one batch of submissions, so without a
+   * limit a request could wait past the gateway's timeout and then commit with nobody listening. With the limit, the lock statement
    * fails with `55P03` (lock_not_available), which the connection reports as a conflict (409) the
    * caller can retry.
    *
@@ -735,7 +728,7 @@ export class SecurityScopeRepository extends BaseRepository {
    * wildcard scopes — for a write to their feature bitmaps, until the transaction ends.
    *
    * Scopes are matched on the URN alone: no team link is required and a bitmap that was never built
-   * is locked too, so a removal waits for a first full build in flight and then clears what it wrote.
+   * is locked too, so a removal waits for a bitmap batch in flight and then clears what it wrote.
    * Rows are locked in `security_scope_id` order, so two removals that share scopes cannot deadlock.
    *
    * A scope committed while this statement waited on a lock is not in its result; the caller repeats

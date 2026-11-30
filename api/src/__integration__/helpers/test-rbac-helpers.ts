@@ -11,6 +11,7 @@ import { PolicyStatus } from '../../models/policy';
 import { PolicyEffect } from '../../models/policy-statement';
 import { SecurityScopeRepository } from '../../repositories/authorization/security-scope-repository';
 import { SecurityScopeService } from '../../services/access-policy/security-scope-service';
+import { SecurityScopeUrn } from '../../services/access-policy/security-scope-service.interface';
 import { computeScopeHash } from '../../utils/scope-hash';
 
 /**
@@ -140,7 +141,29 @@ export async function computeAnchors(scopeRepo: SecurityScopeRepository, scopeId
     lastId = batch.pageLastId;
   }
 
-  await new SecurityScopeService(scopeRepo.connection).buildScopeFeatureBitmap(scopeId, urn);
+  await buildFullScopeFeatureBitmap(new SecurityScopeService(scopeRepo.connection), scopeId, urn);
+}
+
+/**
+ * Run a full build of a scope's feature bitmap the way the bitmap job does (start, then every keyset
+ * batch), but on the service's one connection, so it stays in the test's wrapping transaction.
+ *
+ * @param securityScopeService Service on the test's connection.
+ * @param securityScopeId The scope to build.
+ * @param urn The scope's resolved URN.
+ */
+export async function buildFullScopeFeatureBitmap(
+  securityScopeService: SecurityScopeService,
+  securityScopeId: string,
+  urn: SecurityScopeUrn
+): Promise<void> {
+  await securityScopeService.startScopeFeatureBitmapBuild(securityScopeId);
+
+  let lastSubmissionId: number | null = 0;
+
+  while (lastSubmissionId !== null) {
+    lastSubmissionId = await securityScopeService.buildScopeFeatureBitmapBatch(securityScopeId, urn, lastSubmissionId);
+  }
 }
 
 /**

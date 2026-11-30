@@ -24,6 +24,7 @@ import { SecurityScopeRepository } from '../../repositories/authorization/securi
 import { SecurityScopeService } from '../../services/access-policy/security-scope-service';
 import { createTestUpload } from '../helpers/test-feature-property-helpers';
 import {
+  buildFullScopeFeatureBitmap,
   computeAnchors,
   createPolicy,
   createPolicyStatement,
@@ -234,7 +235,7 @@ describe('Security scope feature bitmap (integration)', function () {
     }
 
     await computeAnchors(scopeRepo, securityScopeId);
-    await scopeService.buildScopeFeatureBitmap(securityScopeId, urn);
+    await buildFullScopeFeatureBitmap(scopeService, securityScopeId, urn);
 
     return true;
   }

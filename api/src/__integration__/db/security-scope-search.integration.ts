@@ -26,6 +26,7 @@ import { computeScopeHash } from '../../utils/scope-hash';
 import { createTestUpload } from '../helpers/test-feature-property-helpers';
 import {
   addTeamMember,
+  buildFullScopeFeatureBitmap,
   computeAnchors,
   createPolicy,
   createPolicyStatement,
@@ -501,7 +502,7 @@ describe('Security scope search (integration)', function () {
         }
         lastId = batch.pageLastId;
       }
-      await scopeService.buildScopeFeatureBitmap(scopeId, urn);
+      await buildFullScopeFeatureBitmap(scopeService, scopeId, urn);
     }
   }
 

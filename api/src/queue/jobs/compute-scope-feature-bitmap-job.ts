@@ -31,12 +31,19 @@ export interface IComputeScopeFeatureBitmapJobData {
  * carrying a submission (its feature graph or rule assignments changed) refreshes
  * only that submission's part of the bitmap and leaves the rest as it is.
  *
- * Jobs in a batch run concurrently, each on its own connection. The scope's row
- * is locked first, then the URN resolve and the write run, all in one transaction
- * per job. The lock makes the job wait for a request that is giving the scope to
- * a team, which holds the row until it commits, so the scope's active approved
- * ALLOW statement is read after that commit. Both the build and the refresh write a value computed from the current
- * data, which makes them idempotent — safe to retry.
+ * Jobs in a batch run concurrently, each on its own connection. The first
+ * transaction locks the scope's row, then resolves the URN, then refreshes the
+ * submission or, for a full build, starts the bitmap. The lock makes the job wait
+ * for a request that is giving the scope to a team, which holds the row until it
+ * commits, so the scope's active approved ALLOW statement is read after that commit.
+ *
+ * A full build then pages through the submissions the scope can grant in, one
+ * transaction per batch of `SECURITY_SCOPE_BITMAP_BATCH_SIZE`, each locking the
+ * row for that batch only. A request that needs the row waits behind one batch at
+ * most. A scope already in use keeps its bitmap while it is rebuilt: each batch
+ * replaces its submissions' part, so nobody sees fewer features than the scope
+ * grants. Every batch writes a value computed from the current data under the
+ * row lock, which makes the build idempotent — safe to retry.
  *
  * If the scope currently has no active approved ALLOW statement, the job exits
  * and leaves `feature_ids` as it is. Access is controlled by `team_security_scope`,
@@ -62,27 +69,42 @@ export const computeScopeFeatureBitmapJobHandler: PgBoss.WorkHandler<IComputeSco
       });
 
       try {
-        const isBuilt = await withConnection(async (connection) => {
+        const urn = await withConnection(async (connection) => {
           const securityScopeService = new SecurityScopeService(connection);
 
           // Lock before resolving: a request that is giving this scope to a team holds the row until it commits.
           await securityScopeService.lockScopeFeatureBitmap(securityScopeId);
-          const urn = await securityScopeService.resolveUrnForScope(securityScopeId);
+          const resolvedUrn = await securityScopeService.resolveUrnForScope(securityScopeId);
 
-          if (!urn) {
-            return false;
+          if (!resolvedUrn) {
+            return null;
           }
 
           if (submissionId === null) {
-            await securityScopeService.buildScopeFeatureBitmap(securityScopeId, urn);
+            await securityScopeService.startScopeFeatureBitmapBuild(securityScopeId);
           } else {
-            await securityScopeService.refreshScopeFeatureBitmapForSubmission(securityScopeId, urn, submissionId);
+            await securityScopeService.refreshScopeFeatureBitmapForSubmission(
+              securityScopeId,
+              resolvedUrn,
+              submissionId
+            );
           }
 
-          return true;
+          return resolvedUrn;
         });
 
-        if (!isBuilt) {
+        // A full build: one transaction per keyset batch of submissions.
+        let lastSubmissionId: number | null = 0;
+
+        while (urn && submissionId === null && lastSubmissionId !== null) {
+          const afterSubmissionId: number = lastSubmissionId;
+
+          lastSubmissionId = await withConnection((connection) =>
+            new SecurityScopeService(connection).buildScopeFeatureBitmapBatch(securityScopeId, urn, afterSubmissionId)
+          );
+        }
+
+        if (!urn) {
           defaultLog.info({
             label: 'computeScopeFeatureBitmapJobHandler',
             message: 'Scope has no active approved ALLOW statements, feature bitmap build skipped',
