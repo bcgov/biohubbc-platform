@@ -91,6 +91,13 @@ describe('SubmissionFeaturePage', () => {
     ).toEqual(['/search/?keywords=wolf']);
   });
 
+  it('returns to the originating search even when its feature type differs from the displayed feature', async () => {
+    const { findByRole } = renderPage('/feature/10?expr=AbC&cursor=XyZ&feature_type=survey');
+
+    const searchLink = await findByRole('link', { name: 'Search' });
+    expect(searchLink).toHaveAttribute('href', '/search/survey?expr=AbC&cursor=XyZ');
+  });
+
   it('links a superseded feature to the public page of its current version', async () => {
     mockGetSubmissionFeatureById.mockResolvedValue({
       feature: { ...mockFeature, successor_submission_feature_id: 11, terminal_submission_feature_id: 12 }

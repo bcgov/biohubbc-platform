@@ -22,25 +22,16 @@ describe('useSearchResultNavigation', () => {
   });
 
   describe('handleResultClick', () => {
-    it('navigates to the feature detail page, preserving the current search query string', () => {
-      mocks.search = '?keywords=moose&page=2';
-
-      const { result } = renderHook(() => useSearchResultNavigation([]));
+    it('carries the originating search to the feature detail page', () => {
+      const { result } = renderHook(() => useSearchResultNavigation([], '?expr=AbC&cursor=XyZ&feature_type=survey'));
 
       result.current.handleResultClick({ submission_feature_id: 42 });
 
-      expect(mocks.navigate).toHaveBeenCalledWith('/feature/42?keywords=moose&page=2');
-    });
-
-    it('drops the feature type selection when opening a global search result', () => {
-      mocks.search = '?feature_type=survey&page=5&expr=AbC';
-      const { result } = renderHook(() => useSearchResultNavigation([]));
-      result.current.handleResultClick({ submission_feature_id: 42 });
-      expect(mocks.navigate).toHaveBeenCalledWith('/feature/42?page=5&expr=AbC');
+      expect(mocks.navigate).toHaveBeenCalledWith('/feature/42?expr=AbC&cursor=XyZ&feature_type=survey');
     });
 
     it('navigates without a query string when none is active', () => {
-      const { result } = renderHook(() => useSearchResultNavigation([]));
+      const { result } = renderHook(() => useSearchResultNavigation([], ''));
 
       result.current.handleResultClick({ submission_feature_id: 42 });
 

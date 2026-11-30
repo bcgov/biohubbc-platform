@@ -8,7 +8,11 @@ import { useCodesQuery } from 'hooks/useCodesQuery';
 import { useMemo, useState } from 'react';
 import { Navigate, useLocation, useParams } from 'react-router';
 import { PageTitle } from 'utils/RouteWithMeta';
-import { buildPublicPropertyValuePathResolvers, getSearchFeatureTypeRouteConfig } from 'utils/routes';
+import {
+  buildFeatureSearchString,
+  buildPublicPropertyValuePathResolvers,
+  getSearchFeatureTypeRouteConfig
+} from 'utils/routes';
 import { buildAllSearchFeatureTypeLinks } from '../utils/search-feature-type-links';
 import { SearchResultPanel } from './content/SearchResultPanel';
 import { SearchResultMapContainer } from './layout/map/SearchResultMapContainer';
@@ -42,7 +46,8 @@ export const SearchResultPage = () => {
     () => buildAllSearchFeatureTypeLinks(codesQuery.data?.feature_type_with_properties),
     [codesQuery.data?.feature_type_with_properties]
   );
-  const pathResolvers = useMemo(() => buildPublicPropertyValuePathResolvers(location.search), [location.search]);
+  const featureSearch = buildFeatureSearchString(location.search, routeConfig?.featureTypeName);
+  const pathResolvers = useMemo(() => buildPublicPropertyValuePathResolvers(featureSearch), [featureSearch]);
   const { expressionTree, handleExpressionApply } = useSearchResultExpression();
   const {
     rows,
@@ -57,7 +62,7 @@ export const SearchResultPage = () => {
   } = useSearchResults(routeConfig?.featureTypeName, Boolean(routeConfig), expressionTree);
   const { activeSort, sortOptions, handleSortChange, handlePageChange, handlePageSizeChange } =
     useSearchResultPagingSort({ cursor, setSearchParams });
-  const { handleResultClick, handleFeatureTypeTabChange } = useSearchResultNavigation(featureTypeLinks);
+  const { handleResultClick, handleFeatureTypeTabChange } = useSearchResultNavigation(featureTypeLinks, featureSearch);
   const {
     isCreateDownloadDialogOpen,
     isSubmittingDownload,

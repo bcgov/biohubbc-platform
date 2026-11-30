@@ -12,15 +12,16 @@ import { ISearchContainerLink } from '../../container/tab/SearchTabs.interface';
  * detail navigation and feature-type tab navigation.
  *
  * @param {ISearchContainerLink[]} featureTypeLinks - Current feature-type tab links, used to resolve tab values to routes.
+ * @param {string} featureSearch - Query string carrying the originating search to feature pages.
  * @returns Handlers for result clicks and feature-type tab changes.
  */
-export const useSearchResultNavigation = (featureTypeLinks: ISearchContainerLink[]) => {
+export const useSearchResultNavigation = (featureTypeLinks: ISearchContainerLink[], featureSearch: string) => {
   const navigate = useNavigate();
   const location = useLocation();
 
   /**
    * Opens the detail page for a selected search result.
-   * Preserves the current query string for back-navigation context.
+   * Carries the originating search, including its feature type, so the page can link back to it.
    *
    * Accepts only the identifiers it needs, so a feature selected on the map (whose tiles carry ids and nothing else)
    * navigates through exactly the same path as a table row.
@@ -29,15 +30,9 @@ export const useSearchResultNavigation = (featureTypeLinks: ISearchContainerLink
    */
   const handleResultClick = useCallback(
     (result: Pick<SearchFeatureResultWithRelevancy, 'submission_feature_id'>) => {
-      // Global search uses its route segment for the feature type, so the parameter is not carried to the feature
-      // page. The remaining parameters are kept for its Search breadcrumb, which opens the default feature type.
-      const params = new URLSearchParams(location.search);
-      params.delete(URL_PARAMS.FEATURE_TYPE);
-      const queryString = params.toString();
-      const search = queryString ? `?${queryString}` : '';
-      navigate(buildFeaturePath(result.submission_feature_id, search));
+      navigate(buildFeaturePath(result.submission_feature_id, featureSearch));
     },
-    [location.search, navigate]
+    [featureSearch, navigate]
   );
 
   /**

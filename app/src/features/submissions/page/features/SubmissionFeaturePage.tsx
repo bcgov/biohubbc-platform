@@ -7,7 +7,12 @@ import { useMemo } from 'react';
 import { Navigate, useLocation, useParams } from 'react-router-dom';
 import { keepPreviousDataWithin } from 'utils/query-client';
 import { submissionQueryKeys } from 'utils/query-keys/submission-query-keys';
-import { buildFeaturePath, buildPublicPropertyValuePathResolvers, parseRouteId } from 'utils/routes';
+import {
+  buildFeaturePath,
+  buildPublicPropertyValuePathResolvers,
+  buildSearchReturnPath,
+  parseRouteId
+} from 'utils/routes';
 import { SubmissionFeatureLayout } from './components/SubmissionFeatureLayout';
 
 /**
@@ -61,7 +66,7 @@ export const SubmissionFeaturePage = () => {
       isLoading={featureQuery.isLoading}
       feature={feature}
       rootBreadcrumbLabel="Search"
-      rootBreadcrumbTo={`/search/${location.search}`}
+      rootBreadcrumbTo={buildSearchReturnPath(location.search)}
       getFeaturePath={(featureId) => buildFeaturePath(featureId, location.search)}>
       <SubmissionFeaturePropertiesSection
         submissionId={feature?.submission_id ?? 0}
