@@ -7,6 +7,7 @@ import {
   buildSubmissionFeatureTerminalSubquery,
   isEffectivelySecured,
   isSubmissionFeatureCurrent,
+  isSubmissionFeatureNotWithdrawn,
   isSubmissionFeaturePublished
 } from './sql-fragments';
 import { SubmissionFeature, SubmissionFeatureRecord } from './submission-repository';
@@ -223,10 +224,9 @@ export class SubmissionFeatureRepository extends BaseRepository {
    * Current security metadata comes from the optimized closure path. Because the closure contains only current
    * features, security metadata for any other feature uses a minimal walk of its immutable parent links. Only the
    * relationship graph is historical: security assignments are evaluated as they exist now. The recursive CTE is seeded
-   * only for a specific non-current ID, so current point reads remain closure-backed and perform no parent traversal. An
-   * unreviewed feature has no effective date, which makes the current predicate null, so the seed treats null as not
-   * current.
-   * Bulk feature reads must never reuse this point-read query.
+   * only for a specific non-current ID, so current point reads remain closure-backed and perform no parent traversal.
+   * An unreviewed feature has no effective date, which makes the current predicate null, so the seed treats null as
+   * not current. Bulk feature reads must never reuse this point-read query.
    *
    * @param {'JOIN LATERAL' | 'LEFT JOIN LATERAL'} terminalJoin `JOIN LATERAL` requires the feature to still resolve to a
    * current feature; `LEFT JOIN LATERAL` also reads features that do not, with a null terminal feature.
@@ -357,7 +357,8 @@ export class SubmissionFeatureRepository extends BaseRepository {
    *
    * Serves the submission's own feature routes. Unlike `getSubmissionFeatureById`, the feature need not be published or
    * still resolve to a current feature, in which case `terminal_submission_feature_id` is null. A superseded feature
-   * carries its `successor_submission_feature_id`. Authorization is enforced by the caller.
+   * carries its `successor_submission_feature_id`. Unreviewed features of a deleted upload are not found.
+   * Authorization is enforced by the caller.
    *
    * @param {number} submissionId Submission the feature must belong to.
    * @param {number} submissionFeatureId Submission feature ID.
@@ -370,9 +371,8 @@ export class SubmissionFeatureRepository extends BaseRepository {
     submissionFeatureId: number
   ): Promise<SubmissionFeature> {
     const sqlStatement = this._buildSubmissionFeatureSql('LEFT JOIN LATERAL');
-    sqlStatement.append(
-      SQL` sf.submission_feature_id = ${submissionFeatureId} AND sf.submission_id = ${submissionId};`
-    );
+    sqlStatement.append(SQL` sf.submission_feature_id = ${submissionFeatureId} AND sf.submission_id = ${submissionId}`);
+    sqlStatement.append(` AND ${isSubmissionFeatureNotWithdrawn('sf')};`);
 
     const response = await this.connection.sql(sqlStatement, SubmissionFeature);
 

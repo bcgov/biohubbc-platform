@@ -129,8 +129,7 @@ describe('SubmissionService', () => {
           submission_id: 7,
           submission_feature_id: 20,
           feature_type_name: 'observation',
-          feature_type_id: 3,
-          secured: false
+          feature_type_id: 3
         }
       ];
       const listStub = sinon.stub(SubmissionRepository.prototype, 'getSubmissionFeatures').resolves(features);
@@ -138,13 +137,12 @@ describe('SubmissionService', () => {
 
       const page = await new SubmissionService(getMockDBConnection()).getSubmissionFeaturePage(
         7,
-        1000,
         { lifecycle: 'superseded' },
         pagination
       );
 
-      expect(listStub).to.have.been.calledOnceWith(7, 1000, { lifecycle: 'superseded' }, pagination);
-      expect(countStub).to.have.been.calledOnceWith(7, 1000, { lifecycle: 'superseded' });
+      expect(listStub).to.have.been.calledOnceWith(7, { lifecycle: 'superseded' }, pagination);
+      expect(countStub).to.have.been.calledOnceWith(7, { lifecycle: 'superseded' });
       expect(page.features).to.eql(features);
       expect(page.pagination.total).to.equal(11);
     });
@@ -159,12 +157,11 @@ describe('SubmissionService', () => {
       const page = await new SubmissionService(getMockDBConnection()).getSubmissionUploadFeaturePage(
         7,
         'upload-id',
-        1000,
         pagination
       );
 
       expect(uploadStub).to.have.been.calledOnceWith(7, 'upload-id');
-      expect(listStub).to.have.been.calledOnceWith(7, 'upload-id', 1000, pagination);
+      expect(listStub).to.have.been.calledOnceWith(7, 'upload-id', pagination);
       expect(page.pagination.total).to.equal(0);
     });
 
@@ -175,7 +172,7 @@ describe('SubmissionService', () => {
       const listStub = sinon.stub(SubmissionRepository.prototype, 'getSubmissionUploadFeatures');
 
       try {
-        await new SubmissionService(getMockDBConnection()).getSubmissionUploadFeaturePage(7, 'other', 1000, pagination);
+        await new SubmissionService(getMockDBConnection()).getSubmissionUploadFeaturePage(7, 'other', pagination);
         expect.fail('Expected ApiNotFoundError');
       } catch (error_) {
         expect(error_).to.be.instanceOf(ApiNotFoundError);

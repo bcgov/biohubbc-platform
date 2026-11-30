@@ -230,7 +230,7 @@ describe('PortalSubmissionFeaturePage', () => {
     );
   });
 
-  it('sends a caller whose team policy grants do not reach the feature to the forbidden page', async () => {
+  it('sends a caller refused by the feature route to the forbidden page', async () => {
     mockGetSubmissionFeatureBySubmissionId.mockRejectedValue({ status: 403, message: 'Access Denied' });
 
     const { findByText } = renderPage();

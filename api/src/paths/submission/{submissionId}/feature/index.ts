@@ -32,7 +32,7 @@ export const GET: Operation = [
 
 GET.apiDoc = {
   description:
-    "Retrieves one page of the submission's published (approved) features that the caller's team policy grants reach. Unreviewed features are returned by the upload's feature list instead. Available to active members of the submission's team and to data and system administrators; every caller, including an administrator, sees only the features their own team policy grants reach.",
+    "Retrieves one page of the submission's published (approved) features. Unreviewed features are returned by the upload's feature list instead. Available to active members of the submission's team and to data and system administrators, regardless of the features' security.",
   tags: ['submission'],
   security: [{ Bearer: [] }],
   parameters: [
@@ -51,11 +51,16 @@ GET.apiDoc = {
       required: false,
       schema: { type: 'string', enum: ['current', 'superseded', 'all'], default: 'current' }
     },
-    ...paginationRequestQueryParamSchema
+    ...paginationRequestQueryParamSchema.filter((parameter) => parameter.name !== 'sort'),
+    {
+      in: 'query',
+      name: 'sort',
+      schema: { type: 'string', enum: ['submission_feature_id', 'feature_type_name'] }
+    }
   ],
   responses: {
     200: {
-      description: 'A paginated list of visible submission features.',
+      description: "A paginated list of the submission's features.",
       content: {
         'application/json': {
           schema: SubmissionFeatureListResponseSchema
@@ -81,14 +86,8 @@ export function getSubmissionFeatures(): RequestHandler {
     try {
       await connection.open();
 
-      const systemUserId = connection.systemUserId();
       const submissionService = new SubmissionService(connection);
-      const page = await submissionService.getSubmissionFeaturePage(
-        submissionId,
-        systemUserId,
-        { lifecycle },
-        paginationOptions
-      );
+      const page = await submissionService.getSubmissionFeaturePage(submissionId, { lifecycle }, paginationOptions);
 
       await connection.commit();
 

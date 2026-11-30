@@ -4,8 +4,8 @@ import type { Knex } from 'knex';
  * Grant every existing submission's team an approved access policy over the submission's features.
  *
  * New submissions receive this policy when they are created (`SubmissionService.insertSubmissionRecord`). This
- * backfills the same policy for submissions created before then, so a submission team's feature access is always
- * managed through `team_policy` like any other grant.
+ * backfills the same policy for submissions created before then, so a submission team finds the submission's secured
+ * features in search and downloads. The submission routes authorize the team by membership and do not read it.
  *
  * For each active submission with an active team, this writes the same rows the API writes: the reusable
  * `security_scope` (shared by hash), an approved `policy` named `Submission Policy <uuid>`, its single `allow`

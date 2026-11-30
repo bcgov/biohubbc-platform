@@ -7,6 +7,7 @@ import { BaseRepository } from './base-repository';
 import {
   codePropertyValueJson,
   featureReferencePropertyValueJson,
+  isSubmissionFeatureNotWithdrawn,
   isSubmissionFeaturePublished,
   taxonPropertyValueJson
 } from './sql-fragments';
@@ -303,6 +304,8 @@ export class SubmissionFeaturePropertyRepository extends BaseRepository {
       sqlStatement.append(`
           AND sf.submission_id = `);
       sqlStatement.append(SQL`${scope.submissionId}`);
+      sqlStatement.append(`
+          AND ${isSubmissionFeatureNotWithdrawn('sf')}`);
     } else {
       sqlStatement.append(`
           AND ${isSubmissionFeaturePublished('sf')}`);

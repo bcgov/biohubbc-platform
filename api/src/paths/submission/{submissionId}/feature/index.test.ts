@@ -29,8 +29,8 @@ describe('getSubmissionFeatures', () => {
   ];
   const pagination = { total: 1, current_page: 2, last_page: 1, per_page: 10, sort: undefined, order: undefined };
 
-  it('returns the current features page for the authenticated user by default', async () => {
-    const connection = getMockDBConnection({ systemUserId: () => 1000 });
+  it('returns the current features page by default', async () => {
+    const connection = getMockDBConnection();
     sinon.stub(db.dbDependencies, 'getDBConnection').returns(connection);
     const pageStub = sinon
       .stub(SubmissionService.prototype, 'getSubmissionFeaturePage')
@@ -44,18 +44,13 @@ describe('getSubmissionFeatures', () => {
 
     await requestHandler(mockReq, mockRes, () => {});
 
-    expect(pageStub).to.have.been.calledOnceWith(
-      1,
-      1000,
-      { lifecycle: 'current' },
-      sinon.match({ page: 2, limit: 10 })
-    );
+    expect(pageStub).to.have.been.calledOnceWith(1, { lifecycle: 'current' }, sinon.match({ page: 2, limit: 10 }));
     expect(mockRes.statusValue).to.equal(200);
     expect(mockRes.jsonValue).to.eql({ features, pagination });
   });
 
   it('passes the requested lifecycle to the service', async () => {
-    const connection = getMockDBConnection({ systemUserId: () => 1000 });
+    const connection = getMockDBConnection();
     sinon.stub(db.dbDependencies, 'getDBConnection').returns(connection);
     const pageStub = sinon
       .stub(SubmissionService.prototype, 'getSubmissionFeaturePage')
@@ -69,7 +64,7 @@ describe('getSubmissionFeatures', () => {
 
     await requestHandler(mockReq, mockRes, () => {});
 
-    expect(pageStub).to.have.been.calledOnceWith(1, 1000, { lifecycle: 'superseded' }, sinon.match.object);
+    expect(pageStub).to.have.been.calledOnceWith(1, { lifecycle: 'superseded' }, sinon.match.object);
   });
 
   it('documents the lifecycle query parameter with current as the default', () => {
@@ -78,6 +73,16 @@ describe('getSubmissionFeatures', () => {
     );
 
     expect(lifecycle?.schema).to.eql({ type: 'string', enum: ['current', 'superseded', 'all'], default: 'current' });
+  });
+
+  it('accepts only the listed columns as sorts', () => {
+    const sorts = (index.GET.apiDoc?.parameters as { name: string; schema: unknown }[]).filter(
+      (parameter) => parameter.name === 'sort'
+    );
+
+    expect(sorts.map(({ schema }) => schema)).to.eql([
+      { type: 'string', enum: ['submission_feature_id', 'feature_type_name'] }
+    ]);
   });
 });
 

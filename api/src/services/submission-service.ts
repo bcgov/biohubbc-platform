@@ -95,9 +95,9 @@ export class SubmissionService extends DBService {
   /**
    * Insert a new submission record with its team and the team's access policy.
    *
-   * The submitter and the additional users form the submission's team, which can read and upload to the submission.
-   * Team membership does not reach feature content: an approved policy linked to the team grants it access to every
-   * feature in the submission, so the team's feature access is managed like any other policy grant.
+   * The submitter and the additional users form the submission's team, which can read the submission, with every one of
+   * its uploads and features, and upload to it. Search, downloads and the public feature routes do not read team
+   * membership, so an approved policy linked to the team grants it the submission's secured features there.
    *
    * @param {ICreateSubmission} submissionData
    * @param {number[]} [additionalSystemUserIds] Additional users to add to the submission team
@@ -424,11 +424,10 @@ export class SubmissionService extends DBService {
   /**
    * Get one page of a submission's published (approved) features in a lifecycle, with the total.
    *
-   * Only features reached by one of the caller's team policy grants are returned. Unreviewed features are not
-   * published, so they appear only in their upload's feature list until the upload is approved.
+   * Security does not filter the list: the route authorizes the caller for the whole submission. Unreviewed features
+   * are not published, so they appear only in their upload's feature list until the upload is approved.
    *
    * @param {number} submissionId ID of the submission whose features should be returned.
-   * @param {number} systemUserId Caller whose team policy grants select the features.
    * @param {SubmissionFeatureListFilters} filters Lifecycle of the published features returned.
    * @param {ApiPaginationOptions} pagination Page, page size and sort.
    * @returns {Promise<SubmissionFeaturePage>} The page of features and its pagination totals.
@@ -436,17 +435,11 @@ export class SubmissionService extends DBService {
    */
   async getSubmissionFeaturePage(
     submissionId: number,
-    systemUserId: number,
     filters: SubmissionFeatureListFilters,
     pagination: ApiPaginationOptions
   ): Promise<SubmissionFeaturePage> {
-    const features = await this.submissionRepository.getSubmissionFeatures(
-      submissionId,
-      systemUserId,
-      filters,
-      pagination
-    );
-    const total = await this.submissionRepository.getSubmissionFeaturesCount(submissionId, systemUserId, filters);
+    const features = await this.submissionRepository.getSubmissionFeatures(submissionId, filters, pagination);
+    const total = await this.submissionRepository.getSubmissionFeaturesCount(submissionId, filters);
 
     return { features, pagination: makePaginationResponse(total, pagination) };
   }
@@ -454,11 +447,10 @@ export class SubmissionService extends DBService {
   /**
    * Get one page of an upload's features at any lifecycle stage (unreviewed, current or superseded), with the total.
    *
-   * Only features reached by one of the caller's team policy grants are returned.
+   * Security does not filter the list: the route authorizes the caller for the whole submission.
    *
    * @param {number} submissionId Submission the upload belongs to.
    * @param {string} submissionUploadId Upload whose features are returned.
-   * @param {number} systemUserId Caller whose team policy grants select the features.
    * @param {ApiPaginationOptions} pagination Page, page size and sort.
    * @returns {Promise<SubmissionFeaturePage>} The page of the upload's features and its pagination totals.
    * @throws {ApiNotFoundError} If the submission has no active upload with the ID.
@@ -467,7 +459,6 @@ export class SubmissionService extends DBService {
   async getSubmissionUploadFeaturePage(
     submissionId: number,
     submissionUploadId: string,
-    systemUserId: number,
     pagination: ApiPaginationOptions
   ): Promise<SubmissionFeaturePage> {
     await this.submissionUploadRepository.getSubmissionUploadBySubmissionId(submissionId, submissionUploadId);
@@ -475,14 +466,9 @@ export class SubmissionService extends DBService {
     const features = await this.submissionRepository.getSubmissionUploadFeatures(
       submissionId,
       submissionUploadId,
-      systemUserId,
       pagination
     );
-    const total = await this.submissionRepository.getSubmissionUploadFeaturesCount(
-      submissionId,
-      submissionUploadId,
-      systemUserId
-    );
+    const total = await this.submissionRepository.getSubmissionUploadFeaturesCount(submissionId, submissionUploadId);
 
     return { features, pagination: makePaginationResponse(total, pagination) };
   }

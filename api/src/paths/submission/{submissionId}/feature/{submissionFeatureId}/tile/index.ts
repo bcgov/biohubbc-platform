@@ -35,16 +35,6 @@ export const POST: Operation = [
       }
     ]
   })),
-  // Being allowed to read the submission does not reach its features, so a policy grant is required as well.
-  authorizeRequestHandler((req) => ({
-    and: [
-      {
-        discriminator: 'SubmissionFeatureGrant',
-        submissionId: Number(req.params.submissionId),
-        submissionFeatureId: Number(req.params.submissionFeatureId)
-      }
-    ]
-  })),
   createSubmissionFeatureTileSession()
 ];
 
@@ -90,9 +80,9 @@ POST.apiDoc = {
  * Create a tile session for a single submission feature.
  *
  * The token is scoped by construction rather than by validation: its `ctx` claim is built from the
- * submission and feature ids the authorization rules above just approved. The grant rule checks that the feature
- * belongs to the submission; system administrators bypass it, but the extent and the tile source both require the
- * pair to match, so a mismatched one yields no token. There is no client supplied input that the token widens.
+ * submission the authorization rule above just approved and the requested feature. The extent and the tile source both
+ * require the feature to belong to that submission, so a mismatched pair yields no token. There is no client supplied
+ * input that the token widens.
  *
  * The tile source and the extent only read published features, so an unreviewed feature has no map yet.
  *

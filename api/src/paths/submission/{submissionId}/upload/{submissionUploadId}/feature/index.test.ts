@@ -33,8 +33,8 @@ describe('GET /api/submission/{submissionId}/upload/{submissionUploadId}/feature
     expect(index.GET.apiDoc?.security).to.eql([{ Bearer: [] }]);
   });
 
-  it("returns a page of the upload's features for the authenticated user", async () => {
-    sinon.stub(db.dbDependencies, 'getDBConnection').returns(getMockDBConnection({ systemUserId: () => 1000 }));
+  it("returns a page of the upload's features", async () => {
+    sinon.stub(db.dbDependencies, 'getDBConnection').returns(getMockDBConnection());
     const page = {
       features: [{ submission_id: 7, submission_feature_id: 20, feature_type_name: 'observation', feature_type_id: 3 }],
       pagination: { total: 1, current_page: 1, last_page: 1, per_page: 10, sort: undefined, order: undefined }
@@ -48,8 +48,18 @@ describe('GET /api/submission/{submissionId}/upload/{submissionUploadId}/feature
 
     await index.getSubmissionUploadFeatures()(mockReq, mockRes, mockNext);
 
-    expect(pageStub).to.have.been.calledOnceWith(7, 'upload-id', 1000, sinon.match({ page: 1, limit: 10 }));
+    expect(pageStub).to.have.been.calledOnceWith(7, 'upload-id', sinon.match({ page: 1, limit: 10 }));
     expect(mockRes.statusValue).to.equal(200);
     expect(mockRes.jsonValue).to.eql(page);
+  });
+
+  it('accepts only the listed columns as sorts', () => {
+    const sorts = (index.GET.apiDoc?.parameters as { name: string; schema: unknown }[]).filter(
+      (parameter) => parameter.name === 'sort'
+    );
+
+    expect(sorts.map(({ schema }) => schema)).to.eql([
+      { type: 'string', enum: ['submission_feature_id', 'feature_type_name'] }
+    ]);
   });
 });

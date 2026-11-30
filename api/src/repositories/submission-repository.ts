@@ -24,7 +24,6 @@ import {
   buildSecurityFilter,
   isEffectivelySecured,
   isSubmissionFeatureCurrent,
-  isSubmissionFeatureGrantedToUser,
   isSubmissionFeaturePublished
 } from './sql-fragments';
 
@@ -1288,18 +1287,17 @@ export class SubmissionRepository extends BaseRepository {
   }
 
   /**
-   * Build the query for a submission's features that the caller's policy grants reach.
+   * Build the query for a submission's features.
    *
-   * The grant is matched against the feature rows themselves (`isSubmissionFeatureGrantedToUser`), without
-   * `submission_feature_closure`, so callers can add lifecycle predicates for features that are not in the closure.
+   * Applies no security or lifecycle predicate: the submission routes authorize the caller for the whole submission, and
+   * callers add the lifecycle they need.
    *
    * @param {Knex} knex Knex instance used to construct the query.
    * @param {number} submissionId Submission whose features are returned.
-   * @param {number} systemUserId Caller whose team policy grants select the features.
    * @returns {Knex.QueryBuilder} Unexecuted query over `submission_feature`, selecting the feature's identifiers and type.
    * @memberof SubmissionRepository
    */
-  private _getGrantedSubmissionFeaturesQuery(knex: Knex, submissionId: number, systemUserId: number) {
+  private _getSubmissionFeatureRowsQuery(knex: Knex, submissionId: number) {
     return knex('submission_feature')
       .select(
         'submission_feature.submission_id',
@@ -1308,27 +1306,20 @@ export class SubmissionRepository extends BaseRepository {
         knex.raw('feature_type.name AS feature_type_name')
       )
       .join('feature_type', 'feature_type.feature_type_id', 'submission_feature.feature_type_id')
-      .where('submission_feature.submission_id', submissionId)
-      .whereRaw(isSubmissionFeatureGrantedToUser('submission_feature'), [systemUserId]);
+      .where('submission_feature.submission_id', submissionId);
   }
 
   /**
-   * Build the query for a submission's published features in a lifecycle that the caller's policy grants reach.
+   * Build the query for a submission's published features in a lifecycle.
    *
    * @param {Knex} knex Knex instance used to construct the query.
    * @param {number} submissionId Submission whose features are returned.
-   * @param {number} systemUserId Caller whose team policy grants select the features.
    * @param {SubmissionFeatureListFilters} filters Lifecycle of the published features returned.
    * @returns {Knex.QueryBuilder} Query for the submission's published features in the requested lifecycle.
    * @memberof SubmissionRepository
    */
-  private _getSubmissionFeaturesBaseQuery(
-    knex: Knex,
-    submissionId: number,
-    systemUserId: number,
-    filters: SubmissionFeatureListFilters
-  ) {
-    const baseQuery = this._getGrantedSubmissionFeaturesQuery(knex, submissionId, systemUserId).whereRaw(
+  private _getSubmissionFeaturesBaseQuery(knex: Knex, submissionId: number, filters: SubmissionFeatureListFilters) {
+    const baseQuery = this._getSubmissionFeatureRowsQuery(knex, submissionId).whereRaw(
       isSubmissionFeaturePublished('submission_feature')
     );
 
@@ -1340,14 +1331,13 @@ export class SubmissionRepository extends BaseRepository {
       baseQuery.whereRaw(`NOT (${isSubmissionFeatureCurrent('submission_feature')})`);
     }
 
-    return knex.with('base_features', baseQuery).select('*').from('base_features');
+    return baseQuery;
   }
 
   /**
-   * Get one page of a submission's published features in a lifecycle that the caller's policy grants reach.
+   * Get one page of a submission's published features in a lifecycle.
    *
    * @param {number} submissionId ID of the submission whose features should be returned.
-   * @param {number} systemUserId Caller whose team policy grants select the features.
    * @param {SubmissionFeatureListFilters} filters Lifecycle of the published features returned.
    * @param {ApiPaginationOptions} [pagination] Optional pagination and sorting options.
    * @returns {Promise<SubmissionFeatureForReview[]>} The page of matching features.
@@ -1355,13 +1345,12 @@ export class SubmissionRepository extends BaseRepository {
    */
   async getSubmissionFeatures(
     submissionId: number,
-    systemUserId: number,
     filters: SubmissionFeatureListFilters,
     pagination?: ApiPaginationOptions
   ): Promise<SubmissionFeatureForReview[]> {
     const knex = getKnex();
 
-    const baseQuery = this._getSubmissionFeaturesBaseQuery(knex, submissionId, systemUserId, filters);
+    const baseQuery = this._getSubmissionFeaturesBaseQuery(knex, submissionId, filters);
 
     this.applyPagination(baseQuery, pagination);
     // Requested sorts can tie, so the unique ID keeps pages deterministic.
@@ -1373,22 +1362,17 @@ export class SubmissionRepository extends BaseRepository {
   }
 
   /**
-   * Count a submission's published features in a lifecycle that the caller's policy grants reach.
+   * Count a submission's published features in a lifecycle.
    *
    * @param {number} submissionId ID of the submission whose features should be counted.
-   * @param {number} systemUserId Caller whose team policy grants select the features.
    * @param {SubmissionFeatureListFilters} filters Lifecycle of the published features counted.
    * @returns {Promise<number>} Number of matching features.
    * @memberof SubmissionRepository
    */
-  async getSubmissionFeaturesCount(
-    submissionId: number,
-    systemUserId: number,
-    filters: SubmissionFeatureListFilters
-  ): Promise<number> {
+  async getSubmissionFeaturesCount(submissionId: number, filters: SubmissionFeatureListFilters): Promise<number> {
     const knex = getKnex();
 
-    const baseQuery = this._getSubmissionFeaturesBaseQuery(knex, submissionId, systemUserId, filters);
+    const baseQuery = this._getSubmissionFeaturesBaseQuery(knex, submissionId, filters);
     const countQuery = knex.from(baseQuery.as('sf_base')).select(knex.raw('count(*)::integer as count'));
 
     const response = await this.connection.knex(countQuery, CountResult);
@@ -1397,11 +1381,10 @@ export class SubmissionRepository extends BaseRepository {
   }
 
   /**
-   * Get one page of an upload's features, at any lifecycle stage, that the caller's policy grants reach.
+   * Get one page of an upload's features, at any lifecycle stage.
    *
    * @param {number} submissionId Submission the upload belongs to.
    * @param {string} submissionUploadId Upload whose features are returned.
-   * @param {number} systemUserId Caller whose team policy grants select the features.
    * @param {ApiPaginationOptions} [pagination] Optional pagination and sorting options.
    * @returns {Promise<SubmissionFeatureForReview[]>} The page of the upload's features.
    * @memberof SubmissionRepository
@@ -1409,16 +1392,14 @@ export class SubmissionRepository extends BaseRepository {
   async getSubmissionUploadFeatures(
     submissionId: number,
     submissionUploadId: string,
-    systemUserId: number,
     pagination?: ApiPaginationOptions
   ): Promise<SubmissionFeatureForReview[]> {
     const knex = getKnex();
 
-    const featuresQuery = this._getGrantedSubmissionFeaturesQuery(knex, submissionId, systemUserId).where(
+    const baseQuery = this._getSubmissionFeatureRowsQuery(knex, submissionId).where(
       'submission_feature.submission_upload_id',
       submissionUploadId
     );
-    const baseQuery = knex.with('base_features', featuresQuery).select('*').from('base_features');
 
     this.applyPagination(baseQuery, pagination);
     // Requested sorts can tie, so the unique ID keeps pages deterministic.
@@ -1430,26 +1411,21 @@ export class SubmissionRepository extends BaseRepository {
   }
 
   /**
-   * Count an upload's features, at any lifecycle stage, that the caller's policy grants reach.
+   * Count an upload's features, at any lifecycle stage.
    *
    * @param {number} submissionId Submission the upload belongs to.
    * @param {string} submissionUploadId Upload whose features are counted.
-   * @param {number} systemUserId Caller whose team policy grants select the features.
-   * @returns {Promise<number>} Number of the upload's features the caller can see.
+   * @returns {Promise<number>} Number of the upload's features.
    * @memberof SubmissionRepository
    */
-  async getSubmissionUploadFeaturesCount(
-    submissionId: number,
-    submissionUploadId: string,
-    systemUserId: number
-  ): Promise<number> {
+  async getSubmissionUploadFeaturesCount(submissionId: number, submissionUploadId: string): Promise<number> {
     const knex = getKnex();
 
-    const featuresQuery = this._getGrantedSubmissionFeaturesQuery(knex, submissionId, systemUserId).where(
+    const baseQuery = this._getSubmissionFeatureRowsQuery(knex, submissionId).where(
       'submission_feature.submission_upload_id',
       submissionUploadId
     );
-    const countQuery = knex.from(featuresQuery.as('sf_base')).select(knex.raw('count(*)::integer as count'));
+    const countQuery = knex.from(baseQuery.as('sf_base')).select(knex.raw('count(*)::integer as count'));
 
     const response = await this.connection.knex(countQuery, CountResult);
 

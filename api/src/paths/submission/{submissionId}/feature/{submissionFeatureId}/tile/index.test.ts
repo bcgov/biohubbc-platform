@@ -18,7 +18,7 @@ describe('POST /api/submission/{submissionId}/feature/{submissionFeatureId}/tile
     sinon.restore();
   });
 
-  it("authorizes the submission's team and data administrators, and requires a policy grant on the feature in that submission", async () => {
+  it("authorizes only the submission's team and data administrators", async () => {
     sinon.stub(authorizationDependencies, 'authorizeRequest').resolves(true);
     const { mockReq, mockRes, mockNext } = getRequestHandlerMocks();
     mockReq.params = { submissionId: '7', submissionFeatureId: '20' };
@@ -32,11 +32,7 @@ describe('POST /api/submission/{submissionId}/feature/{submissionFeatureId}/tile
       ]
     });
 
-    await getOperationHandler(index.POST, 2)(mockReq, mockRes, mockNext);
-
-    expect(mockReq.authorization_scheme).to.eql({
-      and: [{ discriminator: 'SubmissionFeatureGrant', submissionId: 7, submissionFeatureId: 20 }]
-    });
+    expect(index.POST).to.have.lengthOf(3);
     expect(index.POST.apiDoc?.security).to.eql([{ Bearer: [] }]);
   });
 

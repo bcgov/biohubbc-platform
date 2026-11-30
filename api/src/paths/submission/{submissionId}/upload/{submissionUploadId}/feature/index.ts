@@ -31,7 +31,7 @@ export const GET: Operation = [
 
 GET.apiDoc = {
   description:
-    "Retrieves one page of an upload's features at any lifecycle stage (unreviewed, current or superseded) that the caller's team policy grants reach. Available to active members of the submission's team and to data and system administrators; every caller, including an administrator, sees only the features their own team policy grants reach.",
+    "Retrieves one page of an upload's features at any lifecycle stage (unreviewed, current or superseded). Available to active members of the submission's team and to data and system administrators, regardless of the features' security.",
   tags: ['submission'],
   security: [{ Bearer: [] }],
   parameters: [
@@ -49,7 +49,12 @@ GET.apiDoc = {
       schema: { type: 'string', format: 'uuid' },
       required: true
     },
-    ...paginationRequestQueryParamSchema
+    ...paginationRequestQueryParamSchema.filter((parameter) => parameter.name !== 'sort'),
+    {
+      in: 'query',
+      name: 'sort',
+      schema: { type: 'string', enum: ['submission_feature_id', 'feature_type_name'] }
+    }
   ],
   responses: {
     200: {
@@ -79,12 +84,10 @@ export function getSubmissionUploadFeatures(): RequestHandler {
     try {
       await connection.open();
 
-      const systemUserId = connection.systemUserId();
       const submissionService = new SubmissionService(connection);
       const page = await submissionService.getSubmissionUploadFeaturePage(
         submissionId,
         submissionUploadId,
-        systemUserId,
         paginationOptions
       );
 

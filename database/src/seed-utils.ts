@@ -101,8 +101,9 @@ export const computeSubmissionFeatureClosureForUpload = async (
  * import the api service. The migration that backfills this policy runs before seeds, so seeds MUST call this for every
  * submission they create.
  *
+ * The submission routes authorize the team by membership and do not read this policy; it is for search and downloads.
  * Scope anchors are not written, because the submission has no features yet when its policy is created, so the policy
- * does not reach secured features in search or downloads until the scope's anchors are computed.
+ * does not reach secured features there until the scope's anchors are computed.
  *
  * @param {SeedConnection} knex
  * @param {number} submission_id Submission whose team receives the policy.

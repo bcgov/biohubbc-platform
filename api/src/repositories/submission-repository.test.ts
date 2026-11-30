@@ -757,23 +757,23 @@ describe('SubmissionRepository', () => {
       return { connection, queries };
     };
 
-    it("lists only the submission's published current features that the caller's grants reach", async () => {
+    it("lists only the submission's published current features, with no access predicate", async () => {
       const { connection, queries } = captureKnex();
 
-      await new SubmissionRepository(connection).getSubmissionFeatures(7, 1000, { lifecycle: 'current' });
+      await new SubmissionRepository(connection).getSubmissionFeatures(7, { lifecycle: 'current' });
 
       const { sql, bindings } = queries[0];
       expect(sql).to.include('"submission_feature"."submission_id" = ?');
       expect(sql).to.include('submission_feature.record_effective_date <= now()');
       expect(sql).to.include('submission_feature.successor_submission_feature_id IS NULL');
-      expect(sql).to.include('FROM team_member grant_tm');
-      expect(bindings).to.include.members([7, 1000]);
+      expect(sql).not.to.include('team_member');
+      expect(bindings).to.include.members([7]);
     });
 
     it('lists only superseded or ended published features for the superseded lifecycle', async () => {
       const { connection, queries } = captureKnex();
 
-      await new SubmissionRepository(connection).getSubmissionFeatures(7, 1000, { lifecycle: 'superseded' });
+      await new SubmissionRepository(connection).getSubmissionFeatures(7, { lifecycle: 'superseded' });
 
       expect(queries[0].sql).to.include('submission_feature.record_effective_date <= now()');
       expect(queries[0].sql).to.include('NOT (submission_feature.record_effective_date <= now() AND');
@@ -782,36 +782,36 @@ describe('SubmissionRepository', () => {
     it('lists every published feature for the all lifecycle', async () => {
       const { connection, queries } = captureKnex();
 
-      await new SubmissionRepository(connection).getSubmissionFeatures(7, 1000, { lifecycle: 'all' });
+      await new SubmissionRepository(connection).getSubmissionFeatures(7, { lifecycle: 'all' });
 
       expect(queries[0].sql).to.include('submission_feature.record_effective_date <= now()');
       expect(queries[0].sql).not.to.include('successor_submission_feature_id IS NULL');
     });
 
-    it('counts with the same lifecycle and grant predicates', async () => {
+    it('counts with the same lifecycle predicates', async () => {
       const { connection, queries } = captureKnex([{ count: 42 }]);
 
-      const count = await new SubmissionRepository(connection).getSubmissionFeaturesCount(7, 1000, {
+      const count = await new SubmissionRepository(connection).getSubmissionFeaturesCount(7, {
         lifecycle: 'current'
       });
 
       expect(count).to.equal(42);
       expect(queries[0].sql).to.include('submission_feature.successor_submission_feature_id IS NULL');
-      expect(queries[0].sql).to.include('FROM team_member grant_tm');
-      expect(queries[0].bindings).to.include.members([7, 1000]);
+      expect(queries[0].sql).not.to.include('team_member');
+      expect(queries[0].bindings).to.include.members([7]);
     });
 
     it("lists an upload's features at any lifecycle stage without reading the closure", async () => {
       const { connection, queries } = captureKnex();
 
-      await new SubmissionRepository(connection).getSubmissionUploadFeatures(7, 'upload-id', 1000);
+      await new SubmissionRepository(connection).getSubmissionUploadFeatures(7, 'upload-id');
 
       const { sql, bindings } = queries[0];
       expect(sql).to.include('"submission_feature"."submission_upload_id" = ?');
-      expect(sql).to.include('FROM team_member grant_tm');
+      expect(sql).not.to.include('team_member');
       expect(sql).not.to.include('record_effective_date');
       expect(sql).not.to.include('submission_feature_closure');
-      expect(bindings).to.include.members([7, 'upload-id', 1000]);
+      expect(bindings).to.include.members([7, 'upload-id']);
     });
 
     it('orders pages by the requested sort, then by feature ID', async () => {
@@ -819,8 +819,8 @@ describe('SubmissionRepository', () => {
       const repository = new SubmissionRepository(connection);
       const pagination = { page: 2, limit: 10, sort: 'feature_type_name', order: 'desc' as const };
 
-      await repository.getSubmissionFeatures(7, 1000, { lifecycle: 'all' }, pagination);
-      await repository.getSubmissionUploadFeatures(7, 'upload-id', 1000, pagination);
+      await repository.getSubmissionFeatures(7, { lifecycle: 'all' }, pagination);
+      await repository.getSubmissionUploadFeatures(7, 'upload-id', pagination);
 
       for (const { sql } of queries) {
         expect(sql).to.include('order by "feature_type_name" desc, "submission_feature_id" asc');
@@ -833,8 +833,8 @@ describe('SubmissionRepository', () => {
       const repository = new SubmissionRepository(connection);
       const pagination = { page: 1, limit: 10 };
 
-      await repository.getSubmissionFeatures(7, 1000, { lifecycle: 'all' }, pagination);
-      await repository.getSubmissionUploadFeatures(7, 'upload-id', 1000, pagination);
+      await repository.getSubmissionFeatures(7, { lifecycle: 'all' }, pagination);
+      await repository.getSubmissionUploadFeatures(7, 'upload-id', pagination);
 
       for (const { sql } of queries) {
         expect(sql).to.include('order by "submission_feature_id" asc');
@@ -845,11 +845,11 @@ describe('SubmissionRepository', () => {
     it("counts an upload's features with the same predicates", async () => {
       const { connection, queries } = captureKnex([{ count: 3 }]);
 
-      const count = await new SubmissionRepository(connection).getSubmissionUploadFeaturesCount(7, 'upload-id', 1000);
+      const count = await new SubmissionRepository(connection).getSubmissionUploadFeaturesCount(7, 'upload-id');
 
       expect(count).to.equal(3);
       expect(queries[0].sql).not.to.include('submission_feature_closure');
-      expect(queries[0].bindings).to.include.members([7, 'upload-id', 1000]);
+      expect(queries[0].bindings).to.include.members([7, 'upload-id']);
     });
   });
 

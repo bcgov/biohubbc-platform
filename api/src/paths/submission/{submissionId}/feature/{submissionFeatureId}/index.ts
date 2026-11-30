@@ -24,22 +24,12 @@ export const GET: Operation = [
       }
     ]
   })),
-  // Being allowed to read the submission does not reach its features, so a policy grant is required as well.
-  authorizeRequestHandler((req) => ({
-    and: [
-      {
-        discriminator: 'SubmissionFeatureGrant',
-        submissionId: Number(req.params.submissionId),
-        submissionFeatureId: Number(req.params.submissionFeatureId)
-      }
-    ]
-  })),
   getSubmissionFeatureBySubmissionId()
 ];
 
 GET.apiDoc = {
   description:
-    "Retrieves one of the submission's features at any lifecycle stage (unreviewed, current or superseded). A superseded feature carries its successor_submission_feature_id. Available to active members of the submission's team and data administrators whose team policy grants reach the feature, and to system administrators.",
+    "Retrieves one of the submission's features at any lifecycle stage (unreviewed, current or superseded). A superseded feature carries its successor_submission_feature_id. Available to active members of the submission's team and to data and system administrators, regardless of the feature's security.",
   tags: ['submission'],
   security: [{ Bearer: [] }],
   parameters: [

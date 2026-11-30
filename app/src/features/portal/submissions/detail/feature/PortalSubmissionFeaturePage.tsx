@@ -22,8 +22,7 @@ import { buildSubmissionFeaturePath, buildSubmissionPropertyValuePathResolvers, 
  * Owns portal route parsing, submission and feature loading, authorization error handling, and portal-scoped feature
  * detail layout. The page is for the submission's team and reads through the submission's own feature routes, so it
  * also shows unreviewed and superseded features (a superseded one carries the superseded banner). A caller outside the
- * team who is not an administrator, or whose team policy grants do not reach the feature within this submission, is sent to the forbidden page. A
- * feature the submission does not have is therefore not found for system administrators, and forbidden to everyone else.
+ * team who is not an administrator is sent to the forbidden page. A feature the submission does not have is not found.
  *
  * A feature opened from an upload carries it in the `upload` query parameter, and its breadcrumb returns there.
  *
@@ -97,8 +96,7 @@ export const PortalSubmissionFeaturePage = () => {
     return <Navigate to="/forbidden" replace />;
   }
 
-  // The route's grant check refuses a feature id that is not in the submission (forbidden above). System administrators
-  // bypass it, so for them the feature is not found.
+  // The route authorizes the submission, so a feature id that is not in it is not found.
   if (submissionId === null || submissionFeatureId === null || featureErrorStatus === 404) {
     return <Navigate to="/page-not-found" replace />;
   }
