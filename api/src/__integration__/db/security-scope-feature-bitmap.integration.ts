@@ -1,6 +1,6 @@
 // Integration test for the security scope feature bitmap — verifies the schema contract
 // (the feature_ids roaringbitmap column on security_scope) and the bitmap build
-// (SecurityScopeService.buildScopeFeatureBitmap) against the real database.
+// (SecurityScopeService.startScopeFeatureBitmapBuild and buildScopeFeatureBitmapBatch) against the real database.
 //
 // Closure rows for the fixtures are written by hand rather than through the closure recompute, so
 // the spec can hold shapes the recompute never produces together: a non-current feature that still
