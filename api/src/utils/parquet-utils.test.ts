@@ -1,4 +1,4 @@
-import parquetjs from '@dsnp/parquetjs';
+import * as parquetjs from '@dsnp/parquetjs';
 import { expect } from 'chai';
 import { describe, it } from 'mocha';
 import fs from 'node:fs/promises';
@@ -1067,7 +1067,16 @@ describe('parquet-utils', () => {
         const schema = buildParquetSchema(properties);
         const writer = await parquetjs.ParquetWriter.openFile(schema, tmpFile);
         await writer.appendRow(
-          featureToRow({ uuid: 'u-1', parent_uuid: null, submission_feature_id: 1, data: featureData }, properties)
+          featureToRow(
+            {
+              uuid: 'u-1',
+              parent_uuid: null,
+              submission_feature_id: 1,
+              feature_type_name: 'observation',
+              data: featureData
+            },
+            properties
+          )
         );
         await writer.close();
 
@@ -1205,7 +1214,9 @@ describe('parquet-utils', () => {
 
     it('rejects a footer entry that is not a property list', async () => {
       await writeAndOpen({ [PARQUET_PROPERTIES_METADATA_KEY]: '{"not":"a list"}' }, (reader) => {
-        expect(() => readParquetPropertiesMetadata(reader)).to.throw(ZodError);
+        expect(() => readParquetPropertiesMetadata(reader))
+          .to.throw(Error, /expected array, received object/)
+          .that.is.instanceOf(ZodError);
       });
     });
 

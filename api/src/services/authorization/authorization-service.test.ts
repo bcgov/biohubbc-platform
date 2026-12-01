@@ -6,7 +6,7 @@ import { getMockDBConnection } from '../../__mocks__/db';
 import { SYSTEM_IDENTITY_SOURCE } from '../../constants/database';
 import { SYSTEM_ROLE } from '../../constants/roles';
 import * as db from '../../database/db';
-import { SystemUser, SystemUserExtended } from '../../models/system-user';
+import { SystemUserExtended } from '../../models/system-user';
 import { ContributorService } from '../contributor-service';
 import { DownloadService } from '../download/download-service';
 import { UserService } from '../user-service';
@@ -135,8 +135,7 @@ describe('executeAuthorizeConfig', function () {
       },
       {
         discriminator: 'Policy',
-        submissionFeatureId: 1,
-        submissionId: 2
+        submissionFeatureId: 1
       }
     ];
     const mockDBConnection = getMockDBConnection();
@@ -731,7 +730,7 @@ describe('authorizeByPolicy', function () {
     sinon.restore();
   });
 
-  const systemUser: SystemUser = {
+  const systemUser: SystemUserExtended = {
     system_user_id: 1,
     user_identity_source_id: 2,
     user_identifier: 'test-user',
@@ -748,10 +747,13 @@ describe('authorizeByPolicy', function () {
     family_name: null,
     email: null,
     agency: null,
-    notes: null
+    notes: null,
+    identity_source: 'IDIR',
+    role_ids: [],
+    role_names: []
   };
 
-  it('returns true when the feature is accessible, passing the authenticated user id and entity ids', async function () {
+  it('returns true when the feature is accessible, passing the authenticated user id and feature id', async function () {
     const mockDBConnection = getMockDBConnection();
     sinon.stub(AuthorizationService.prototype, 'getCachedSystemUser').resolves(systemUser);
     const accessibleStub = sinon
@@ -762,12 +764,11 @@ describe('authorizeByPolicy', function () {
 
     const result = await authorizationService.authorizeByPolicy({
       discriminator: 'Policy',
-      submissionFeatureId: 2,
-      submissionId: 3
+      submissionFeatureId: 2
     });
 
     expect(result).to.be.true;
-    expect(accessibleStub).to.have.been.calledOnceWith(1, 2, 3);
+    expect(accessibleStub).to.have.been.calledOnceWith(1, 2);
   });
 
   it('returns false when the feature is not accessible to the user', async function () {
@@ -779,8 +780,7 @@ describe('authorizeByPolicy', function () {
 
     const result = await authorizationService.authorizeByPolicy({
       discriminator: 'Policy',
-      submissionFeatureId: 2,
-      submissionId: 3
+      submissionFeatureId: 2
     });
 
     expect(result).to.be.false;
@@ -797,12 +797,11 @@ describe('authorizeByPolicy', function () {
 
     const result = await authorizationService.authorizeByPolicy({
       discriminator: 'Policy',
-      submissionFeatureId: 2,
-      submissionId: 3
+      submissionFeatureId: 2
     });
 
     expect(result).to.be.true;
-    expect(accessibleStub).to.have.been.calledOnceWith(null, 2, 3);
+    expect(accessibleStub).to.have.been.calledOnceWith(null, 2);
   });
 });
 

@@ -1,4 +1,3 @@
-import { Knex } from 'knex';
 import SQL from 'sql-template-strings';
 import { z } from 'zod';
 import {
@@ -12,7 +11,6 @@ import {
   AdminSubmissionListFilters,
   AdminSubmissionListItem,
   SubmissionContributorMembership,
-  SubmissionFeatureForReview,
   SubmissionFilters,
   SubmissionSummary
 } from '../models/submission';
@@ -70,7 +68,7 @@ export const SubmissionFeatureRecord = z.object({
   submission_id: z.number(),
   feature_type_id: z.number(),
   source_id: z.string().nullable(),
-  data: z.record(z.any()),
+  data: z.record(z.string(), z.any()),
   content_hash: z.string().nullable(),
   reconciliation: z.enum(['new', 'modified', 'unmodified']).nullable(),
   successor_submission_feature_id: z.number().nullable(),
@@ -93,7 +91,6 @@ export const SubmissionFeature = z.object({
   successor_submission_feature_id: z.number().nullable(),
   terminal_submission_feature_id: z.number().nullable(),
   feature_type_name: z.string(),
-  submission_name: z.string(),
   contributor_name: z.string(),
   secured: z.boolean(),
   security_reasons: z.array(z.string())
@@ -135,6 +132,7 @@ export interface ISubmissionModel {
   uuid: string;
   system_user_id: number;
   team_id: string;
+  name: string;
   comment?: string | null;
   default_blueprint_id?: number | null;
   security_review_timestamp?: string | null;
@@ -251,17 +249,6 @@ export const SubmissionRecordWithSecurity = SubmissionRecord.omit({ comment: tru
 });
 
 export type SubmissionRecordWithSecurity = z.infer<typeof SubmissionRecordWithSecurity>;
-
-export const SubmissionRecordPublishedForPublic = SubmissionRecord.extend({
-  security: z.nativeEnum(SECURITY_APPLIED_STATUS),
-  root_feature_type_id: z.number(),
-  root_feature_type_name: z.string(),
-  root_feature_type_display_name: z.string()
-}).omit({
-  comment: true // Should not be included in public (non-admin) response
-});
-
-export type SubmissionRecordPublishedForPublic = z.infer<typeof SubmissionRecordPublishedForPublic>;
 
 export const SubmissionMessageRecord = z.object({
   submission_message_id: z.number(),
@@ -585,6 +572,7 @@ export class SubmissionRepository extends BaseRepository {
    *
    * @param {number} submissionId
    * @returns {Promise<ISubmissionModel>}
+   * @throws {ApiNotFoundError} If no submission exists for the given id.
    * @memberof SubmissionRepository
    */
   async getSubmissionRecordBySubmissionId(submissionId: number): Promise<ISubmissionModel> {
@@ -600,9 +588,9 @@ export class SubmissionRepository extends BaseRepository {
     const response = await this.connection.sql<ISubmissionModel>(sqlStatement);
 
     if (!response.rowCount) {
-      throw new ApiExecuteSQLError('Failed to get submission record', [
+      throw new ApiNotFoundError('Submission not found', [
         'SubmissionRepository->getSubmissionRecordBySubmissionId',
-        'rowCount was null or undefined, expected rowCount != 0'
+        { submissionId }
       ]);
     }
 
@@ -1183,111 +1171,6 @@ export class SubmissionRepository extends BaseRepository {
   }
 
   /**
-   * Get all published submissions.
-   *
-   * Note: Will only return the most recent published submission for each uuid.
-   *
-   * @returns {Promise<SubmissionRecordPublishedForPublic[]>}
-   * @memberof SubmissionRepository
-   */
-  async getPublishedSubmissions(): Promise<SubmissionRecordPublishedForPublic[]> {
-    const sqlStatement = SQL`
-      WITH RankedRows AS (
-        SELECT
-          t1.*,
-          ROW_NUMBER() OVER (PARTITION BY t1.uuid ORDER BY t1.publish_timestamp DESC) AS rank
-        FROM 
-          submission t1
-        WHERE
-          t1.security_review_timestamp IS NOT NULL
-        AND
-          t1.publish_timestamp IS NOT NULL
-      ),
-      FilteredRows as (
-        SELECT
-          t2.*
-        FROM 
-          RankedRows t2
-        WHERE
-          t2.rank = 1
-      )
-      SELECT
-        FilteredRows.submission_id,
-        FilteredRows.uuid,
-        FilteredRows.system_user_id,
-        FilteredRows.contributor_id,
-        FilteredRows.security_review_timestamp,
-        FilteredRows.publish_timestamp,
-        FilteredRows.submitted_timestamp,
-        FilteredRows.name,
-        FilteredRows.description,
-        FilteredRows.record_end_date,
-        FilteredRows.create_date,
-        FilteredRows.create_user,
-        FilteredRows.update_date,
-        FilteredRows.update_user,
-        FilteredRows.revision_count,
-        feature_type.feature_type_id as root_feature_type_id,
-        feature_type.name as root_feature_type_name,
-        feature_type.display_name as root_feature_type_display_name,
-        CASE
-          WHEN COUNT(submission_feature_security.submission_feature_security_id) = 0 THEN ${SECURITY_APPLIED_STATUS.UNSECURED}
-          WHEN COUNT(submission_feature_security.submission_feature_security_id) = COUNT(submission_feature.submission_feature_id) THEN ${SECURITY_APPLIED_STATUS.SECURED}
-	      ELSE ${SECURITY_APPLIED_STATUS.PARTIALLY_SECURED}
-        END as security
-      FROM
-        FilteredRows
-      INNER JOIN
-        submission_feature
-      ON
-        submission_feature.submission_id = FilteredRows.submission_id
-      LEFT JOIN
-        submission_feature_security
-      ON
-        submission_feature.submission_feature_id = submission_feature_security.submission_feature_id
-      AND
-        submission_feature_security.record_effective_date <= now()
-      AND
-        (submission_feature_security.record_end_date IS NULL OR now() < submission_feature_security.record_end_date)
-      INNER JOIN
-        feature_type
-      ON
-        feature_type.feature_type_id = submission_feature.feature_type_id
-      WHERE
-        submission_feature.parent_submission_feature_id IS NULL
-      AND
-        FilteredRows.security_review_timestamp IS NOT NULL
-      AND
-        FilteredRows.publish_timestamp IS NOT NULL
-      GROUP BY
-        FilteredRows.submission_id,
-        FilteredRows.uuid,
-        FilteredRows.system_user_id,
-        FilteredRows.contributor_id,
-        FilteredRows.security_review_timestamp,
-        FilteredRows.publish_timestamp,
-        FilteredRows.submitted_timestamp,
-        FilteredRows.name,
-        FilteredRows.description,
-        FilteredRows.record_end_date,
-        FilteredRows.create_date,
-        FilteredRows.create_user,
-        FilteredRows.update_date,
-        FilteredRows.update_user,
-        FilteredRows.revision_count,
-        feature_type.feature_type_id,
-        feature_type.name,
-        feature_type.display_name
-      ORDER BY
-        FilteredRows.publish_timestamp ASC;
-    `;
-
-    const response = await this.connection.sql(sqlStatement, SubmissionRecordPublishedForPublic);
-
-    return response.rows;
-  }
-
-  /**
    * Get all messages for a submission.
    *
    * @param {number} submissionId
@@ -1393,89 +1276,5 @@ export class SubmissionRepository extends BaseRepository {
     }
 
     return response.rows[0];
-  }
-
-  /**
-   * Build the base query for submission features.
-   *
-   * @param {number} submissionId Submission whose current features are returned.
-   * @param {Knex} knex Knex instance used to construct the query.
-   * @param {number | null} systemUserId Caller identity, or null for anonymous (unsecured features only).
-   * @returns {Knex.QueryBuilder} Query for distinct current submission features the caller can access.
-   * @memberof SubmissionRepository
-   */
-  private _getSubmissionFeaturesBaseQuery(submissionId: number, knex: Knex, systemUserId: number | null) {
-    const baseQuery = knex('submission_feature')
-      .select(
-        'submission_feature.submission_id',
-        'submission_feature.submission_feature_id',
-        'submission_feature.feature_type_id',
-        knex.raw('feature_type.name AS feature_type_name'),
-        knex.raw(`${isEffectivelySecured('submission_feature.submission_feature_id')} AS secured`)
-      )
-      .leftJoin('feature_type', 'feature_type.feature_type_id', 'submission_feature.feature_type_id');
-
-    baseQuery
-      .whereRaw(isSubmissionFeatureCurrent('submission_feature'))
-      .where('submission_feature.submission_id', submissionId);
-
-    const securityFilter = buildSecurityFilter(knex, systemUserId, 'submission_feature.submission_feature_id');
-    if (securityFilter) {
-      baseQuery.whereRaw(securityFilter);
-    }
-
-    return knex.with('base_features', baseQuery).distinct('*').from('base_features');
-  }
-
-  /**
-   * Get all submission features by submission id, paginated.
-   *
-   * @param {number} submissionId ID of the submission whose features should be returned.
-   * @param {number | null} systemUserId Caller identity, or null for anonymous (unsecured features only).
-   * @param {ApiPaginationOptions} [pagination] Optional pagination and sorting options.
-   * @returns {Promise<SubmissionFeatureForReview[]>} Current submission features visible to the requesting user.
-   * @memberof SubmissionRepository
-   */
-  async getSubmissionFeatures(
-    submissionId: number,
-    systemUserId: number | null,
-    pagination?: ApiPaginationOptions
-  ): Promise<SubmissionFeatureForReview[]> {
-    const knex = getKnex();
-
-    const baseQuery = this._getSubmissionFeaturesBaseQuery(submissionId, knex, systemUserId);
-
-    this.applyPagination(baseQuery, pagination);
-
-    const response = await this.connection.knex(baseQuery, SubmissionFeatureForReview);
-
-    return response.rows;
-  }
-
-  /**
-   * Get the total number of submission features for a given submission.
-   *
-   * @param {number} submissionId ID of the submission whose features should be counted.
-   * @param {number | null} systemUserId Caller identity, or null for anonymous (unsecured features only).
-   * @returns {Promise<number>} Number of current submission features visible to the requesting user.
-   * @memberof SubmissionRepository
-   */
-  async getSubmissionFeaturesCount(submissionId: number, systemUserId: number | null): Promise<number> {
-    const knex = getKnex();
-
-    // Wrap the base query as a subquery
-    const baseQuery = this._getSubmissionFeaturesBaseQuery(submissionId, knex, systemUserId);
-    const countQuery = knex.from(baseQuery.as('sf_base')).select(knex.raw('count(*)::integer as count'));
-
-    const response = await this.connection.knex(countQuery, z.object({ count: z.number() }));
-
-    if (!response.rowCount) {
-      throw new ApiExecuteSQLError('Failed to get submission feature count', [
-        'SubmissionRepository->getSubmissionFeaturesCount',
-        'rowCount was null or undefined, expected rowCount != 0'
-      ]);
-    }
-
-    return response.rows[0].count;
   }
 }

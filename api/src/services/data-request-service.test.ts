@@ -76,11 +76,14 @@ describe('DataRequestService', () => {
     name: 'Data request policy - uuid',
     description: null,
     status: 'requested',
+    expressions: [],
     statements: statementIds.map((id, idx) => ({
       policy_statement_id: id,
       policy_id: 'f6a7b8c9-d0e1-2345-fabc-456789012345',
       effect: PolicyEffect.ALLOW,
-      submission_feature_urn: `urn:*:f${idx}:*`
+      submission_feature_urn: `urn:*:f${idx}:*`,
+      security_scope_id: '55555555-5555-5555-5555-555555555555',
+      policy_expression_id: null
     }))
   });
 
@@ -381,20 +384,23 @@ describe('DataRequestService', () => {
     expect(result).to.deep.equal(mockDataRequest);
   });
 
-  it('findDataRequestsByTeamMembership delegates to repository with system user ids', async () => {
+  it('getDataRequestListByTeamMembership returns the page of team data requests with the total for the same filters', async () => {
     const mockDB = getMockDBConnection();
     const service = new DataRequestService(mockDB);
     const userIds = [1, 2];
     const filters = { status: 'requested' as const };
+    const pagination = { page: 2, limit: 10 };
 
-    const stub = sinon
+    const listStub = sinon
       .stub(DataRequestRepository.prototype, 'findDataRequestsByTeamMembership')
       .resolves([mockDataRequest]);
+    const countStub = sinon.stub(DataRequestRepository.prototype, 'findDataRequestsByTeamMembershipCount').resolves(11);
 
-    const result = await service.findDataRequestsByTeamMembership(userIds, filters);
+    const result = await service.getDataRequestListByTeamMembership(userIds, filters, pagination);
 
-    expect(stub).to.have.been.calledOnceWith(userIds, filters);
-    expect(result).to.deep.equal([mockDataRequest]);
+    expect(listStub).to.have.been.calledOnceWith(userIds, filters, pagination);
+    expect(countStub).to.have.been.calledOnceWith(userIds, filters);
+    expect(result).to.eql({ data_requests: [mockDataRequest], total: 11 });
   });
 
   it('createDataRequest derives subject from featureTypes + reason and delegates to createDataRequestForTicket', async () => {
@@ -629,6 +635,41 @@ describe('DataRequestService', () => {
     expect(createTeamMemberStub).to.have.callCount(0);
   });
 
+  it('createDataRequestForTicket matches requested feature types whatever their case', async () => {
+    const service = new DataRequestService(getMockDBConnection());
+    sinon
+      .stub(FeatureIngestionRepository.prototype, 'getActiveFeatureTypeMap')
+      .resolves([{ feature_type_id: 2, name: 'telemetry', display_name: 'Telemetry', description: null }]);
+    sinon
+      .stub(TeamService.prototype, 'createTeam')
+      .onFirstCall()
+      .resolves({ team_id: 'dr-team', name: 'dr', description: null, member_count: 0 })
+      .onSecondCall()
+      .resolves({ team_id: 'policy-team', name: 'policy', description: null, member_count: 0 });
+    const createPolicyStub = sinon
+      .stub(PolicyService.prototype, 'createPolicyWithStatements')
+      .resolves(buildMockPolicy(['st-1']));
+    sinon.stub(TeamPolicyService.prototype, 'createTeamPolicy').resolves({
+      team_policy_id: 'tp-1',
+      team_id: 'policy-team',
+      policy_id: 'f6a7b8c9-d0e1-2345-fabc-456789012345'
+    } as TeamPolicy);
+    sinon.stub(DataRequestRepository.prototype, 'createDataRequest').resolves(mockDataRequest);
+    sinon.stub(DataRequestService.prototype, 'getDataRequestById').resolves(mockDataRequest);
+
+    await service.createDataRequestForTicket(mockDataRequest.ticket_id, {
+      requested_by: 1,
+      reason: 'r',
+      system_user_ids: [],
+      featureTypes: [' Telemetry '],
+      expression: null
+    });
+
+    expect(createPolicyStub.firstCall.args[1]).to.deep.equal([
+      { effect: PolicyEffect.ALLOW, submission_feature_urn: 'urn:*:telemetry:*' }
+    ]);
+  });
+
   it('createDataRequestForTicket builds one ALLOW statement per featureType with URN urn:*:<ft>:* and status "requested"', async () => {
     // Verifies: the per-feature-type ALLOW statement projection produces the canonical URN shape
     // and the auto-generated policy starts life in the "requested" status.
@@ -637,8 +678,8 @@ describe('DataRequestService', () => {
 
     // Step 1: precheck returns both feature types as known.
     sinon.stub(FeatureIngestionRepository.prototype, 'getActiveFeatureTypeMap').resolves([
-      { feature_type_id: 1, name: 'observation' },
-      { feature_type_id: 2, name: 'telemetry' }
+      { feature_type_id: 1, name: 'observation', display_name: 'Observation', description: null },
+      { feature_type_id: 2, name: 'telemetry', display_name: 'Telemetry', description: null }
     ]);
     // Step 2: expression write returns a single tree id; we will verify per-statement linking in S12.
     sinon.stub(ExpressionTreeService.prototype, 'writeExpressionTree').resolves({ expression_id: 'expr-1' });
@@ -700,8 +741,8 @@ describe('DataRequestService', () => {
 
     // Step 1: precheck returns both feature types as known.
     sinon.stub(FeatureIngestionRepository.prototype, 'getActiveFeatureTypeMap').resolves([
-      { feature_type_id: 1, name: 'observation' },
-      { feature_type_id: 2, name: 'telemetry' }
+      { feature_type_id: 1, name: 'observation', display_name: 'Observation', description: null },
+      { feature_type_id: 2, name: 'telemetry', display_name: 'Telemetry', description: null }
     ]);
     const writeExpressionStub = sinon
       .stub(ExpressionTreeService.prototype, 'writeExpressionTree')
@@ -752,8 +793,8 @@ describe('DataRequestService', () => {
 
     // Step 1: precheck + expression write.
     sinon.stub(FeatureIngestionRepository.prototype, 'getActiveFeatureTypeMap').resolves([
-      { feature_type_id: 1, name: 'observation' },
-      { feature_type_id: 2, name: 'telemetry' }
+      { feature_type_id: 1, name: 'observation', display_name: 'Observation', description: null },
+      { feature_type_id: 2, name: 'telemetry', display_name: 'Telemetry', description: null }
     ]);
     sinon.stub(ExpressionTreeService.prototype, 'writeExpressionTree').resolves({ expression_id: 'expr-1' });
     sinon
@@ -811,7 +852,7 @@ describe('DataRequestService', () => {
     // Step 1: precheck returns the known type.
     sinon
       .stub(FeatureIngestionRepository.prototype, 'getActiveFeatureTypeMap')
-      .resolves([{ feature_type_id: 1, name: 'observation' }]);
+      .resolves([{ feature_type_id: 1, name: 'observation', display_name: 'Observation', description: null }]);
     const writeExpressionStub = sinon.stub(ExpressionTreeService.prototype, 'writeExpressionTree');
     const updateStatementStub = sinon.stub(PolicyStatementService.prototype, 'updatePolicyStatement');
 
@@ -908,7 +949,7 @@ describe('DataRequestService', () => {
     // Step 1: catalog knows only 'observation'; 'weatherz' is the unknown.
     sinon
       .stub(FeatureIngestionRepository.prototype, 'getActiveFeatureTypeMap')
-      .resolves([{ feature_type_id: 1, name: 'observation' }]);
+      .resolves([{ feature_type_id: 1, name: 'observation', display_name: 'Observation', description: null }]);
     const writeExpressionStub = sinon.stub(ExpressionTreeService.prototype, 'writeExpressionTree');
     const createPolicyStub = sinon.stub(PolicyService.prototype, 'createPolicyWithStatements');
     const createTeamPolicyStub = sinon.stub(TeamPolicyService.prototype, 'createTeamPolicy');
@@ -958,7 +999,7 @@ describe('DataRequestService', () => {
     // Step 1: precheck + expression write.
     sinon
       .stub(FeatureIngestionRepository.prototype, 'getActiveFeatureTypeMap')
-      .resolves([{ feature_type_id: 1, name: 'observation' }]);
+      .resolves([{ feature_type_id: 1, name: 'observation', display_name: 'Observation', description: null }]);
     const writeExpressionStub = sinon
       .stub(ExpressionTreeService.prototype, 'writeExpressionTree')
       .resolves({ expression_id: 'expr-1' });

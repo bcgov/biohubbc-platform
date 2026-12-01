@@ -5,7 +5,6 @@ import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import { getMockDBConnection } from '../__mocks__/db';
 import { ApiExecuteSQLError, ApiGeneralError, ApiNotFoundError } from '../errors/api-error';
-import { SECURITY_APPLIED_STATUS } from './security-repository';
 import { SubmissionFeatureRepository } from './submission-feature-repository';
 import {
   ISourceTransformModel,
@@ -14,7 +13,6 @@ import {
   SUBMISSION_MESSAGE_TYPE,
   SUBMISSION_STATUS_TYPE,
   SubmissionFeatureRecord,
-  SubmissionRecordPublishedForPublic,
   SubmissionRepository
 } from './submission-repository';
 
@@ -113,7 +111,8 @@ describe('SubmissionRepository', () => {
         name: 'name',
         contributor_id: 1,
         system_user_id: 1,
-        team_id: '11111111-1111-1111-1111-111111111111'
+        team_id: '11111111-1111-1111-1111-111111111111',
+        default_blueprint_id: 1
       });
 
       expect(response.submission_id).to.equal(1);
@@ -125,7 +124,7 @@ describe('SubmissionRepository', () => {
       sinon.restore();
     });
 
-    it('should throw an error when insert sql fails', async () => {
+    it('should throw a not-found error when no submission has the id', async () => {
       const mockQueryResponse = { rowCount: 0 } as any as Promise<QueryResult<any>>;
 
       const mockDBConnection = getMockDBConnection({
@@ -138,7 +137,8 @@ describe('SubmissionRepository', () => {
         await submissionRepository.getSubmissionRecordBySubmissionId(1);
         expect.fail();
       } catch (actualError) {
-        expect((actualError as ApiGeneralError).message).to.equal('Failed to get submission record');
+        expect(actualError).to.be.instanceOf(ApiNotFoundError);
+        expect((actualError as ApiNotFoundError).message).to.equal('Submission not found');
       }
     });
 
@@ -146,7 +146,8 @@ describe('SubmissionRepository', () => {
       const mockResponse: ISubmissionModel = {
         uuid: '123-456-789',
         system_user_id: 1,
-        team_id: '11111111-1111-1111-1111-111111111111'
+        team_id: '11111111-1111-1111-1111-111111111111',
+        name: 'Submission'
       };
       const mockQueryResponse = { rowCount: 1, rows: [mockResponse] } as any as Promise<QueryResult<any>>;
 
@@ -672,6 +673,9 @@ describe('SubmissionRepository', () => {
         feature_type_id: 1,
         source_id: 'source-id',
         data: {},
+        content_hash: null,
+        reconciliation: null,
+        successor_submission_feature_id: null,
         parent_submission_feature_id: 1,
         record_effective_date: '2024-01-01',
         record_end_date: null,
@@ -689,46 +693,6 @@ describe('SubmissionRepository', () => {
       const response = await submissionFeatureRepository.getSubmissionFeatureByUuid(submissionUuid);
 
       expect(response).to.eql(submissionFeatureRecord);
-    });
-  });
-
-  describe('getPublishedSubmissions', () => {
-    afterEach(() => {
-      sinon.restore();
-    });
-
-    it('should succeed with valid data', async () => {
-      const mockResponse: SubmissionRecordPublishedForPublic = {
-        submission_id: 1,
-        uuid: 'string',
-        security_review_timestamp: null,
-        publish_timestamp: 'string',
-        submitted_timestamp: 'string',
-        system_user_id: 3,
-        contributor_id: 1,
-        name: 'string',
-        description: null,
-        record_end_date: 'string',
-        create_date: 'string',
-        create_user: 1,
-        update_date: null,
-        update_user: null,
-        revision_count: 1,
-        security: SECURITY_APPLIED_STATUS.SECURED,
-        root_feature_type_id: 1,
-        root_feature_type_name: 'type',
-        root_feature_type_display_name: 'Type'
-      };
-
-      const mockQueryResponse = { rowCount: 1, rows: [mockResponse] } as any as Promise<QueryResult<any>>;
-
-      const mockDBConnection = getMockDBConnection({ sql: () => mockQueryResponse });
-
-      const submissionRepository = new SubmissionRepository(mockDBConnection);
-
-      const response = await submissionRepository.getPublishedSubmissions();
-
-      expect(response).to.eql([mockResponse]);
     });
   });
 
@@ -777,33 +741,6 @@ describe('SubmissionRepository', () => {
       const response = await submissionRepository.getSubmissionRootFeature(1);
 
       expect(response).to.eql(mockResponse);
-    });
-  });
-
-  describe('getSubmissionFeaturesCount', () => {
-    it('should return the correct submission feature count', async () => {
-      const mockQueryResponse = { rows: [{ count: 42 }], rowCount: 1 } as any;
-      const dbConnection = getMockDBConnection({ knex: () => mockQueryResponse });
-
-      const repository = new SubmissionRepository(dbConnection);
-
-      const count = await repository.getSubmissionFeaturesCount(123, null);
-
-      expect(count).to.equal(42);
-    });
-
-    it('should throw an error when count query fails', async () => {
-      const mockQueryResponse = { rows: [], rowCount: 0 } as any;
-      const dbConnection = getMockDBConnection({ knex: () => mockQueryResponse });
-
-      const repository = new SubmissionRepository(dbConnection);
-
-      try {
-        await repository.getSubmissionFeaturesCount(123, null);
-        expect.fail();
-      } catch (error) {
-        expect((error as ApiExecuteSQLError).message).to.equal('Failed to get submission feature count');
-      }
     });
   });
 

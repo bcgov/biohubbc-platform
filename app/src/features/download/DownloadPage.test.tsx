@@ -4,6 +4,7 @@ import { createTestQueryClient } from 'test-helpers/query-client';
 import { downloadQueryKeys } from 'utils/query-keys/download-query-keys';
 import { act, cleanup, fireEvent, waitFor, within } from '@testing-library/react';
 import { DATE_FORMAT } from 'constants/dateTimeFormats';
+import { DOWNLOAD_BASE_PATH, PORTAL_DOWNLOAD_BASE_PATH } from 'constants/download';
 import dayjs from 'dayjs';
 import { DownloadDetail, DownloadVersion, DownloadVersionListResponse } from 'interfaces/useDownloadApi.interface';
 import { Link, MemoryRouter, Route, Routes } from 'react-router';
@@ -15,6 +16,11 @@ const mockGetDownload = vi.fn();
 const mockListDownloadVersions = vi.fn();
 const mockGetDownloadVersionFeatureTypes = vi.fn();
 const mockCreateExport = vi.fn();
+const mockGetExport = vi.fn();
+const mockListDownloadVersionExports = vi.fn();
+
+const { mockTriggerIframeDownload } = vi.hoisted(() => ({ mockTriggerIframeDownload: vi.fn() }));
+vi.mock('utils/download', () => ({ triggerIframeDownload: mockTriggerIframeDownload }));
 
 vi.mock('hooks/useApi', () => ({
   useApi: () => ({
@@ -24,7 +30,9 @@ vi.mock('hooks/useApi', () => ({
     },
     downloadExport: {
       getDownloadVersionFeatureTypes: mockGetDownloadVersionFeatureTypes,
-      createExport: mockCreateExport
+      createExport: mockCreateExport,
+      getExport: mockGetExport,
+      listDownloadVersionExports: mockListDownloadVersionExports
     }
   })
 }));
@@ -73,10 +81,15 @@ const renderAt = (path: string, queryClient?: QueryClient) =>
   render(
     <MemoryRouter initialEntries={[path]}>
       <Routes>
-        <Route path="/download/:downloadId" element={<DownloadPage />} />
+        <Route path="/download/:downloadId" element={<DownloadPage basePath={DOWNLOAD_BASE_PATH} />} />
         <Route
           path="/download/:downloadId/version/:downloadVersionId"
           element={<div>Version detail destination</div>}
+        />
+        <Route path="/portal/download/:downloadId" element={<DownloadPage basePath={PORTAL_DOWNLOAD_BASE_PATH} />} />
+        <Route
+          path="/portal/download/:downloadId/version/:downloadVersionId"
+          element={<div>Portal version detail destination</div>}
         />
       </Routes>
     </MemoryRouter>,
@@ -89,11 +102,34 @@ describe('DownloadPage', () => {
     mockGetDownload.mockResolvedValue(makeDownload());
     mockListDownloadVersions.mockResolvedValue(makeVersionsResponse());
     mockGetDownloadVersionFeatureTypes.mockResolvedValue([{ feature_type: 'observation', columns: ['uuid'] }]);
-    mockCreateExport.mockResolvedValue({});
+    mockCreateExport.mockResolvedValue({ download_version_export_id: 'export-1', status: 'ready' });
+    mockListDownloadVersionExports.mockResolvedValue({
+      exports: [],
+      pagination: { total: 0, current_page: 1, last_page: 1 }
+    });
+    mockGetExport.mockResolvedValue({ status: 'ready', parts: [{ url: 'https://store.example/1' }] });
   });
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
+  });
+
+  it('enables Export for a version that is still being built once it is ready, without a reload', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mockListDownloadVersions.mockResolvedValueOnce(makeVersionsResponse([makeVersion({ status: 'processing' })]));
+    const { findByRole } = renderAt(`/download/${DOWNLOAD_ID}`);
+
+    expect(await findByRole('button', { name: 'Export' })).toBeDisabled();
+    expect(mockListDownloadVersionExports).not.toHaveBeenCalled();
+
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+
+    await waitFor(async () => expect(await findByRole('button', { name: 'Export' })).toBeEnabled());
+
+    // Built versions are not checked again.
+    await act(() => vi.advanceTimersByTimeAsync(15000));
+    expect(mockListDownloadVersions).toHaveBeenCalledTimes(2);
   });
 
   it('does not export a previous download version under the new download', async () => {
@@ -110,7 +146,7 @@ describe('DownloadPage', () => {
       <MemoryRouter initialEntries={[`/download/${DOWNLOAD_ID}`]}>
         <Link to={`/download/${otherDownloadId}`}>Open other download</Link>
         <Routes>
-          <Route path="/download/:downloadId" element={<DownloadPage />} />
+          <Route path="/download/:downloadId" element={<DownloadPage basePath={DOWNLOAD_BASE_PATH} />} />
         </Routes>
       </MemoryRouter>,
       { queryClient, wrapper: DialogContextProvider }
@@ -157,13 +193,38 @@ describe('DownloadPage', () => {
     expect(await findByRole('heading', { name: 'Bears in BC' })).toBeVisible();
     expect(getAllByText('Bears in BC')[0]).toBeVisible();
     expect(getByText('All bear observations within BC')).toBeVisible();
-    expect(getByRole('link', { name: 'Downloads' })).toHaveAttribute('href', '/portal/downloads');
     const breadcrumb = getByRole('navigation', { name: 'download breadcrumb' });
+    // The open route serves anonymous links, so the trail does not lead into the Portal.
+    expect(within(breadcrumb).queryByRole('link', { name: 'Portal' })).not.toBeInTheDocument();
+    expect(within(breadcrumb).queryByRole('link', { name: 'Downloads' })).not.toBeInTheDocument();
     expect(within(breadcrumb).queryByText('Search')).not.toBeInTheDocument();
     expect(within(breadcrumb).getByText('Bears in BC')).not.toHaveAttribute('href');
     expect(within(breadcrumb).queryByRole('link', { name: 'Bears in BC' })).not.toBeInTheDocument();
     expect(await findByRole('tab', { name: 'Versions' })).toBeVisible();
     expect(queryByRole('tab', { name: 'Exports' })).not.toBeInTheDocument();
+  });
+
+  it('roots the breadcrumb at the Portal under the Portal route', async () => {
+    const { findByRole, getByRole } = renderAt(`/portal/download/${DOWNLOAD_ID}`);
+
+    expect(await findByRole('heading', { name: 'Bears in BC' })).toBeVisible();
+    const breadcrumb = getByRole('navigation', { name: 'download breadcrumb' });
+    const links = within(breadcrumb).getAllByRole('link');
+
+    expect(links.map((link) => [link.textContent, link.getAttribute('href')])).toEqual([
+      ['Portal', '/portal'],
+      ['Downloads', '/portal/download']
+    ]);
+    expect(within(breadcrumb).getByText('Bears in BC')).toBeVisible();
+  });
+
+  it('navigates to the selected version within the Portal under the Portal route', async () => {
+    const { findByText } = renderAt(`/portal/download/${DOWNLOAD_ID}`);
+
+    const versionId = await findByText(VERSION_ID);
+    fireEvent.click(versionId.closest('.MuiDataGrid-row')!);
+
+    expect(await findByText('Portal version detail destination')).toBeVisible();
   });
 
   it('renders the paginated versions table', async () => {
@@ -186,7 +247,7 @@ describe('DownloadPage', () => {
     );
   });
 
-  it('starts an export for the selected version without navigating the row', async () => {
+  it('exports and downloads the selected version without navigating the row', async () => {
     const { findByRole, queryByText } = renderAt(`/download/${DOWNLOAD_ID}`);
 
     fireEvent.click(await findByRole('button', { name: 'Export' }));
@@ -198,6 +259,7 @@ describe('DownloadPage', () => {
         expect.objectContaining({ feature_types: ['observation'] })
       );
     });
+    await waitFor(() => expect(mockTriggerIframeDownload).toHaveBeenCalledWith('https://store.example/1'));
     expect(queryByText('Version detail destination')).not.toBeInTheDocument();
   });
 

@@ -9,6 +9,7 @@ import {
   DataRequestListFilters,
   DataRequestListItem,
   DataRequestRecipient,
+  TeamMembershipDataRequestList,
   UpdateDataRequest
 } from '../models/data-request';
 import { CreatePolicyStatementPayload, PolicyEffect } from '../models/policy-statement';
@@ -16,6 +17,7 @@ import { Team } from '../models/team';
 import { DataRequestRepository } from '../repositories/data-request-repository';
 import { FeatureIngestionRepository } from '../repositories/ingestion/feature-ingestion-repository';
 import { _generateDataRequestPolicyName, _generateDataRequestTeamName } from '../utils/data-request';
+import { normalizeCase } from '../utils/normalize';
 import { ApiPaginationOptions } from '../zod-schema/pagination';
 import { PolicyExpressionService } from './access-policy/policy-expression-service';
 import { PolicyService } from './access-policy/policy-service';
@@ -256,18 +258,26 @@ export class DataRequestService extends DBService {
   }
 
   /**
-   * Find data requests visible to one or more system users via team membership.
+   * Get one page of the data requests visible to one or more system users via team membership, with the total number
+   * matching the filters.
    *
    * @param {number[]} systemUserIds - System user identifiers.
-   * @param {DataRequestFilters} [filters] - Optional query filters.
-   * @return {Promise<DataRequest[]>} Matching data requests.
+   * @param {DataRequestFilters} filters - Query filters.
+   * @param {ApiPaginationOptions} pagination - Page, page size and sort.
+   * @return {Promise<TeamMembershipDataRequestList>} The page of data requests and the total matching the filters.
    * @memberof DataRequestService
    */
-  async findDataRequestsByTeamMembership(
+  async getDataRequestListByTeamMembership(
     systemUserIds: number[],
-    filters?: DataRequestFilters
-  ): Promise<DataRequest[]> {
-    return this.dataRequestRepository.findDataRequestsByTeamMembership(systemUserIds, filters);
+    filters: DataRequestFilters,
+    pagination: ApiPaginationOptions
+  ): Promise<TeamMembershipDataRequestList> {
+    const [dataRequests, total] = await Promise.all([
+      this.dataRequestRepository.findDataRequestsByTeamMembership(systemUserIds, filters, pagination),
+      this.dataRequestRepository.findDataRequestsByTeamMembershipCount(systemUserIds, filters)
+    ]);
+
+    return { data_requests: dataRequests, total };
   }
 
   /**
@@ -322,7 +332,8 @@ export class DataRequestService extends DBService {
       this._createTeamWithMembers(payload.system_user_ids)
     ]);
 
-    const featureTypes = payload.featureTypes ?? [];
+    // Feature type names are stored lowercase, so a requested type matches whatever case the caller sent.
+    const featureTypes = (payload.featureTypes ?? []).map(normalizeCase);
     const statements: CreatePolicyStatementPayload[] = [];
     let expressionId: string | null = null;
 

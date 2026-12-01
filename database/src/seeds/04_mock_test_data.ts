@@ -2,7 +2,7 @@ import { faker } from '@faker-js/faker';
 // @ts-ignore ignore error over missing geojson-random declaration (.d.ts) file
 import random from 'geojson-random';
 import { Knex } from 'knex';
-import { computeSubmissionFeatureClosureForUpload } from '../seed-utils';
+import { computeSubmissionFeatureClosureForUpload, insertSubmissionTeamPolicy } from '../seed-utils';
 
 // Disable mock data seeding by default. Set `ENABLE_MOCK_FEATURE_DATA=true` to enable.
 const ENABLE_MOCK_FEATURE_SEEDING = Boolean(process.env.ENABLE_MOCK_FEATURE_SEEDING === 'true' || false);
@@ -153,6 +153,8 @@ export const insertSubmissionRecord = async (
     `${insertSubmission(includeSecurityReview, includePublishTimestamp, submissionTeam.team_id)}`
   );
   const submission_id = response.rows[0].submission_id;
+
+  await insertSubmissionTeamPolicy(knex, submission_id);
 
   return submission_id;
 };

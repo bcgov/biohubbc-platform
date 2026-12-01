@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildFeatureSearchString,
+  buildSearchReturnPath,
   buildSubmissionPropertyValuePathResolvers,
   buildSubmissionCodePath,
   buildSubmissionFeaturePath,
@@ -85,5 +87,27 @@ describe('buildSubmissionPropertyValuePathResolvers', () => {
       '/portal/submission/18/code/sign/track?view=table'
     );
     expect(pathResolvers.getSubmissionFeaturePath(18, 3339)).toBe('/portal/submission/18/feature/3339?view=table');
+  });
+});
+
+describe('search return path', () => {
+  it('restores the feature type and query of the originating search', () => {
+    const search = buildFeatureSearchString('?expr=Ab-C_d&sort=create_date&cursor=XyZ', 'survey');
+
+    expect(search).toBe('?expr=Ab-C_d&sort=create_date&cursor=XyZ&feature_type=survey');
+    expect(buildSearchReturnPath(search)).toBe('/search/survey?expr=Ab-C_d&sort=create_date&cursor=XyZ');
+  });
+
+  it('replaces a stale feature type with the one being searched', () => {
+    expect(buildFeatureSearchString('?feature_type=dataset', 'survey')).toBe('?feature_type=survey');
+  });
+
+  it('falls back to the search root without an originating feature type', () => {
+    expect(buildSearchReturnPath('')).toBe('/search/');
+    expect(buildSearchReturnPath('?expr=AbC')).toBe('/search/?expr=AbC');
+  });
+
+  it('keeps a hand-edited feature type within one path segment', () => {
+    expect(buildSearchReturnPath('?feature_type=a%2Fb%3Fc')).toBe('/search/a%2Fb%3Fc');
   });
 });
