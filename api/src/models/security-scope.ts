@@ -46,3 +46,11 @@ export type TeamSecurityScope = z.infer<typeof TeamSecurityScope>;
  */
 export const SecurityScopeId = SecurityScope.pick({ security_scope_id: true });
 export type SecurityScopeId = z.infer<typeof SecurityScopeId>;
+
+/**
+ * A submission in a keyset page of a full build of a scope's feature bitmap.
+ */
+export const SecurityScopeBuildSubmission = z.object({
+  submission_id: z.number()
+});
+export type SecurityScopeBuildSubmission = z.infer<typeof SecurityScopeBuildSubmission>;

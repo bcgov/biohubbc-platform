@@ -3,7 +3,7 @@ import { describe } from 'mocha';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import { getMockDBConnection, mockQueryResult } from '../../__mocks__/db';
-import { ApiExecuteSQLError } from '../../errors/api-error';
+import { SECURITY_SCOPE_BITMAP_BATCH_SIZE } from '../../constants/security';
 import { SecurityScopeRepository } from './security-scope-repository';
 
 chai.use(sinonChai);
@@ -423,25 +423,93 @@ describe('SecurityScopeRepository', () => {
     });
   });
 
-  describe('updateSecurityScopeFeatureIds', () => {
+  describe('updateSecurityScopeFeatureIdsToEmptyIfNull', () => {
+    it('sets an empty bitmap only where the scope has none, in one statement', async () => {
+      const sqlStub = sinon.stub().resolves(mockQueryResult([]));
+      const mockDBConnection = getMockDBConnection({ sql: sqlStub });
+
+      const repository = new SecurityScopeRepository(mockDBConnection);
+      await repository.updateSecurityScopeFeatureIdsToEmptyIfNull('scope-uuid-1');
+
+      expect(sqlStub).to.have.been.calledOnce;
+      const sqlStatement = sqlStub.firstCall.args[0];
+      expect(sqlStatement.text).to.include("SET feature_ids = rb_build('{}'::integer[])");
+      expect(sqlStatement.text).to.include('AND feature_ids IS NULL');
+      expect(sqlStatement.values).to.eql(['scope-uuid-1']);
+    });
+  });
+
+  describe('findSubmissionIdsForFeatureIdsBuild', () => {
+    it('returns the submissions of the page', async () => {
+      const mockDBConnection = getMockDBConnection({
+        sql: async () => mockQueryResult([{ submission_id: 3 }, { submission_id: 7 }])
+      });
+
+      const repository = new SecurityScopeRepository(mockDBConnection);
+      const result = await repository.findSubmissionIdsForFeatureIdsBuild(0);
+
+      expect(result).to.eql([{ submission_id: 3 }, { submission_id: 7 }]);
+    });
+
+    it('pages by submission id after the cursor, one batch at a time', async () => {
+      const sqlStub = sinon.stub().resolves(mockQueryResult([]));
+      const mockDBConnection = getMockDBConnection({ sql: sqlStub });
+
+      const repository = new SecurityScopeRepository(mockDBConnection);
+      await repository.findSubmissionIdsForFeatureIdsBuild(7);
+
+      const sqlStatement = sqlStub.firstCall.args[0];
+      expect(sqlStatement.text).to.include('WHERE submission_id > $1');
+      expect(sqlStatement.text).to.include('ORDER BY submission_id');
+      expect(sqlStatement.values).to.eql([7, SECURITY_SCOPE_BITMAP_BATCH_SIZE]);
+    });
+  });
+
+  describe('updateSecurityScopeFeatureIdsForSubmissions', () => {
     const urn = { urn_submission_id: '*', urn_feature_type: 'telemetry', urn_feature_id: '*' };
 
-    it('rebuilds the bitmap in one statement without returning feature ids', async () => {
+    it("replaces the submissions' ids in the stored bitmap in one statement", async () => {
       const queryStub = sinon.stub().resolves({ rows: [], rowCount: 1 });
       const mockDBConnection = getMockDBConnection({ query: queryStub });
 
       const repository = new SecurityScopeRepository(mockDBConnection);
-      await repository.updateSecurityScopeFeatureIds('scope-uuid-1', urn, null);
+      await repository.updateSecurityScopeFeatureIdsForSubmissions('scope-uuid-1', urn, [42]);
 
       expect(queryStub).to.have.been.calledOnce;
       const sqlText: string = queryStub.firstCall.args[0];
       expect(sqlText).to.include('UPDATE security_scope ss');
-      expect(sqlText).to.include('SET feature_ids = rb_runoptimize(COALESCE((');
-      expect(sqlText).to.include('rb_build_agg(member.submission_feature_id)');
-      expect(sqlText).to.include("rb_build('{}'::integer[])");
+      expect(sqlText).to.include(
+        'SET feature_ids = rb_runoptimize(rb_or(rb_andnot(ss.feature_ids, part.submission_ids), part.fresh_ids))'
+      );
       expect(sqlText).to.include('WHERE ss.security_scope_id = $1');
       expect(sqlText).not.to.include('RETURNING');
-      expect(queryStub.firstCall.args[1]).to.eql(['scope-uuid-1', '*', 'telemetry', '*']);
+      expect(queryStub.firstCall.args[1]).to.eql(['scope-uuid-1', '*', 'telemetry', '*', [42]]);
+    });
+
+    it('removes every feature id of the submissions, current or not', async () => {
+      const queryStub = sinon.stub().resolves({ rows: [], rowCount: 1 });
+      const mockDBConnection = getMockDBConnection({ query: queryStub });
+
+      const repository = new SecurityScopeRepository(mockDBConnection);
+      await repository.updateSecurityScopeFeatureIdsForSubmissions('scope-uuid-1', urn, [42]);
+
+      const sqlText: string = queryStub.firstCall.args[0];
+      expect(sqlText).to.include('SELECT rb_build_agg(sf.submission_feature_id)');
+      expect(sqlText).to.include('WHERE sf.submission_id = ANY($5::integer[])');
+      // No lifecycle test on the removed ids: superseded and ended features must leave the bitmap.
+      expect(sqlText).not.to.include('sf.successor_submission_feature_id');
+      expect(sqlText).not.to.include('sf.record_end_date');
+    });
+
+    it('limits the anchors to the submissions with an indexable predicate', async () => {
+      const queryStub = sinon.stub().resolves({ rows: [], rowCount: 1 });
+      const mockDBConnection = getMockDBConnection({ query: queryStub });
+
+      const repository = new SecurityScopeRepository(mockDBConnection);
+      await repository.updateSecurityScopeFeatureIdsForSubmissions('scope-uuid-1', urn, [42, 43]);
+
+      expect(queryStub.firstCall.args[0]).to.include('AND anchor.submission_id = ANY($5::integer[])');
+      expect(queryStub.firstCall.args[1]).to.eql(['scope-uuid-1', '*', 'telemetry', '*', [42, 43]]);
     });
 
     it('derives anchors with the candidate and ancestor rules of computeAnchorBatch', async () => {
@@ -449,7 +517,7 @@ describe('SecurityScopeRepository', () => {
       const mockDBConnection = getMockDBConnection({ query: queryStub });
 
       const repository = new SecurityScopeRepository(mockDBConnection);
-      await repository.updateSecurityScopeFeatureIds('scope-uuid-1', urn, null);
+      await repository.updateSecurityScopeFeatureIdsForSubmissions('scope-uuid-1', urn, [42]);
 
       const sqlText: string = queryStub.firstCall.args[0];
 
@@ -476,7 +544,7 @@ describe('SecurityScopeRepository', () => {
       const mockDBConnection = getMockDBConnection({ query: queryStub });
 
       const repository = new SecurityScopeRepository(mockDBConnection);
-      await repository.updateSecurityScopeFeatureIds('scope-uuid-1', urn, null);
+      await repository.updateSecurityScopeFeatureIdsForSubmissions('scope-uuid-1', urn, [42]);
 
       const sqlText: string = queryStub.firstCall.args[0];
       expect(sqlText).to.include('reach.target_submission_feature_id = anchor.submission_feature_id');
@@ -489,126 +557,12 @@ describe('SecurityScopeRepository', () => {
       expect(sqlText).not.to.include('c.source_submission_feature_id = member.submission_feature_id');
     });
 
-    it('adds an indexable submission predicate on the anchor when a submission is given', async () => {
-      const queryStub = sinon.stub().resolves({ rows: [], rowCount: 1 });
-      const mockDBConnection = getMockDBConnection({ query: queryStub });
-
-      const repository = new SecurityScopeRepository(mockDBConnection);
-      await repository.updateSecurityScopeFeatureIds('scope-uuid-1', { ...urn, urn_submission_id: '42' }, 42);
-
-      expect(queryStub.firstCall.args[0]).to.include('AND anchor.submission_id = $5::integer');
-      expect(queryStub.firstCall.args[1]).to.eql(['scope-uuid-1', '42', 'telemetry', '*', 42]);
-    });
-
-    it('omits the submission predicate when no submission is given', async () => {
-      const queryStub = sinon.stub().resolves({ rows: [], rowCount: 1 });
-      const mockDBConnection = getMockDBConnection({ query: queryStub });
-
-      const repository = new SecurityScopeRepository(mockDBConnection);
-      await repository.updateSecurityScopeFeatureIds('scope-uuid-1', urn, null);
-
-      expect(queryStub.firstCall.args[0]).not.to.include('anchor.submission_id = $5');
-    });
-
-    it('throws ApiExecuteSQLError when the scope row is not updated', async () => {
-      const queryStub = sinon.stub().resolves({ rows: [], rowCount: 0 });
-      const mockDBConnection = getMockDBConnection({ query: queryStub });
-
-      const repository = new SecurityScopeRepository(mockDBConnection);
-
-      try {
-        await repository.updateSecurityScopeFeatureIds('scope-uuid-1', urn, null);
-        expect.fail('Should have thrown');
-      } catch (error) {
-        expect(error).to.be.instanceOf(ApiExecuteSQLError);
-        expect((error as ApiExecuteSQLError).message).to.equal('Failed to update security scope feature ids');
-      }
-    });
-
-    it('propagates errors from the update', async () => {
-      const queryStub = sinon.stub().rejects(new Error('query failed'));
-      const mockDBConnection = getMockDBConnection({ query: queryStub });
-
-      const repository = new SecurityScopeRepository(mockDBConnection);
-
-      try {
-        await repository.updateSecurityScopeFeatureIds('scope-uuid-1', urn, null);
-        expect.fail('Should have thrown');
-      } catch (error) {
-        expect((error as Error).message).to.equal('query failed');
-      }
-    });
-  });
-
-  describe('updateSecurityScopeFeatureIdsForSubmission', () => {
-    const urn = { urn_submission_id: '*', urn_feature_type: 'telemetry', urn_feature_id: '*' };
-
-    it("replaces the submission's ids in the stored bitmap in one statement", async () => {
-      const queryStub = sinon.stub().resolves({ rows: [], rowCount: 1 });
-      const mockDBConnection = getMockDBConnection({ query: queryStub });
-
-      const repository = new SecurityScopeRepository(mockDBConnection);
-      await repository.updateSecurityScopeFeatureIdsForSubmission('scope-uuid-1', urn, 42);
-
-      expect(queryStub).to.have.been.calledOnce;
-      const sqlText: string = queryStub.firstCall.args[0];
-      expect(sqlText).to.include('UPDATE security_scope ss');
-      expect(sqlText).to.include(
-        'SET feature_ids = rb_runoptimize(rb_or(rb_andnot(ss.feature_ids, part.submission_ids), part.fresh_ids))'
-      );
-      expect(sqlText).to.include('WHERE ss.security_scope_id = $1');
-      expect(sqlText).not.to.include('RETURNING');
-      expect(queryStub.firstCall.args[1]).to.eql(['scope-uuid-1', '*', 'telemetry', '*', 42]);
-    });
-
-    it('removes every feature id of the submission, current or not', async () => {
-      const queryStub = sinon.stub().resolves({ rows: [], rowCount: 1 });
-      const mockDBConnection = getMockDBConnection({ query: queryStub });
-
-      const repository = new SecurityScopeRepository(mockDBConnection);
-      await repository.updateSecurityScopeFeatureIdsForSubmission('scope-uuid-1', urn, 42);
-
-      const sqlText: string = queryStub.firstCall.args[0];
-      expect(sqlText).to.include('SELECT rb_build_agg(sf.submission_feature_id)');
-      expect(sqlText).to.include('WHERE sf.submission_id = $5::integer');
-      // No lifecycle test on the removed ids: superseded and ended features must leave the bitmap.
-      expect(sqlText).not.to.include('sf.successor_submission_feature_id');
-      expect(sqlText).not.to.include('sf.record_end_date');
-    });
-
-    it("adds back the full build's ids, always limited to the submission", async () => {
-      const refreshQueryStub = sinon.stub().resolves({ rows: [], rowCount: 1 });
-      const buildQueryStub = sinon.stub().resolves({ rows: [], rowCount: 1 });
-
-      await new SecurityScopeRepository(
-        getMockDBConnection({ query: refreshQueryStub })
-      ).updateSecurityScopeFeatureIdsForSubmission('scope-uuid-1', urn, 42);
-      await new SecurityScopeRepository(getMockDBConnection({ query: buildQueryStub })).updateSecurityScopeFeatureIds(
-        'scope-uuid-1',
-        urn,
-        42
-      );
-
-      const refreshSql: string = refreshQueryStub.firstCall.args[0];
-      const buildSql: string = buildQueryStub.firstCall.args[0];
-
-      // The subquery between the full build's COALESCE(( and its closing fallback is the shared text.
-      const sharedSubquery = buildSql.slice(
-        buildSql.indexOf('SELECT rb_build_agg(member.submission_feature_id)'),
-        buildSql.indexOf("), rb_build('{}'::integer[])))")
-      );
-
-      expect(sharedSubquery).to.include('AND anchor.submission_id = $5::integer');
-      expect(sharedSubquery).to.include('member_ready.target_submission_feature_id = member.submission_feature_id');
-      expect(refreshSql).to.include(sharedSubquery);
-    });
-
     it('skips a bitmap that was never built and a bitmap the refresh would not change', async () => {
       const queryStub = sinon.stub().resolves({ rows: [], rowCount: 1 });
       const mockDBConnection = getMockDBConnection({ query: queryStub });
 
       const repository = new SecurityScopeRepository(mockDBConnection);
-      await repository.updateSecurityScopeFeatureIdsForSubmission('scope-uuid-1', urn, 42);
+      await repository.updateSecurityScopeFeatureIdsForSubmissions('scope-uuid-1', urn, [42]);
 
       const sqlText: string = queryStub.firstCall.args[0];
       expect(sqlText).to.include('AND ss.feature_ids IS NOT NULL');
@@ -622,7 +576,7 @@ describe('SecurityScopeRepository', () => {
       const mockDBConnection = getMockDBConnection({ query: queryStub });
 
       const repository = new SecurityScopeRepository(mockDBConnection);
-      await repository.updateSecurityScopeFeatureIdsForSubmission('scope-uuid-1', urn, 42);
+      await repository.updateSecurityScopeFeatureIdsForSubmissions('scope-uuid-1', urn, [42]);
 
       expect(queryStub).to.have.been.calledOnce;
     });
@@ -634,7 +588,7 @@ describe('SecurityScopeRepository', () => {
       const repository = new SecurityScopeRepository(mockDBConnection);
 
       try {
-        await repository.updateSecurityScopeFeatureIdsForSubmission('scope-uuid-1', urn, 42);
+        await repository.updateSecurityScopeFeatureIdsForSubmissions('scope-uuid-1', urn, [42]);
         expect.fail('Should have thrown');
       } catch (error) {
         expect((error as Error).message).to.equal('query failed');
