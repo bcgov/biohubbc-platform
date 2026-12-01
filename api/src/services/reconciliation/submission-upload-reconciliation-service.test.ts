@@ -1,6 +1,7 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
 import { getMockDBConnection } from '../../__mocks__/db';
+import { ApiNotFoundError } from '../../errors/api-error';
 import { SubmissionFeatureReconciliationRepository } from '../../repositories/reconciliation/submission-feature-reconciliation-repository';
 import { SubmissionService } from '../submission-service';
 import { SubmissionUploadService } from '../upload/submission-upload-service';
@@ -8,20 +9,22 @@ import { SubmissionUploadReconciliationService } from './submission-upload-recon
 
 const UPLOAD_ID = '550e8400-e29b-41d4-a716-446655440000';
 
+const UPLOAD = {
+  submission_upload_id: UPLOAD_ID,
+  submission_id: 9,
+  upload_id: '660e8400-e29b-41d4-a716-446655440000',
+  team_id: '880e8400-e29b-41d4-a716-446655440000',
+  ticket_id: '770e8400-e29b-41d4-a716-446655440000',
+  blueprint_id: 1,
+  status: 'indexed' as const,
+  decision: 'pending' as const
+};
+
 describe('SubmissionUploadReconciliationService', () => {
   afterEach(() => sinon.restore());
 
   function stubUpload() {
-    sinon.stub(SubmissionUploadService.prototype, 'getSubmissionUpload').resolves({
-      submission_upload_id: UPLOAD_ID,
-      submission_id: 9,
-      upload_id: '660e8400-e29b-41d4-a716-446655440000',
-      team_id: '880e8400-e29b-41d4-a716-446655440000',
-      ticket_id: '770e8400-e29b-41d4-a716-446655440000',
-      blueprint_id: 1,
-      status: 'indexed',
-      decision: 'pending'
-    });
+    sinon.stub(SubmissionUploadService.prototype, 'getSubmissionUpload').resolves(UPLOAD);
     sinon.stub(SubmissionService.prototype, 'lockSubmissionFeatureStateForSubmissionId').resolves();
   }
 
@@ -50,7 +53,9 @@ describe('SubmissionUploadReconciliationService', () => {
   });
 
   it('returns immutable reconciliation overview counts for the requested submission upload', async () => {
-    stubUpload();
+    const getUpload = sinon
+      .stub(SubmissionUploadService.prototype, 'getSubmissionUploadBySubmissionId')
+      .resolves(UPLOAD);
     const getCounts = sinon
       .stub(SubmissionFeatureReconciliationRepository.prototype, 'getSubmissionFeatureReconciliationOverviewCounts')
       .resolves({ new: 4, modified: 2, unmodified: 7 });
@@ -62,22 +67,27 @@ describe('SubmissionUploadReconciliationService', () => {
       unmodified: 7
     });
     expect(getCounts).to.have.been.calledOnceWithExactly(UPLOAD_ID);
+    expect(getUpload).to.have.been.calledOnceWithExactly(9, UPLOAD_ID);
   });
 
   it('rejects reconciliation counts when the upload belongs to another submission', async () => {
-    stubUpload();
+    sinon
+      .stub(SubmissionUploadService.prototype, 'getSubmissionUploadBySubmissionId')
+      .rejects(new ApiNotFoundError('Submission upload not found'));
     const service = new SubmissionUploadReconciliationService(getMockDBConnection());
 
     try {
       await service.getSubmissionFeatureReconciliationCounts(10, UPLOAD_ID);
       expect.fail('Expected submission upload ownership check to fail');
     } catch (error) {
-      expect((error as Error).message).to.equal('Submission upload not found');
+      expect(error).to.be.instanceOf(ApiNotFoundError);
     }
   });
 
   it('pages raw feature data with the count of the same outcome and feature type as its total', async () => {
-    stubUpload();
+    const getUpload = sinon
+      .stub(SubmissionUploadService.prototype, 'getSubmissionUploadBySubmissionId')
+      .resolves(UPLOAD);
     const overviewCounts = sinon.stub(
       SubmissionFeatureReconciliationRepository.prototype,
       'getSubmissionFeatureReconciliationOverviewCounts'
@@ -101,10 +111,13 @@ describe('SubmissionUploadReconciliationService', () => {
     expect(getData).to.have.been.calledOnceWithExactly(scope, filters, pagination);
     expect(getCount).to.have.been.calledOnceWithExactly(scope, filters);
     expect(overviewCounts).to.not.have.been.called;
+    expect(getUpload).to.have.been.calledOnceWithExactly(9, UPLOAD_ID);
   });
 
   it('rejects raw feature data when the upload belongs to another submission', async () => {
-    stubUpload();
+    sinon
+      .stub(SubmissionUploadService.prototype, 'getSubmissionUploadBySubmissionId')
+      .rejects(new ApiNotFoundError('Submission upload not found'));
     const getData = sinon.stub(SubmissionFeatureReconciliationRepository.prototype, 'getReconciliationFeatureData');
     const service = new SubmissionUploadReconciliationService(getMockDBConnection());
 
@@ -116,7 +129,7 @@ describe('SubmissionUploadReconciliationService', () => {
       );
       expect.fail('Expected submission upload ownership check to fail');
     } catch (error) {
-      expect((error as Error).message).to.equal('Submission upload not found');
+      expect(error).to.be.instanceOf(ApiNotFoundError);
     }
     expect(getData).to.not.have.been.called;
   });

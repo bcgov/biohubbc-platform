@@ -1,5 +1,4 @@
 import { IDBConnection } from '../../database/db';
-import { ApiNotFoundError } from '../../errors/api-error';
 import { HTTP500 } from '../../errors/http-error';
 import {
   ReconciliationCounts,
@@ -101,7 +100,7 @@ export class SubmissionUploadReconciliationService extends DBService {
     submissionId: number,
     submissionUploadId: string
   ): Promise<ReconciliationCounts> {
-    await this.assertSubmissionUploadInSubmission(submissionId, submissionUploadId);
+    await this.submissionUploadService.getSubmissionUploadBySubmissionId(submissionId, submissionUploadId);
 
     return this.submissionFeatureReconciliationRepository.getSubmissionFeatureReconciliationOverviewCounts(
       submissionUploadId
@@ -125,7 +124,7 @@ export class SubmissionUploadReconciliationService extends DBService {
     filters: ReconciliationFeatureDataFilters,
     pagination: ApiPaginationOptions
   ): Promise<ReconciliationFeatureDataPage> {
-    await this.assertSubmissionUploadInSubmission(scope.submissionId, scope.submissionUploadId);
+    await this.submissionUploadService.getSubmissionUploadBySubmissionId(scope.submissionId, scope.submissionUploadId);
 
     const features = await this.submissionFeatureReconciliationRepository.getReconciliationFeatureData(
       scope,
@@ -185,26 +184,6 @@ export class SubmissionUploadReconciliationService extends DBService {
       counts
     });
     return counts;
-  }
-
-  /**
-   * Check that an upload belongs to the submission named in the request path.
-   *
-   * @param {number} submissionId Submission identifier from the request path.
-   * @param {string} submissionUploadId Submission upload identifier.
-   * @returns {Promise<void>} Resolves when the upload belongs to the submission.
-   * @throws {ApiNotFoundError} When the upload does not belong to the submission.
-   * @memberof SubmissionUploadReconciliationService
-   */
-  private async assertSubmissionUploadInSubmission(submissionId: number, submissionUploadId: string): Promise<void> {
-    const upload = await this.submissionUploadService.getSubmissionUpload(submissionUploadId);
-
-    if (upload.submission_id !== submissionId) {
-      throw new ApiNotFoundError('Submission upload not found', [
-        'SubmissionUploadReconciliationService->assertSubmissionUploadInSubmission',
-        { submissionId, submissionUploadId }
-      ]);
-    }
   }
 
   /**

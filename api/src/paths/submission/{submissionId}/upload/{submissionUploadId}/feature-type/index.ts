@@ -5,7 +5,7 @@ import { getDBConnection } from '../../../../../../database/db';
 import { defaultErrorResponses } from '../../../../../../openapi/schemas/http-responses';
 import { SubmissionFeatureTypeListResponseSchema } from '../../../../../../openapi/schemas/submission';
 import { authorizeRequestHandler } from '../../../../../../request-handlers/security/authorization';
-import { SubmissionService } from '../../../../../../services/submission-service';
+import { SubmissionUploadService } from '../../../../../../services/upload/submission-upload-service';
 import { getLogger } from '../../../../../../utils/logger';
 
 const defaultLog = getLogger('paths/submission/{submissionId}/upload/{submissionUploadId}/feature-type');
@@ -75,8 +75,11 @@ export function getSubmissionUploadFeatureTypes(): RequestHandler {
     try {
       await connection.open();
 
-      const submissionService = new SubmissionService(connection);
-      const featureTypes = await submissionService.getSubmissionUploadFeatureTypes(submissionId, submissionUploadId);
+      const submissionUploadService = new SubmissionUploadService(connection);
+      const featureTypes = await submissionUploadService.getSubmissionUploadFeatureTypes(
+        submissionId,
+        submissionUploadId
+      );
 
       await connection.commit();
 

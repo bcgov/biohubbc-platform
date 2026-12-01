@@ -8,7 +8,7 @@ import { getOperationHandler } from '../../../../../../__mocks__/operation';
 import { SYSTEM_ROLE } from '../../../../../../constants/roles';
 import * as db from '../../../../../../database/db';
 import { authorizationDependencies } from '../../../../../../request-handlers/security/authorization';
-import { SubmissionService } from '../../../../../../services/submission-service';
+import { SubmissionUploadService } from '../../../../../../services/upload/submission-upload-service';
 
 chai.use(sinonChai);
 
@@ -39,7 +39,7 @@ describe('GET /api/submission/{submissionId}/upload/{submissionUploadId}/feature
       features: [{ submission_id: 7, submission_feature_id: 20, feature_type_name: 'observation', feature_type_id: 3 }],
       pagination: { total: 1, current_page: 1, last_page: 1, per_page: 10, sort: undefined, order: undefined }
     };
-    const pageStub = sinon.stub(SubmissionService.prototype, 'getSubmissionUploadFeaturePage').resolves(page);
+    const pageStub = sinon.stub(SubmissionUploadService.prototype, 'getSubmissionUploadFeaturePage').resolves(page);
 
     const { mockReq, mockRes, mockNext } = getRequestHandlerMocks();
     mockReq.keycloak_token = {};

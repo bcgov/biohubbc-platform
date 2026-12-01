@@ -6,7 +6,6 @@ import { defaultPoolConfig, getAPIUserDBConnection, IDBConnection, initDBPool } 
 import { TeamAuthorizationRepository } from '../../repositories/authorization/team-authorization-repository';
 import { SubmissionFeaturePropertyRepository } from '../../repositories/submission-feature-property-repository';
 import { SubmissionFeatureRepository } from '../../repositories/submission-feature-repository';
-import { SubmissionRepository } from '../../repositories/submission-repository';
 import { SecurityScopeService } from '../../services/access-policy/security-scope-service';
 import { SubmissionService } from '../../services/submission-service';
 import {
@@ -107,7 +106,7 @@ describe('Submission team feature access (integration)', function () {
       WHERE submission_feature_id = ${unreviewed.submissionFeatureId};
     `);
 
-    const repository = new SubmissionRepository(connection);
+    const repository = new SubmissionFeatureRepository(connection);
     const ids = (rows: { submission_feature_id: number }[]) => rows.map((row) => row.submission_feature_id);
 
     expect(ids(await repository.getSubmissionFeatures(submissionId, { lifecycle: 'current' }))).to.eql([
@@ -147,7 +146,7 @@ describe('Submission team feature access (integration)', function () {
       WHERE submission_feature_id = ${unreviewed.submissionFeatureId};
     `);
 
-    const repository = new SubmissionRepository(connection);
+    const repository = new SubmissionFeatureRepository(connection);
     const ids = (rows: { submission_feature_id: number }[]) => rows.map((row) => row.submission_feature_id);
     const observations = { lifecycle: 'current' as const, featureTypeName: 'observation' };
 
@@ -235,7 +234,7 @@ describe('Submission team feature access (integration)', function () {
     `);
     await connection.sql(SQL`DELETE FROM team_security_scope WHERE team_id = ${teamId};`);
 
-    const repository = new SubmissionRepository(connection);
+    const repository = new SubmissionFeatureRepository(connection);
     const listed = await repository.getSubmissionFeatures(submissionId, { lifecycle: 'all' });
     const uploadListed = await repository.getSubmissionUploadFeatures(submissionId, current.submissionUploadId, {});
 
@@ -245,7 +244,7 @@ describe('Submission team feature access (integration)', function () {
 
   it("does not list another submission's features", async () => {
     const current = await createFeature();
-    const repository = new SubmissionRepository(connection);
+    const repository = new SubmissionFeatureRepository(connection);
     const otherSubmissionId = submissionId + 100000;
 
     expect(await repository.getSubmissionFeatures(otherSubmissionId, { lifecycle: 'all' })).to.eql([]);

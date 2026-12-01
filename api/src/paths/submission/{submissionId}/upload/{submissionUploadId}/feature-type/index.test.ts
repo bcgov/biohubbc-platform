@@ -9,7 +9,7 @@ import { SYSTEM_ROLE } from '../../../../../../constants/roles';
 import * as db from '../../../../../../database/db';
 import { ApiNotFoundError } from '../../../../../../errors/api-error';
 import { authorizationDependencies } from '../../../../../../request-handlers/security/authorization';
-import { SubmissionService } from '../../../../../../services/submission-service';
+import { SubmissionUploadService } from '../../../../../../services/upload/submission-upload-service';
 
 chai.use(sinonChai);
 
@@ -37,7 +37,9 @@ describe('GET /api/submission/{submissionId}/upload/{submissionUploadId}/feature
   it("returns the upload's feature types", async () => {
     sinon.stub(db.dbDependencies, 'getDBConnection').returns(getMockDBConnection());
     const featureTypes = [{ feature_type_name: 'observation' }];
-    const typesStub = sinon.stub(SubmissionService.prototype, 'getSubmissionUploadFeatureTypes').resolves(featureTypes);
+    const typesStub = sinon
+      .stub(SubmissionUploadService.prototype, 'getSubmissionUploadFeatureTypes')
+      .resolves(featureTypes);
 
     const { mockReq, mockRes, mockNext } = getRequestHandlerMocks();
     mockReq.keycloak_token = {};
@@ -55,7 +57,7 @@ describe('GET /api/submission/{submissionId}/upload/{submissionUploadId}/feature
     sinon.stub(db.dbDependencies, 'getDBConnection').returns(connection);
     const rollback = sinon.stub(connection, 'rollback').resolves();
     sinon
-      .stub(SubmissionService.prototype, 'getSubmissionUploadFeatureTypes')
+      .stub(SubmissionUploadService.prototype, 'getSubmissionUploadFeatureTypes')
       .rejects(new ApiNotFoundError('Submission upload not found'));
 
     const { mockReq, mockRes, mockNext } = getRequestHandlerMocks();

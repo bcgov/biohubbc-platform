@@ -9,7 +9,7 @@ import {
   SubmissionFeatureListResponseSchema
 } from '../../../../../../openapi/schemas/submission';
 import { authorizeRequestHandler } from '../../../../../../request-handlers/security/authorization';
-import { SubmissionService } from '../../../../../../services/submission-service';
+import { SubmissionUploadService } from '../../../../../../services/upload/submission-upload-service';
 import { getLogger } from '../../../../../../utils/logger';
 import { makePaginationOptionsFromRequest } from '../../../../../../utils/pagination';
 
@@ -89,8 +89,8 @@ export function getSubmissionUploadFeatures(): RequestHandler {
     try {
       await connection.open();
 
-      const submissionService = new SubmissionService(connection);
-      const page = await submissionService.getSubmissionUploadFeaturePage(
+      const submissionUploadService = new SubmissionUploadService(connection);
+      const page = await submissionUploadService.getSubmissionUploadFeaturePage(
         submissionId,
         submissionUploadId,
         { featureTypeName },
