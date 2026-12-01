@@ -82,14 +82,33 @@ const adminUploads = (submissionId: number, pagination: ApiPaginationRequestOpti
   [...adminUploadLists(submissionId), { pagination }] as const;
 
 /**
- * Key of one page of a submission's features as its team sees them.
+ * Key of the feature types of a submission's features as its team sees them.
  *
  * @param {number} submissionId The submission.
+ * @returns The submission feature types key.
+ */
+const featureTypes = (submissionId: number) => [...submission(submissionId), 'feature-types'] as const;
+
+/**
+ * Key prefix of every page of a submission's features of one feature type as its team sees them.
+ *
+ * @param {number} submissionId The submission.
+ * @param {string} featureTypeName The feature type.
+ * @returns The submission features key prefix.
+ */
+const featuresOfType = (submissionId: number, featureTypeName: string) =>
+  [...submission(submissionId), 'features', featureTypeName] as const;
+
+/**
+ * Key of one page of a submission's features of one feature type as its team sees them.
+ *
+ * @param {number} submissionId The submission.
+ * @param {string} featureTypeName The feature type.
  * @param {ApiPaginationRequestOptions} pagination The page and sort.
  * @returns The submission features key.
  */
-const features = (submissionId: number, pagination: ApiPaginationRequestOptions) =>
-  [...submission(submissionId), 'features', { pagination }] as const;
+const features = (submissionId: number, featureTypeName: string, pagination: ApiPaginationRequestOptions) =>
+  [...featuresOfType(submissionId, featureTypeName), { pagination }] as const;
 
 /**
  * Key of one page of a submission's uploads as its team sees them.
@@ -122,15 +141,42 @@ const upload = (submissionId: number, submissionUploadId: string) =>
   [...uploadDetail(submissionId, submissionUploadId), 'record'] as const;
 
 /**
- * Key of one page of an upload's features, at any lifecycle stage, as the submission's team sees them.
+ * Key of the feature types of an upload's features, at any lifecycle stage, as the submission's team sees them.
  *
  * @param {number} submissionId The submission that owns the upload.
  * @param {string} submissionUploadId The upload.
+ * @returns The upload feature types key.
+ */
+const uploadFeatureTypes = (submissionId: number, submissionUploadId: string) =>
+  [...uploadDetail(submissionId, submissionUploadId), 'feature-types'] as const;
+
+/**
+ * Key prefix of every page of an upload's features of one feature type as the submission's team sees them.
+ *
+ * @param {number} submissionId The submission that owns the upload.
+ * @param {string} submissionUploadId The upload.
+ * @param {string} featureTypeName The feature type.
+ * @returns The upload features key prefix.
+ */
+const uploadFeaturesOfType = (submissionId: number, submissionUploadId: string, featureTypeName: string) =>
+  [...uploadDetail(submissionId, submissionUploadId), 'features', featureTypeName] as const;
+
+/**
+ * Key of one page of an upload's features of one feature type, at any lifecycle stage, as the submission's team sees
+ * them.
+ *
+ * @param {number} submissionId The submission that owns the upload.
+ * @param {string} submissionUploadId The upload.
+ * @param {string} featureTypeName The feature type.
  * @param {ApiPaginationRequestOptions} pagination The page and sort.
  * @returns The upload features key.
  */
-const uploadFeatures = (submissionId: number, submissionUploadId: string, pagination: ApiPaginationRequestOptions) =>
-  [...uploadDetail(submissionId, submissionUploadId), 'features', { pagination }] as const;
+const uploadFeatures = (
+  submissionId: number,
+  submissionUploadId: string,
+  featureTypeName: string,
+  pagination: ApiPaginationRequestOptions
+) => [...uploadFeaturesOfType(submissionId, submissionUploadId, featureTypeName), { pagination }] as const;
 
 /**
  * Key prefix of everything cached for one of a submission's features as the submission's team sees it, at any
@@ -216,10 +262,14 @@ export const submissionQueryKeys = {
   defaultBlueprint,
   adminUploadLists,
   adminUploads,
+  featureTypes,
+  featuresOfType,
   features,
   uploads,
   uploadDetail,
   upload,
+  uploadFeatureTypes,
+  uploadFeaturesOfType,
   uploadFeatures,
   submissionFeature,
   submissionFeatureDetail,

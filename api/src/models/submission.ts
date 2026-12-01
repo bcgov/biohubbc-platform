@@ -50,7 +50,22 @@ export type SubmissionFeatureLifecycle = 'current' | 'superseded' | 'all';
 export interface SubmissionFeatureListFilters {
   /** `current` (not ended or superseded), `superseded` (ended or superseded), or `all` published features. */
   lifecycle: SubmissionFeatureLifecycle;
+  /** Name of the only feature type returned; every type when omitted. */
+  featureTypeName?: string;
 }
+
+/** Filters of an upload's feature list. */
+export interface SubmissionUploadFeatureListFilters {
+  /** Name of the only feature type returned; every type when omitted. */
+  featureTypeName?: string;
+}
+
+/** A feature type present in a submission's or an upload's feature list. */
+export const SubmissionFeatureTypeName = z.object({
+  feature_type_name: z.string()
+});
+
+export type SubmissionFeatureTypeName = z.infer<typeof SubmissionFeatureTypeName>;
 
 /** One of a submission's features, identified by id and type, as its team's feature lists show it. */
 export const SubmissionFeatureForReview = z.object({

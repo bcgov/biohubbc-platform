@@ -10,6 +10,8 @@ import {
   ISubmissionUploadsResponse,
   ISubmissionUploadPart,
   PresignedUploadUrlResponse,
+  SubmissionFeatureListFilters,
+  SubmissionFeatureTypesResponse,
   SubmissionFilters,
   SubmissionRecordWithSecurity
 } from 'interfaces/useSubmissionsApi.interface';
@@ -87,20 +89,41 @@ const useSubmissionsApi = (axios: AxiosInstance) => {
    * Fetch the paginated submission features visible to the requesting user.
    *
    * @param {number} submissionId ID of the submission whose features should be returned.
+   * @param {SubmissionFeatureListFilters} filters Feature type of the features returned.
    * @param {ApiPaginationRequestOptions} [pagination] Optional pagination and sorting parameters.
    * @param {Pick<AxiosRequestConfig, 'signal'>} [options] Request cancellation.
    * @returns {Promise<ISubmissionFeatureForReviewResponse>} Paginated visible submission features.
    */
   const getSubmissionFeatures = async (
     submissionId: number,
+    filters: SubmissionFeatureListFilters,
     pagination?: ApiPaginationRequestOptions,
     options?: Pick<AxiosRequestConfig, 'signal'>
   ): Promise<ISubmissionFeatureForReviewResponse> => {
     const { data } = await axios.get(`/api/submission/${submissionId}/feature`, {
-      params: pagination,
+      params: { ...filters, ...pagination },
       paramsSerializer: (params) => qs.stringify(params),
       ...options
     });
+
+    return data;
+  };
+
+  /**
+   * Fetch the feature types of a submission's published, current features, for a member of the submission's team.
+   *
+   * @param {number} submissionId Submission whose feature types are listed.
+   * @param {Pick<AxiosRequestConfig, 'signal'>} [options] Request cancellation.
+   * @returns {Promise<SubmissionFeatureTypesResponse>} The feature types the submission's feature list holds.
+   */
+  const getSubmissionFeatureTypes = async (
+    submissionId: number,
+    options?: Pick<AxiosRequestConfig, 'signal'>
+  ): Promise<SubmissionFeatureTypesResponse> => {
+    const { data } = await axios.get<SubmissionFeatureTypesResponse>(
+      `/api/submission/${submissionId}/feature-type`,
+      options
+    );
 
     return data;
   };
@@ -153,6 +176,7 @@ const useSubmissionsApi = (axios: AxiosInstance) => {
    *
    * @param {number} submissionId Submission that owns the upload.
    * @param {string} submissionUploadId Upload whose features are listed.
+   * @param {SubmissionFeatureListFilters} filters Feature type of the features returned.
    * @param {ApiPaginationRequestOptions} pagination Page and sort options.
    * @param {Pick<AxiosRequestConfig, 'signal'>} [options] Request cancellation.
    * @returns {Promise<ISubmissionFeatureForReviewResponse>} The upload's features with server pagination totals.
@@ -160,12 +184,34 @@ const useSubmissionsApi = (axios: AxiosInstance) => {
   const getSubmissionUploadFeatures = async (
     submissionId: number,
     submissionUploadId: string,
+    filters: SubmissionFeatureListFilters,
     pagination: ApiPaginationRequestOptions,
     options?: Pick<AxiosRequestConfig, 'signal'>
   ): Promise<ISubmissionFeatureForReviewResponse> => {
     const { data } = await axios.get<ISubmissionFeatureForReviewResponse>(
       `api/submission/${submissionId}/upload/${submissionUploadId}/feature`,
-      { params: pagination, paramsSerializer: (params) => qs.stringify(params), ...options }
+      { params: { ...filters, ...pagination }, paramsSerializer: (params) => qs.stringify(params), ...options }
+    );
+
+    return data;
+  };
+
+  /**
+   * Fetch the feature types of an upload's features at any lifecycle stage, for a member of the submission's team.
+   *
+   * @param {number} submissionId Submission that owns the upload.
+   * @param {string} submissionUploadId Upload whose feature types are listed.
+   * @param {Pick<AxiosRequestConfig, 'signal'>} [options] Request cancellation.
+   * @returns {Promise<SubmissionFeatureTypesResponse>} The feature types the upload's feature list holds.
+   */
+  const getSubmissionUploadFeatureTypes = async (
+    submissionId: number,
+    submissionUploadId: string,
+    options?: Pick<AxiosRequestConfig, 'signal'>
+  ): Promise<SubmissionFeatureTypesResponse> => {
+    const { data } = await axios.get<SubmissionFeatureTypesResponse>(
+      `api/submission/${submissionId}/upload/${submissionUploadId}/feature-type`,
+      options
     );
 
     return data;
@@ -250,9 +296,11 @@ const useSubmissionsApi = (axios: AxiosInstance) => {
     getAdminSubmissionList,
     getAdminSubmissionUploadList,
     getSubmissionFeatures,
+    getSubmissionFeatureTypes,
     listSubmissionUploads,
     getSubmissionUpload,
     getSubmissionUploadFeatures,
+    getSubmissionUploadFeatureTypes,
     getSubmissionRecordWithSecurity,
     getSubmissionsForUser,
     getSubmissionUploadUrls,

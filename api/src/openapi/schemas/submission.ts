@@ -152,6 +152,35 @@ export const AdminSubmissionPaginatedListResponseSchema: OpenAPIV3.SchemaObject 
   }
 };
 
+/** Optional query filter that limits a feature list to one feature type. */
+export const featureTypeQueryParamSchema: OpenAPIV3.ParameterObject = {
+  description: 'Name of the only feature type returned. Every feature type is returned when omitted.',
+  in: 'query',
+  name: 'feature_type',
+  required: false,
+  schema: { type: 'string', minLength: 1 }
+};
+
+/** The feature types present in a submission's or an upload's feature list. */
+export const SubmissionFeatureTypeListResponseSchema: OpenAPIV3.SchemaObject = {
+  type: 'object',
+  required: ['feature_types'],
+  additionalProperties: false,
+  properties: {
+    feature_types: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['feature_type_name'],
+        additionalProperties: false,
+        properties: {
+          feature_type_name: { type: 'string' }
+        }
+      }
+    }
+  }
+};
+
 /** One page of a submission's or an upload's features. */
 export const SubmissionFeatureListResponseSchema: OpenAPIV3.SchemaObject = {
   type: 'object',

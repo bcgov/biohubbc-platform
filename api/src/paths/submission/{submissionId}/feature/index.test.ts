@@ -44,12 +44,16 @@ describe('getSubmissionFeatures', () => {
 
     await requestHandler(mockReq, mockRes, () => {});
 
-    expect(pageStub).to.have.been.calledOnceWith(1, { lifecycle: 'current' }, sinon.match({ page: 2, limit: 10 }));
+    expect(pageStub).to.have.been.calledOnceWith(
+      1,
+      { lifecycle: 'current', featureTypeName: undefined },
+      sinon.match({ page: 2, limit: 10 })
+    );
     expect(mockRes.statusValue).to.equal(200);
     expect(mockRes.jsonValue).to.eql({ features, pagination });
   });
 
-  it('passes the requested lifecycle to the service', async () => {
+  it('passes the requested lifecycle and feature type to the service', async () => {
     const connection = getMockDBConnection();
     sinon.stub(db.dbDependencies, 'getDBConnection').returns(connection);
     const pageStub = sinon
@@ -60,11 +64,15 @@ describe('getSubmissionFeatures', () => {
     const { mockReq, mockRes } = getRequestHandlerMocks();
     mockReq.keycloak_token = {};
     mockReq.params = { submissionId: '1' };
-    mockReq.query = { lifecycle: 'superseded' };
+    mockReq.query = { lifecycle: 'superseded', feature_type: 'observation' };
 
     await requestHandler(mockReq, mockRes, () => {});
 
-    expect(pageStub).to.have.been.calledOnceWith(1, { lifecycle: 'superseded' }, sinon.match.object);
+    expect(pageStub).to.have.been.calledOnceWith(
+      1,
+      { lifecycle: 'superseded', featureTypeName: 'observation' },
+      sinon.match.object
+    );
   });
 
   it('documents the lifecycle query parameter with current as the default', () => {
@@ -73,6 +81,14 @@ describe('getSubmissionFeatures', () => {
     );
 
     expect(lifecycle?.schema).to.eql({ type: 'string', enum: ['current', 'superseded', 'all'], default: 'current' });
+  });
+
+  it('documents an optional, non-empty feature type query parameter', () => {
+    const featureType = (index.GET.apiDoc?.parameters as { name: string }[]).find(
+      (parameter) => parameter.name === 'feature_type'
+    );
+
+    expect(featureType).to.deep.include({ in: 'query', required: false, schema: { type: 'string', minLength: 1 } });
   });
 
   it('accepts only the listed columns as sorts', () => {

@@ -6,9 +6,11 @@ import { PageSection } from 'components/section/PageSection';
 import { PAGE_SIZE_OPTIONS } from 'constants/pagination';
 import { IServerPaginatedGridState } from 'hooks/useServerPaginatedGridState';
 import { ReconciliationFeatureData } from 'interfaces/useAdminApi.interface';
-import { useMemo } from 'react';
+import { ReactNode, useMemo } from 'react';
 
 interface SubmissionUploadReviewValidationReconciliationFeatureDataTableProps {
+  /** Feature-type tabs that filter the rows, shown above the table. */
+  featureTypeTabs: ReactNode;
   features: ReconciliationFeatureData[];
   rowCount: number;
   grid: IServerPaginatedGridState;
@@ -17,13 +19,15 @@ interface SubmissionUploadReviewValidationReconciliationFeatureDataTableProps {
 }
 
 /**
- * Display one server-paginated page of an outcome's features with their raw submitted jsonb in a Features section.
- * The grid stays mounted while loading, so another page only changes the rows it is given.
- * @param {SubmissionUploadReviewValidationReconciliationFeatureDataTableProps} props Raw feature data, pagination and
- * request state.
+ * Display one server-paginated page of an outcome's features of the selected feature type with their raw submitted
+ * jsonb in a Features section, beneath a tab for each feature type. The grid stays mounted while loading, so another
+ * page only changes the rows it is given.
+ * @param {SubmissionUploadReviewValidationReconciliationFeatureDataTableProps} props Feature type tabs, raw feature
+ * data, pagination and request state.
  * @returns {JSX.Element} Raw feature data table with loading and empty states.
  */
 export const SubmissionUploadReviewValidationReconciliationFeatureDataTable = ({
+  featureTypeTabs,
   features,
   rowCount,
   grid,
@@ -74,6 +78,7 @@ export const SubmissionUploadReviewValidationReconciliationFeatureDataTable = ({
           </Typography>
         </>
       }>
+      {featureTypeTabs}
       <CustomDataGrid
         autoHeight
         rows={features}

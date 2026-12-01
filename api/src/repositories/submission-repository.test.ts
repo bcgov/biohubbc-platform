@@ -804,7 +804,7 @@ describe('SubmissionRepository', () => {
     it("lists an upload's features at any lifecycle stage without reading the closure", async () => {
       const { connection, queries } = captureKnex();
 
-      await new SubmissionRepository(connection).getSubmissionUploadFeatures(7, 'upload-id');
+      await new SubmissionRepository(connection).getSubmissionUploadFeatures(7, 'upload-id', {});
 
       const { sql, bindings } = queries[0];
       expect(sql).to.include('"submission_feature"."submission_upload_id" = ?');
@@ -820,7 +820,7 @@ describe('SubmissionRepository', () => {
       const pagination = { page: 2, limit: 10, sort: 'feature_type_name', order: 'desc' as const };
 
       await repository.getSubmissionFeatures(7, { lifecycle: 'all' }, pagination);
-      await repository.getSubmissionUploadFeatures(7, 'upload-id', pagination);
+      await repository.getSubmissionUploadFeatures(7, 'upload-id', {}, pagination);
 
       for (const { sql } of queries) {
         expect(sql).to.include('order by "feature_type_name" desc, "submission_feature_id" asc');
@@ -834,7 +834,7 @@ describe('SubmissionRepository', () => {
       const pagination = { page: 1, limit: 10 };
 
       await repository.getSubmissionFeatures(7, { lifecycle: 'all' }, pagination);
-      await repository.getSubmissionUploadFeatures(7, 'upload-id', pagination);
+      await repository.getSubmissionUploadFeatures(7, 'upload-id', {}, pagination);
 
       for (const { sql } of queries) {
         expect(sql).to.include('order by "submission_feature_id" asc');
@@ -845,11 +845,80 @@ describe('SubmissionRepository', () => {
     it("counts an upload's features with the same predicates", async () => {
       const { connection, queries } = captureKnex([{ count: 3 }]);
 
-      const count = await new SubmissionRepository(connection).getSubmissionUploadFeaturesCount(7, 'upload-id');
+      const count = await new SubmissionRepository(connection).getSubmissionUploadFeaturesCount(7, 'upload-id', {});
 
       expect(count).to.equal(3);
       expect(queries[0].sql).not.to.include('submission_feature_closure');
       expect(queries[0].bindings).to.include.members([7, 'upload-id']);
+    });
+
+    it('applies no feature type predicate when none is requested', async () => {
+      const { connection, queries } = captureKnex([{ count: 0 }]);
+      const repository = new SubmissionRepository(connection);
+
+      await repository.getSubmissionFeatures(7, { lifecycle: 'current' });
+      await repository.getSubmissionUploadFeatures(7, 'upload-id', {});
+
+      for (const { sql } of queries) {
+        expect(sql).not.to.include('"feature_type"."name" = ?');
+      }
+    });
+
+    it('limits each page and its count to the requested feature type', async () => {
+      const { connection, queries } = captureKnex([{ count: 0 }]);
+      const repository = new SubmissionRepository(connection);
+      const submissionFilters = { lifecycle: 'current' as const, featureTypeName: 'observation' };
+      const uploadFilters = { featureTypeName: 'observation' };
+
+      await repository.getSubmissionFeatures(7, submissionFilters);
+      await repository.getSubmissionFeaturesCount(7, submissionFilters);
+      await repository.getSubmissionUploadFeatures(7, 'upload-id', uploadFilters);
+      await repository.getSubmissionUploadFeaturesCount(7, 'upload-id', uploadFilters);
+
+      expect(queries).to.have.lengthOf(4);
+      for (const { sql, bindings } of queries) {
+        expect(sql).to.include('"submission_feature"."submission_id" = ?');
+        expect(sql).to.include('"feature_type"."name" = ?');
+        expect(bindings).to.include.members([7, 'observation']);
+      }
+    });
+
+    it("lists the distinct feature types of the submission's published current features", async () => {
+      const rows = [{ feature_type_name: 'dataset' }, { feature_type_name: 'observation' }];
+      const { connection, queries } = captureKnex(rows);
+
+      const featureTypes = await new SubmissionRepository(connection).getSubmissionFeatureTypes(7, {
+        lifecycle: 'current'
+      });
+
+      const { sql, bindings } = queries[0];
+      expect(featureTypes).to.eql(rows);
+      expect(sql).to.include('select distinct "feature_type_name"');
+      expect(sql).to.include('order by "feature_type_name" asc');
+      expect(sql).to.include('"submission_feature"."submission_id" = ?');
+      expect(sql).to.include('submission_feature.record_effective_date <= now()');
+      expect(sql).to.include('submission_feature.successor_submission_feature_id IS NULL');
+      expect(sql).not.to.include('team_member');
+      expect(sql).not.to.include('security');
+      expect(sql).not.to.include('policy');
+      expect(sql).not.to.include('submission_feature_closure');
+      expect(bindings).to.eql([7]);
+    });
+
+    it("lists the distinct feature types of an upload's features at any lifecycle stage", async () => {
+      const { connection, queries } = captureKnex();
+
+      await new SubmissionRepository(connection).getSubmissionUploadFeatureTypes(7, 'upload-id');
+
+      const { sql, bindings } = queries[0];
+      expect(sql).to.include('select distinct "feature_type_name"');
+      expect(sql).to.include('"submission_feature"."submission_upload_id" = ?');
+      expect(sql).not.to.include('record_effective_date');
+      expect(sql).not.to.include('team_member');
+      expect(sql).not.to.include('security');
+      expect(sql).not.to.include('policy');
+      expect(sql).not.to.include('submission_feature_closure');
+      expect(bindings).to.eql([7, 'upload-id']);
     });
   });
 

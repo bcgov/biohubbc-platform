@@ -5,7 +5,10 @@ import { getDBConnection } from '../../../../database/db';
 import { SubmissionFeatureLifecycle } from '../../../../models/submission';
 import { defaultErrorResponses } from '../../../../openapi/schemas/http-responses';
 import { paginationRequestQueryParamSchema } from '../../../../openapi/schemas/pagination';
-import { SubmissionFeatureListResponseSchema } from '../../../../openapi/schemas/submission';
+import {
+  featureTypeQueryParamSchema,
+  SubmissionFeatureListResponseSchema
+} from '../../../../openapi/schemas/submission';
 import { authorizeRequestHandler } from '../../../../request-handlers/security/authorization';
 import { SubmissionService } from '../../../../services/submission-service';
 import { getLogger } from '../../../../utils/logger';
@@ -51,6 +54,7 @@ GET.apiDoc = {
       required: false,
       schema: { type: 'string', enum: ['current', 'superseded', 'all'], default: 'current' }
     },
+    featureTypeQueryParamSchema,
     ...paginationRequestQueryParamSchema.filter((parameter) => parameter.name !== 'sort'),
     {
       in: 'query',
@@ -72,7 +76,7 @@ GET.apiDoc = {
 };
 
 /**
- * Retrieves one page of the submission's published features in the requested lifecycle.
+ * Retrieves one page of the submission's published features in the requested lifecycle, optionally of one feature type.
  *
  * @returns {RequestHandler}
  */
@@ -81,13 +85,18 @@ export function getSubmissionFeatures(): RequestHandler {
     const connection = getDBConnection(req.keycloak_token!);
     const submissionId = Number(req.params.submissionId);
     const lifecycle = (req.query.lifecycle ?? 'current') as SubmissionFeatureLifecycle;
+    const featureTypeName = req.query.feature_type as string | undefined;
     const paginationOptions = makePaginationOptionsFromRequest(req);
 
     try {
       await connection.open();
 
       const submissionService = new SubmissionService(connection);
-      const page = await submissionService.getSubmissionFeaturePage(submissionId, { lifecycle }, paginationOptions);
+      const page = await submissionService.getSubmissionFeaturePage(
+        submissionId,
+        { lifecycle, featureTypeName },
+        paginationOptions
+      );
 
       await connection.commit();
 

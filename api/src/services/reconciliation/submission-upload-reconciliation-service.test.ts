@@ -76,24 +76,31 @@ describe('SubmissionUploadReconciliationService', () => {
     }
   });
 
-  it('pages raw feature data with the outcome overview count as its total', async () => {
+  it('pages raw feature data with the count of the same outcome and feature type as its total', async () => {
     stubUpload();
-    sinon
-      .stub(SubmissionFeatureReconciliationRepository.prototype, 'getSubmissionFeatureReconciliationOverviewCounts')
-      .resolves({ new: 4, modified: 12, unmodified: 7 });
+    const overviewCounts = sinon.stub(
+      SubmissionFeatureReconciliationRepository.prototype,
+      'getSubmissionFeatureReconciliationOverviewCounts'
+    );
     const features = [{ submission_feature_id: 5, data: { id: 'A' } }];
     const getData = sinon
       .stub(SubmissionFeatureReconciliationRepository.prototype, 'getReconciliationFeatureData')
       .resolves(features);
+    const getCount = sinon
+      .stub(SubmissionFeatureReconciliationRepository.prototype, 'getReconciliationFeatureDataCount')
+      .resolves(12);
     const service = new SubmissionUploadReconciliationService(getMockDBConnection());
     const scope = { submissionId: 9, submissionUploadId: UPLOAD_ID, reconciliation: 'modified' as const };
+    const filters = { featureTypeName: 'observation' };
     const pagination = { page: 2, limit: 10 };
 
-    expect(await service.getReconciliationFeatureData(scope, pagination)).to.eql({
+    expect(await service.getReconciliationFeatureData(scope, filters, pagination)).to.eql({
       features,
       pagination: { total: 12, per_page: 10, current_page: 2, last_page: 2, sort: undefined, order: undefined }
     });
-    expect(getData).to.have.been.calledOnceWithExactly(scope, pagination);
+    expect(getData).to.have.been.calledOnceWithExactly(scope, filters, pagination);
+    expect(getCount).to.have.been.calledOnceWithExactly(scope, filters);
+    expect(overviewCounts).to.not.have.been.called;
   });
 
   it('rejects raw feature data when the upload belongs to another submission', async () => {
@@ -104,6 +111,7 @@ describe('SubmissionUploadReconciliationService', () => {
     try {
       await service.getReconciliationFeatureData(
         { submissionId: 10, submissionUploadId: UPLOAD_ID, reconciliation: 'new' },
+        { featureTypeName: 'observation' },
         { page: 1, limit: 10 }
       );
       expect.fail('Expected submission upload ownership check to fail');

@@ -7,6 +7,8 @@ export type SubmissionFeatureRow = {
 };
 
 export interface SubmissionFeatureTableProps {
+  /** Feature-type tabs that filter the rows, shown above the table. */
+  featureTypeTabs: ReactNode;
   rows: SubmissionFeatureRow[];
   rowCount: number;
   isLoading: boolean;
