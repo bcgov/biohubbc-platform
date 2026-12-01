@@ -1,7 +1,7 @@
 import { QueryClient } from '@tanstack/react-query';
 import { createTestQueryClient } from 'test-helpers/query-client';
 import { submissionQueryKeys } from 'utils/query-keys/submission-query-keys';
-import { act, fireEvent, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { useApi } from 'hooks/useApi';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { render } from 'test-helpers/test-utils';
@@ -26,6 +26,7 @@ vi.mock('react-router-dom', async () => {
 
 const mockGetSubmissionRecordWithSecurity = vi.fn();
 const mockGetSubmissionFeatures = vi.fn();
+const mockGetSubmissionFeatureTypes = vi.fn();
 const mockListSubmissionUploads = vi.fn();
 
 const mockSubmission = {
@@ -79,12 +80,121 @@ describe('PortalSubmissionDetailPage', () => {
       submissions: {
         getSubmissionRecordWithSecurity: mockGetSubmissionRecordWithSecurity,
         getSubmissionFeatures: mockGetSubmissionFeatures,
+        getSubmissionFeatureTypes: mockGetSubmissionFeatureTypes,
         listSubmissionUploads: mockListSubmissionUploads
       }
     });
 
     mockGetSubmissionRecordWithSecurity.mockResolvedValue(mockSubmission);
     mockGetSubmissionFeatures.mockResolvedValue(mockFeaturesResponse);
+    mockGetSubmissionFeatureTypes.mockResolvedValue({
+      feature_types: [{ feature_type_name: 'survey' }, { feature_type_name: 'animal' }]
+    });
+  });
+
+  describe('feature type tabs', () => {
+    const signal = { signal: expect.any(AbortSignal) };
+
+    it('lists the first feature type by default', async () => {
+      renderPage();
+
+      expect(await screen.findByRole('tab', { name: 'Survey' })).toHaveAttribute('aria-selected', 'true');
+      expect(screen.getByRole('tab', { name: 'Animal' })).toHaveAttribute('aria-selected', 'false');
+      expect(await screen.findByText('Observation')).toBeVisible();
+      expect(mockGetSubmissionFeatures).toHaveBeenCalledTimes(1);
+      expect(mockGetSubmissionFeatures).toHaveBeenCalledWith(
+        1,
+        { feature_type: 'survey' },
+        expect.objectContaining({ page: 1 }),
+        signal
+      );
+    });
+
+    it('restores the feature type from the URL', async () => {
+      renderPage(undefined, '/portal/submission/1?feature_type=animal');
+
+      expect(await screen.findByRole('tab', { name: 'Animal' })).toHaveAttribute('aria-selected', 'true');
+      expect(await screen.findByText('Observation')).toBeVisible();
+      expect(mockGetSubmissionFeatures).toHaveBeenCalledTimes(1);
+      expect(mockGetSubmissionFeatures).toHaveBeenCalledWith(1, { feature_type: 'animal' }, expect.anything(), signal);
+    });
+
+    it('falls back to the first feature type when the URL names an unknown one', async () => {
+      renderPage(undefined, '/portal/submission/1?feature_type=unknown');
+
+      expect(await screen.findByRole('tab', { name: 'Survey' })).toHaveAttribute('aria-selected', 'true');
+      expect(await screen.findByText('Observation')).toBeVisible();
+      expect(mockGetSubmissionFeatures).toHaveBeenCalledTimes(1);
+      expect(mockGetSubmissionFeatures).toHaveBeenCalledWith(1, { feature_type: 'survey' }, expect.anything(), signal);
+    });
+
+    it('returns to the first page and drops the previous rows when another feature type is selected', async () => {
+      const feature = mockFeaturesResponse.features[0];
+      let finishAnimals!: (value: typeof mockFeaturesResponse) => void;
+      mockGetSubmissionFeatures.mockImplementation(async (_submissionId, filters, pagination) => {
+        if (filters.feature_type === 'animal') {
+          return new Promise((resolve) => (finishAnimals = resolve));
+        }
+
+        const submissionFeatureId = pagination.page === 2 ? 11 : 10;
+
+        return {
+          features: [{ ...feature, submission_feature_id: submissionFeatureId }],
+          pagination: { total: 12, current_page: pagination.page, last_page: 2, per_page: 10 }
+        };
+      });
+      renderPage();
+      expect(await screen.findByRole('gridcell', { name: '10' })).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: 'Go to next page' }));
+      expect(await screen.findByRole('gridcell', { name: '11' })).toBeVisible();
+
+      fireEvent.click(screen.getByRole('tab', { name: 'Animal' }));
+
+      await waitFor(() =>
+        expect(mockGetSubmissionFeatures).toHaveBeenLastCalledWith(
+          1,
+          { feature_type: 'animal' },
+          expect.objectContaining({ page: 1 }),
+          signal
+        )
+      );
+      expect(screen.getByRole('tab', { name: 'Animal' })).toHaveAttribute('aria-selected', 'true');
+      expect(screen.queryByRole('gridcell', { name: '10' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('gridcell', { name: '11' })).not.toBeInTheDocument();
+      expect(mockGetSubmissionFeatures).not.toHaveBeenCalledWith(
+        1,
+        { feature_type: 'animal' },
+        expect.objectContaining({ page: 2 }),
+        signal
+      );
+
+      await act(async () => {
+        finishAnimals({
+          features: [{ ...feature, submission_feature_id: 30 }],
+          pagination: { total: 1, current_page: 1, last_page: 1, per_page: 10 }
+        });
+      });
+      expect(await screen.findByRole('gridcell', { name: '30' })).toBeVisible();
+    });
+
+    it('shows the empty table, without tabs or a features request, when the submission has no features', async () => {
+      mockGetSubmissionFeatureTypes.mockResolvedValue({ feature_types: [] });
+
+      renderPage();
+
+      expect(await screen.findByText('No features found for this submission.')).toBeVisible();
+      expect(screen.queryByRole('tablist', { name: 'Feature types' })).not.toBeInTheDocument();
+      expect(mockGetSubmissionFeatures).not.toHaveBeenCalled();
+    });
+
+    it('sends a caller who may not list the feature types to the forbidden page', async () => {
+      mockGetSubmissionFeatureTypes.mockRejectedValue({ status: 403, message: 'Access Denied' });
+
+      renderPage();
+
+      expect(await screen.findByText('Forbidden')).toBeVisible();
+      expect(mockGetSubmissionFeatures).not.toHaveBeenCalled();
+    });
   });
 
   it('keeps the existing submission and feature table mounted during background refresh', async () => {

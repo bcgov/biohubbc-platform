@@ -19,12 +19,12 @@ import {
   SubmissionRecordWithSecurity,
   SubmissionRepository
 } from '../repositories/submission-repository';
-import { SubmissionUploadRepository } from '../repositories/upload/submission-upload-repository';
 import { ApiPaginationOptions } from '../zod-schema/pagination';
 import { PolicyService } from './access-policy/policy-service';
 import { TeamPolicyService } from './access-policy/team-policy-service';
 import { TeamService } from './access-policy/team-service';
 import { BlueprintService } from './blueprint-service';
+import { SubmissionFeatureService } from './submission-feature-service';
 import { SubmissionService } from './submission-service';
 
 chai.use(sinonChai);
@@ -132,53 +132,27 @@ describe('SubmissionService', () => {
           feature_type_id: 3
         }
       ];
-      const listStub = sinon.stub(SubmissionRepository.prototype, 'getSubmissionFeatures').resolves(features);
-      const countStub = sinon.stub(SubmissionRepository.prototype, 'getSubmissionFeaturesCount').resolves(11);
+      const listStub = sinon.stub(SubmissionFeatureService.prototype, 'getSubmissionFeatures').resolves(features);
+      const countStub = sinon.stub(SubmissionFeatureService.prototype, 'getSubmissionFeaturesCount').resolves(11);
 
-      const page = await new SubmissionService(getMockDBConnection()).getSubmissionFeaturePage(
-        7,
-        { lifecycle: 'superseded' },
-        pagination
-      );
+      const filters = { lifecycle: 'superseded' as const, featureTypeName: 'observation' };
 
-      expect(listStub).to.have.been.calledOnceWith(7, { lifecycle: 'superseded' }, pagination);
-      expect(countStub).to.have.been.calledOnceWith(7, { lifecycle: 'superseded' });
+      const page = await new SubmissionService(getMockDBConnection()).getSubmissionFeaturePage(7, filters, pagination);
+
+      expect(listStub).to.have.been.calledOnceWithExactly(7, filters, pagination);
+      expect(countStub).to.have.been.calledOnceWithExactly(7, filters);
       expect(page.features).to.eql(features);
       expect(page.pagination.total).to.equal(11);
     });
 
-    it("returns a page of an upload's features after checking the upload belongs to the submission", async () => {
-      const uploadStub = sinon
-        .stub(SubmissionUploadRepository.prototype, 'getSubmissionUploadBySubmissionId')
-        .resolves({} as Awaited<ReturnType<SubmissionUploadRepository['getSubmissionUploadBySubmissionId']>>);
-      const listStub = sinon.stub(SubmissionRepository.prototype, 'getSubmissionUploadFeatures').resolves([]);
-      sinon.stub(SubmissionRepository.prototype, 'getSubmissionUploadFeaturesCount').resolves(0);
+    it("returns the feature types of the submission's published current features", async () => {
+      const featureTypes = [{ feature_type_name: 'observation' }];
+      const typesStub = sinon
+        .stub(SubmissionFeatureService.prototype, 'getSubmissionFeatureTypes')
+        .resolves(featureTypes);
 
-      const page = await new SubmissionService(getMockDBConnection()).getSubmissionUploadFeaturePage(
-        7,
-        'upload-id',
-        pagination
-      );
-
-      expect(uploadStub).to.have.been.calledOnceWith(7, 'upload-id');
-      expect(listStub).to.have.been.calledOnceWith(7, 'upload-id', pagination);
-      expect(page.pagination.total).to.equal(0);
-    });
-
-    it("does not read an upload's features when the submission has no such upload", async () => {
-      sinon
-        .stub(SubmissionUploadRepository.prototype, 'getSubmissionUploadBySubmissionId')
-        .rejects(new ApiNotFoundError('Submission upload not found'));
-      const listStub = sinon.stub(SubmissionRepository.prototype, 'getSubmissionUploadFeatures');
-
-      try {
-        await new SubmissionService(getMockDBConnection()).getSubmissionUploadFeaturePage(7, 'other', pagination);
-        expect.fail('Expected ApiNotFoundError');
-      } catch (error_) {
-        expect(error_).to.be.instanceOf(ApiNotFoundError);
-      }
-
-      expect(listStub).not.to.have.been.called;
+      expect(await new SubmissionService(getMockDBConnection()).getSubmissionFeatureTypes(7)).to.eql(featureTypes);
+      expect(typesStub).to.have.been.calledOnceWithExactly(7, { lifecycle: 'current' });
     });
   });
 

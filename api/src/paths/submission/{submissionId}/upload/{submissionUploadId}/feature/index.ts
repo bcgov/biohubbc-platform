@@ -4,9 +4,12 @@ import { SYSTEM_ROLE } from '../../../../../../constants/roles';
 import { getDBConnection } from '../../../../../../database/db';
 import { defaultErrorResponses } from '../../../../../../openapi/schemas/http-responses';
 import { paginationRequestQueryParamSchema } from '../../../../../../openapi/schemas/pagination';
-import { SubmissionFeatureListResponseSchema } from '../../../../../../openapi/schemas/submission';
+import {
+  featureTypeQueryParamSchema,
+  SubmissionFeatureListResponseSchema
+} from '../../../../../../openapi/schemas/submission';
 import { authorizeRequestHandler } from '../../../../../../request-handlers/security/authorization';
-import { SubmissionService } from '../../../../../../services/submission-service';
+import { SubmissionUploadService } from '../../../../../../services/upload/submission-upload-service';
 import { getLogger } from '../../../../../../utils/logger';
 import { makePaginationOptionsFromRequest } from '../../../../../../utils/pagination';
 
@@ -49,6 +52,7 @@ GET.apiDoc = {
       schema: { type: 'string', format: 'uuid' },
       required: true
     },
+    featureTypeQueryParamSchema,
     ...paginationRequestQueryParamSchema.filter((parameter) => parameter.name !== 'sort'),
     {
       in: 'query',
@@ -70,7 +74,7 @@ GET.apiDoc = {
 };
 
 /**
- * Retrieves one page of an upload's features at any lifecycle stage.
+ * Retrieves one page of an upload's features at any lifecycle stage, optionally of one feature type.
  *
  * @returns {RequestHandler}
  */
@@ -79,15 +83,17 @@ export function getSubmissionUploadFeatures(): RequestHandler {
     const connection = getDBConnection(req.keycloak_token!);
     const submissionId = Number(req.params.submissionId);
     const submissionUploadId = req.params.submissionUploadId;
+    const featureTypeName = req.query.feature_type as string | undefined;
     const paginationOptions = makePaginationOptionsFromRequest(req);
 
     try {
       await connection.open();
 
-      const submissionService = new SubmissionService(connection);
-      const page = await submissionService.getSubmissionUploadFeaturePage(
+      const submissionUploadService = new SubmissionUploadService(connection);
+      const page = await submissionUploadService.getSubmissionUploadFeaturePage(
         submissionId,
         submissionUploadId,
+        { featureTypeName },
         paginationOptions
       );
 

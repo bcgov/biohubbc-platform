@@ -6,7 +6,6 @@ import { defaultPoolConfig, getAPIUserDBConnection, IDBConnection, initDBPool } 
 import { TeamAuthorizationRepository } from '../../repositories/authorization/team-authorization-repository';
 import { SubmissionFeaturePropertyRepository } from '../../repositories/submission-feature-property-repository';
 import { SubmissionFeatureRepository } from '../../repositories/submission-feature-repository';
-import { SubmissionRepository } from '../../repositories/submission-repository';
 import { SecurityScopeService } from '../../services/access-policy/security-scope-service';
 import { SubmissionService } from '../../services/submission-service';
 import {
@@ -107,7 +106,7 @@ describe('Submission team feature access (integration)', function () {
       WHERE submission_feature_id = ${unreviewed.submissionFeatureId};
     `);
 
-    const repository = new SubmissionRepository(connection);
+    const repository = new SubmissionFeatureRepository(connection);
     const ids = (rows: { submission_feature_id: number }[]) => rows.map((row) => row.submission_feature_id);
 
     expect(ids(await repository.getSubmissionFeatures(submissionId, { lifecycle: 'current' }))).to.eql([
@@ -121,11 +120,68 @@ describe('Submission team feature access (integration)', function () {
     ).to.eql([current.submissionFeatureId, superseded.submissionFeatureId].sort((a, b) => a - b));
     expect(await repository.getSubmissionFeaturesCount(submissionId, { lifecycle: 'current' })).to.equal(1);
 
-    expect(ids(await repository.getSubmissionUploadFeatures(submissionId, unreviewed.submissionUploadId))).to.eql([
+    expect(ids(await repository.getSubmissionUploadFeatures(submissionId, unreviewed.submissionUploadId, {}))).to.eql([
       unreviewed.submissionFeatureId
     ]);
-    expect(ids(await repository.getSubmissionUploadFeatures(submissionId, superseded.submissionUploadId))).to.eql([
+    expect(ids(await repository.getSubmissionUploadFeatures(submissionId, superseded.submissionUploadId, {}))).to.eql([
       superseded.submissionFeatureId
+    ]);
+  });
+
+  it('filters each list and its count by feature type, and lists the types each list holds', async () => {
+    const survey = await createFeature('survey');
+    const observation = await createFeature('observation');
+    const unreviewed = await createFeature('animal');
+
+    // Secured and without a policy grant: neither may hide a type from the team's lists.
+    await connection.sql(SQL`
+      INSERT INTO submission_feature_security (submission_feature_id, security_rule_id, record_effective_date)
+      SELECT ${observation.submissionFeatureId}, security_rule_id, now()
+      FROM security_rule WHERE record_end_date IS NULL LIMIT 1;
+    `);
+    await connection.sql(SQL`DELETE FROM team_security_scope WHERE team_id = ${teamId};`);
+    await connection.sql(SQL`
+      UPDATE submission_feature
+      SET record_effective_date = NULL, submission_upload_id = ${observation.submissionUploadId}
+      WHERE submission_feature_id = ${unreviewed.submissionFeatureId};
+    `);
+
+    const repository = new SubmissionFeatureRepository(connection);
+    const ids = (rows: { submission_feature_id: number }[]) => rows.map((row) => row.submission_feature_id);
+    const observations = { lifecycle: 'current' as const, featureTypeName: 'observation' };
+
+    expect(ids(await repository.getSubmissionFeatures(submissionId, observations))).to.eql([
+      observation.submissionFeatureId
+    ]);
+    expect(await repository.getSubmissionFeaturesCount(submissionId, observations)).to.equal(1);
+    expect(await repository.getSubmissionFeaturesCount(submissionId, { lifecycle: 'current' })).to.equal(2);
+    expect(
+      await repository.getSubmissionFeaturesCount(submissionId, { lifecycle: 'current', featureTypeName: 'animal' })
+    ).to.equal(0);
+
+    // Published and current only: the unreviewed animal is not a type of the submission's list.
+    expect(await repository.getSubmissionFeatureTypes(submissionId, { lifecycle: 'current' })).to.eql([
+      { feature_type_name: 'observation' },
+      { feature_type_name: 'survey' }
+    ]);
+
+    // Every lifecycle stage: the upload's list holds its published observation and its unreviewed animal.
+    const uploadId = observation.submissionUploadId;
+    expect(await repository.getSubmissionUploadFeatureTypes(submissionId, uploadId)).to.eql([
+      { feature_type_name: 'animal' },
+      { feature_type_name: 'observation' }
+    ]);
+    expect(
+      ids(await repository.getSubmissionUploadFeatures(submissionId, uploadId, { featureTypeName: 'animal' }))
+    ).to.eql([unreviewed.submissionFeatureId]);
+    expect(
+      await repository.getSubmissionUploadFeaturesCount(submissionId, uploadId, { featureTypeName: 'animal' })
+    ).to.equal(1);
+    expect(await repository.getSubmissionUploadFeaturesCount(submissionId, uploadId, {})).to.equal(2);
+
+    expect(await repository.getSubmissionUploadFeatureTypes(submissionId + 100000, uploadId)).to.eql([]);
+    expect(await repository.getSubmissionUploadFeatureTypes(submissionId, survey.submissionUploadId)).to.eql([
+      { feature_type_name: 'survey' }
     ]);
   });
 
@@ -178,9 +234,9 @@ describe('Submission team feature access (integration)', function () {
     `);
     await connection.sql(SQL`DELETE FROM team_security_scope WHERE team_id = ${teamId};`);
 
-    const repository = new SubmissionRepository(connection);
+    const repository = new SubmissionFeatureRepository(connection);
     const listed = await repository.getSubmissionFeatures(submissionId, { lifecycle: 'all' });
-    const uploadListed = await repository.getSubmissionUploadFeatures(submissionId, current.submissionUploadId);
+    const uploadListed = await repository.getSubmissionUploadFeatures(submissionId, current.submissionUploadId, {});
 
     expect(listed.map((row) => row.submission_feature_id)).to.eql([current.submissionFeatureId]);
     expect(uploadListed.map((row) => row.submission_feature_id)).to.eql([current.submissionFeatureId]);
@@ -188,11 +244,11 @@ describe('Submission team feature access (integration)', function () {
 
   it("does not list another submission's features", async () => {
     const current = await createFeature();
-    const repository = new SubmissionRepository(connection);
+    const repository = new SubmissionFeatureRepository(connection);
     const otherSubmissionId = submissionId + 100000;
 
     expect(await repository.getSubmissionFeatures(otherSubmissionId, { lifecycle: 'all' })).to.eql([]);
-    expect(await repository.getSubmissionUploadFeatures(otherSubmissionId, current.submissionUploadId)).to.eql([]);
+    expect(await repository.getSubmissionUploadFeatures(otherSubmissionId, current.submissionUploadId, {})).to.eql([]);
   });
 
   it("does not read a deleted upload's unreviewed features, and still reads published ones", async () => {

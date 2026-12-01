@@ -11,7 +11,7 @@ chai.use(sinonChai);
 describe('getReconciliationFeatureData', () => {
   afterEach(() => sinon.restore());
 
-  it('returns a page of raw feature data for the outcome', async () => {
+  it('returns a page of raw feature data of the requested feature type for the outcome', async () => {
     const connection = getMockDBConnection();
     sinon.stub(db.dbDependencies, 'getDBConnection').returns(connection);
     sinon.stub(connection, 'open').resolves();
@@ -31,12 +31,13 @@ describe('getReconciliationFeatureData', () => {
       submissionUploadId: '11111111-1111-4111-8111-111111111111',
       reconciliation: 'modified'
     };
-    mockReq.query = { page: '2', limit: '10', order: 'desc' };
+    mockReq.query = { page: '2', limit: '10', order: 'desc', feature_type: 'survey' };
 
     await getReconciliationFeatureData()(mockReq, mockRes, () => {});
 
     expect(getData).to.have.been.calledOnceWithExactly(
       { submissionId: 16, submissionUploadId: mockReq.params.submissionUploadId, reconciliation: 'modified' },
+      { featureTypeName: 'survey' },
       { page: 2, limit: 10, sort: undefined, order: 'desc' }
     );
     expect(mockRes.statusValue).to.equal(200);

@@ -166,6 +166,17 @@ export interface ISubmissionFeatureForReviewResponse {
   pagination: ApiPaginationResponseParams;
 }
 
+/** Filters of a feature list, sent as query parameters. */
+export interface SubmissionFeatureListFilters {
+  /** Name of the only feature type returned; every type when omitted. */
+  feature_type?: string;
+}
+
+/** The feature types present in a submission's or an upload's feature list. */
+export interface SubmissionFeatureTypesResponse {
+  feature_types: { feature_type_name: string }[];
+}
+
 export interface IGetSubmissionsForUserResponse {
   submissions: SubmissionSummary[];
   pagination: ApiPaginationResponseParams;

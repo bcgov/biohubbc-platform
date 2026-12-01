@@ -20,7 +20,7 @@ import {
 } from 'interfaces/useAdminApi.interface';
 import { IBlueprint } from 'interfaces/useBlueprintsApi.interface';
 import { ISubmissionFeaturePropertiesResponse, ISubmissionFeatureResponse } from 'interfaces/useFeaturesApi.interface';
-import { AdminSubmissionUpload } from 'interfaces/useSubmissionsApi.interface';
+import { AdminSubmissionUpload, SubmissionFeatureListFilters } from 'interfaces/useSubmissionsApi.interface';
 import qs from 'qs';
 import { ApiCursorPaginationRequestOptions, ApiPaginationRequestOptions } from 'types/pagination';
 
@@ -169,18 +169,20 @@ const useAdminApi = (axios: AxiosInstance) => {
    * Fetch one page of an upload's features with one reconciliation outcome and their raw submitted jsonb data.
    *
    * @param {ReconciliationFeatureScope} scope Submission, upload, and outcome boundary.
+   * @param {SubmissionFeatureListFilters} filters Feature type of the features returned.
    * @param {ApiPaginationRequestOptions} pagination Page and sort options.
    * @param {Pick<AxiosRequestConfig, 'signal'>} options Request cancellation.
    * @returns {Promise<ReconciliationFeatureDataResponse>} Raw feature data with server pagination totals.
    */
   const getReconciliationFeatureData = async (
     scope: ReconciliationFeatureScope,
+    filters: SubmissionFeatureListFilters,
     pagination: ApiPaginationRequestOptions,
     options: Pick<AxiosRequestConfig, 'signal'>
   ): Promise<ReconciliationFeatureDataResponse> => {
     const { data } = await axios.get<ReconciliationFeatureDataResponse>(
       `/api/administrative/submission/${scope.submissionId}/upload/${scope.submissionUploadId}/reconciliation/${scope.reconciliation}/features`,
-      { params: pagination, ...options }
+      { params: { ...filters, ...pagination }, ...options }
     );
     return data;
   };

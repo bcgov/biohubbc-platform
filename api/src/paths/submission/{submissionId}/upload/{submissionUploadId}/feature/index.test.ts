@@ -8,7 +8,7 @@ import { getOperationHandler } from '../../../../../../__mocks__/operation';
 import { SYSTEM_ROLE } from '../../../../../../constants/roles';
 import * as db from '../../../../../../database/db';
 import { authorizationDependencies } from '../../../../../../request-handlers/security/authorization';
-import { SubmissionService } from '../../../../../../services/submission-service';
+import { SubmissionUploadService } from '../../../../../../services/upload/submission-upload-service';
 
 chai.use(sinonChai);
 
@@ -33,22 +33,27 @@ describe('GET /api/submission/{submissionId}/upload/{submissionUploadId}/feature
     expect(index.GET.apiDoc?.security).to.eql([{ Bearer: [] }]);
   });
 
-  it("returns a page of the upload's features", async () => {
+  it("returns a page of the upload's features of the requested feature type", async () => {
     sinon.stub(db.dbDependencies, 'getDBConnection').returns(getMockDBConnection());
     const page = {
       features: [{ submission_id: 7, submission_feature_id: 20, feature_type_name: 'observation', feature_type_id: 3 }],
       pagination: { total: 1, current_page: 1, last_page: 1, per_page: 10, sort: undefined, order: undefined }
     };
-    const pageStub = sinon.stub(SubmissionService.prototype, 'getSubmissionUploadFeaturePage').resolves(page);
+    const pageStub = sinon.stub(SubmissionUploadService.prototype, 'getSubmissionUploadFeaturePage').resolves(page);
 
     const { mockReq, mockRes, mockNext } = getRequestHandlerMocks();
     mockReq.keycloak_token = {};
     mockReq.params = { submissionId: '7', submissionUploadId: 'upload-id' };
-    mockReq.query = { page: '1', limit: '10' };
+    mockReq.query = { page: '1', limit: '10', feature_type: 'observation' };
 
     await index.getSubmissionUploadFeatures()(mockReq, mockRes, mockNext);
 
-    expect(pageStub).to.have.been.calledOnceWith(7, 'upload-id', sinon.match({ page: 1, limit: 10 }));
+    expect(pageStub).to.have.been.calledOnceWith(
+      7,
+      'upload-id',
+      { featureTypeName: 'observation' },
+      sinon.match({ page: 1, limit: 10 })
+    );
     expect(mockRes.statusValue).to.equal(200);
     expect(mockRes.jsonValue).to.eql(page);
   });

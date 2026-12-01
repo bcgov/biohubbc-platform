@@ -5,6 +5,7 @@ import Link from '@mui/material/Link';
 import Typography from '@mui/material/Typography';
 import { GridRowParams, MuiEvent } from '@mui/x-data-grid';
 import { skipToken, useQuery } from '@tanstack/react-query';
+import { FeatureTypeFilterTabs } from 'components/tabs/FeatureTypeFilterTabs';
 import { TabGroup } from 'components/tabs/TabGroup';
 import { SubmissionDownloadButton } from 'features/submissions/components/download/SubmissionDownloadButton';
 import { SubmissionDetailContent } from 'features/submissions/components/SubmissionDetailContent';
@@ -12,6 +13,7 @@ import { SubmissionFeatureTable } from 'features/submissions/components/Submissi
 import { SubmissionFeatureRow } from 'features/submissions/components/SubmissionFeatureTable.interface';
 import { APIError } from 'hooks/api/useAxios';
 import { useApi } from 'hooks/useApi';
+import { useFeatureTypeTabs } from 'hooks/useFeatureTypeTabs';
 import { useServerPaginatedGridState } from 'hooks/useServerPaginatedGridState';
 import { useMemo } from 'react';
 import { Link as RouterLink, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -27,9 +29,9 @@ const PORTAL_SUBMISSION_TABS = new Set<PortalSubmissionTab>(['features', 'upload
  * Portal submission detail page for the current user's submission. Submissions are private to their team and
  * administrators, so any other caller is sent to the forbidden page.
  *
- * The Features tab lists the submission's approved, current features; the Uploads tab lists its uploads, whose pages
- * also show features that are unreviewed or superseded; the About tab lists its metadata. The selected tab is kept in
- * the `tab` query parameter.
+ * The Features tab lists the submission's approved, current features of the selected feature type; the Uploads tab
+ * lists its uploads, whose pages also show features that are unreviewed or superseded; the About tab lists its
+ * metadata. The selected tab is kept in the `tab` query parameter, and the feature type in `feature_type`.
  *
  * @returns {JSX.Element}
  */
@@ -52,14 +54,35 @@ export const PortalSubmissionDetailPage = () => {
   });
 
   const featureGrid = useServerPaginatedGridState({ defaultSort: { field: 'submission_feature_id', sort: 'asc' } });
-  const featuresQuery = useQuery({
-    queryKey: submissionQueryKeys.features(numericSubmissionId ?? 0, featureGrid.apiPagination),
+  const featureTypesQuery = useQuery({
+    queryKey: submissionQueryKeys.featureTypes(numericSubmissionId ?? 0),
     queryFn:
       numericSubmissionId && activeTab === 'features'
+        ? ({ signal }) => api.submissions.getSubmissionFeatureTypes(numericSubmissionId, { signal })
+        : skipToken
+  });
+  const featureTypeTabs = useFeatureTypeTabs(featureTypesQuery.data?.feature_types, featureGrid);
+  const activeFeatureType = featureTypeTabs.activeFeatureType;
+  // Features are requested once the feature type is known, and each type keeps its own previous page while paging.
+  const featuresQuery = useQuery({
+    queryKey: submissionQueryKeys.features(
+      numericSubmissionId ?? 0,
+      activeFeatureType ?? '',
+      featureGrid.apiPagination
+    ),
+    queryFn:
+      numericSubmissionId && activeTab === 'features' && activeFeatureType
         ? ({ signal }) =>
-            api.submissions.getSubmissionFeatures(numericSubmissionId, featureGrid.apiPagination, { signal })
+            api.submissions.getSubmissionFeatures(
+              numericSubmissionId,
+              { feature_type: activeFeatureType },
+              featureGrid.apiPagination,
+              { signal }
+            )
         : skipToken,
-    placeholderData: keepPreviousDataWithin(submissionQueryKeys.submission(numericSubmissionId ?? 0))
+    placeholderData: keepPreviousDataWithin(
+      submissionQueryKeys.featuresOfType(numericSubmissionId ?? 0, activeFeatureType ?? '')
+    )
   });
   const featureRows = useMemo(
     () =>
@@ -77,14 +100,17 @@ export const PortalSubmissionDetailPage = () => {
   };
 
   const submissionErrorStatus = (submissionQuery.error as APIError | null)?.status;
+  const featureTypesErrorStatus = (featureTypesQuery.error as APIError | null)?.status;
   const featuresErrorStatus = (featuresQuery.error as APIError | null)?.status;
-  if ([submissionErrorStatus, featuresErrorStatus].some((status) => status === 401 || status === 403)) {
+  const errorStatuses = [submissionErrorStatus, featureTypesErrorStatus, featuresErrorStatus];
+  if (errorStatuses.some((status) => status === 401 || status === 403)) {
     return <Navigate to="/forbidden" replace />;
   }
 
   return (
     <>
       <QueryErrorDialog error={submissionQuery.error} label="submission" />
+      <QueryErrorDialog error={featureTypesQuery.error} label="submission feature types" />
       <QueryErrorDialog error={featuresQuery.error} label="submission features" />
       <SubmissionDetailContent
         isSubmissionLoading={submissionQuery.isPending}
@@ -119,9 +145,10 @@ export const PortalSubmissionDetailPage = () => {
         }>
         {activeTab === 'features' && (
           <SubmissionFeatureTable
+            featureTypeTabs={<FeatureTypeFilterTabs {...featureTypeTabs} />}
             rows={featureRows}
             rowCount={featuresQuery.data?.pagination.total ?? 0}
-            isLoading={featuresQuery.isFetching && !featuresQuery.data}
+            isLoading={featureTypesQuery.isLoading || (featuresQuery.isFetching && !featuresQuery.data)}
             onRowClick={handleRowClick}
             paginationModel={featureGrid.paginationModel}
             onPaginationModelChange={featureGrid.handlePaginationChange}

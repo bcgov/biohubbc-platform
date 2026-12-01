@@ -9,6 +9,7 @@ import {
   AdminSubmissionListResponse,
   SubmissionFeatureListFilters,
   SubmissionFeaturePage,
+  SubmissionFeatureTypeName,
   SubmissionFilters,
   SubmissionSummary
 } from '../models/submission';
@@ -24,7 +25,6 @@ import {
   SubmissionRecordWithSecurity,
   SubmissionRepository
 } from '../repositories/submission-repository';
-import { SubmissionUploadRepository } from '../repositories/upload/submission-upload-repository';
 import { makePaginationResponse } from '../utils/pagination';
 import { ApiPaginationOptions } from '../zod-schema/pagination';
 import { PolicyService } from './access-policy/policy-service';
@@ -32,29 +32,30 @@ import { TeamPolicyService } from './access-policy/team-policy-service';
 import { TeamService } from './access-policy/team-service';
 import { BlueprintService } from './blueprint-service';
 import { DBService } from './db-service';
+import { SubmissionFeatureService } from './submission-feature-service';
 import { UserService } from './user-service';
 
 export class SubmissionService extends DBService {
   submissionRepository: SubmissionRepository;
   blueprintRepository: BlueprintRepository;
-  submissionUploadRepository: SubmissionUploadRepository;
   blueprintService: BlueprintService;
   teamService: TeamService;
   policyService: PolicyService;
   teamPolicyService: TeamPolicyService;
   userService: UserService;
+  submissionFeatureService: SubmissionFeatureService;
 
   constructor(connection: IDBConnection) {
     super(connection);
 
     this.submissionRepository = new SubmissionRepository(connection);
     this.blueprintRepository = new BlueprintRepository(connection);
-    this.submissionUploadRepository = new SubmissionUploadRepository(connection);
     this.blueprintService = new BlueprintService(connection);
     this.teamService = new TeamService(connection);
     this.policyService = new PolicyService(connection);
     this.teamPolicyService = new TeamPolicyService(connection);
     this.userService = new UserService(connection);
+    this.submissionFeatureService = new SubmissionFeatureService(connection);
   }
 
   /**
@@ -428,7 +429,7 @@ export class SubmissionService extends DBService {
    * are not published, so they appear only in their upload's feature list until the upload is approved.
    *
    * @param {number} submissionId ID of the submission whose features should be returned.
-   * @param {SubmissionFeatureListFilters} filters Lifecycle of the published features returned.
+   * @param {SubmissionFeatureListFilters} filters Lifecycle and feature type of the published features returned.
    * @param {ApiPaginationOptions} pagination Page, page size and sort.
    * @returns {Promise<SubmissionFeaturePage>} The page of features and its pagination totals.
    * @memberof SubmissionService
@@ -438,39 +439,23 @@ export class SubmissionService extends DBService {
     filters: SubmissionFeatureListFilters,
     pagination: ApiPaginationOptions
   ): Promise<SubmissionFeaturePage> {
-    const features = await this.submissionRepository.getSubmissionFeatures(submissionId, filters, pagination);
-    const total = await this.submissionRepository.getSubmissionFeaturesCount(submissionId, filters);
+    const features = await this.submissionFeatureService.getSubmissionFeatures(submissionId, filters, pagination);
+    const total = await this.submissionFeatureService.getSubmissionFeaturesCount(submissionId, filters);
 
     return { features, pagination: makePaginationResponse(total, pagination) };
   }
 
   /**
-   * Get one page of an upload's features at any lifecycle stage (unreviewed, current or superseded), with the total.
+   * Get the feature types of a submission's published (approved), current features: the types its feature list holds.
    *
    * Security does not filter the list: the route authorizes the caller for the whole submission.
    *
-   * @param {number} submissionId Submission the upload belongs to.
-   * @param {string} submissionUploadId Upload whose features are returned.
-   * @param {ApiPaginationOptions} pagination Page, page size and sort.
-   * @returns {Promise<SubmissionFeaturePage>} The page of the upload's features and its pagination totals.
-   * @throws {ApiNotFoundError} If the submission has no active upload with the ID.
+   * @param {number} submissionId Submission whose feature types are returned.
+   * @returns {Promise<SubmissionFeatureTypeName[]>} The feature types, ordered by name.
    * @memberof SubmissionService
    */
-  async getSubmissionUploadFeaturePage(
-    submissionId: number,
-    submissionUploadId: string,
-    pagination: ApiPaginationOptions
-  ): Promise<SubmissionFeaturePage> {
-    await this.submissionUploadRepository.getSubmissionUploadBySubmissionId(submissionId, submissionUploadId);
-
-    const features = await this.submissionRepository.getSubmissionUploadFeatures(
-      submissionId,
-      submissionUploadId,
-      pagination
-    );
-    const total = await this.submissionRepository.getSubmissionUploadFeaturesCount(submissionId, submissionUploadId);
-
-    return { features, pagination: makePaginationResponse(total, pagination) };
+  async getSubmissionFeatureTypes(submissionId: number): Promise<SubmissionFeatureTypeName[]> {
+    return this.submissionFeatureService.getSubmissionFeatureTypes(submissionId, { lifecycle: 'current' });
   }
 
   /**

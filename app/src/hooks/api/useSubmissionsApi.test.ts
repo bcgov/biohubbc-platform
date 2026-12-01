@@ -87,10 +87,22 @@ describe('useSubmissionApi', () => {
     it("lists an upload's features through the submission's endpoint", async () => {
       mock.onGet('api/submission/7/upload/upload-1/feature').reply(200, { features: [], pagination });
 
-      const result = await useSubmissionsApi(axios).getSubmissionUploadFeatures(7, 'upload-1', { page: 1, limit: 10 });
+      const result = await useSubmissionsApi(axios).getSubmissionUploadFeatures(
+        7,
+        'upload-1',
+        { feature_type: 'survey' },
+        { page: 1, limit: 10 }
+      );
 
       expect(result).toEqual({ features: [], pagination });
-      expect(mock.history.get[0].params).toEqual({ page: 1, limit: 10 });
+      expect(mock.history.get[0].params).toEqual({ feature_type: 'survey', page: 1, limit: 10 });
+    });
+
+    it("lists an upload's feature types through the submission's endpoint", async () => {
+      const response = { feature_types: [{ feature_type_name: 'survey' }] };
+      mock.onGet('api/submission/7/upload/upload-1/feature-type').reply(200, response);
+
+      expect(await useSubmissionsApi(axios).getSubmissionUploadFeatureTypes(7, 'upload-1')).toEqual(response);
     });
   });
 
@@ -103,10 +115,21 @@ describe('useSubmissionApi', () => {
 
       mock.onGet('/api/submission/1/feature').reply(200, mockResponse);
 
-      const result = await useSubmissionsApi(axios).getSubmissionFeatures(1, { page: 1, limit: 10 });
+      const result = await useSubmissionsApi(axios).getSubmissionFeatures(
+        1,
+        { feature_type: 'survey' },
+        { page: 1, limit: 10 }
+      );
 
       expect(result).toEqual(mockResponse);
-      expect(mock.history.get[0].params).toEqual({ page: 1, limit: 10 });
+      expect(mock.history.get[0].params).toEqual({ feature_type: 'survey', page: 1, limit: 10 });
+    });
+
+    it("lists the submission's feature types", async () => {
+      const response = { feature_types: [{ feature_type_name: 'survey' }] };
+      mock.onGet('/api/submission/1/feature-type').reply(200, response);
+
+      expect(await useSubmissionsApi(axios).getSubmissionFeatureTypes(1)).toEqual(response);
     });
   });
 

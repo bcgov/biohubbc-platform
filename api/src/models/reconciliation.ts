@@ -34,6 +34,12 @@ export interface ReconciliationFeatureScope {
   reconciliation: ReconciliationType;
 }
 
+/** Filters of the raw reconciliation feature data list. */
+export interface ReconciliationFeatureDataFilters {
+  /** Name of the only feature type returned; every type when omitted. */
+  featureTypeName?: string;
+}
+
 /** Columns the raw reconciliation feature data list can be sorted on. */
 export const RECONCILIATION_FEATURE_DATA_SORT_COLUMNS = ['submission_feature_id'];
 

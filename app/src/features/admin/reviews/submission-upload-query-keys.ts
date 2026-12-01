@@ -238,23 +238,28 @@ const featureTypes = (scope: ReconciliationFeatureScope, pagination: ApiPaginati
   [...featureTypesAll(scope), { pagination }] as const;
 
 /**
- * Key prefix of every page of an upload's raw feature data for one reconciliation outcome.
+ * Key prefix of every page of an upload's raw feature data of one feature type for one reconciliation outcome.
  *
  * @param {ReconciliationFeatureScope} scope The upload and outcome.
+ * @param {string} featureTypeName The feature type.
  * @returns The raw feature data key prefix.
  */
-const reconciliationFeatureDataAll = (scope: ReconciliationFeatureScope) =>
-  [...upload(scope), 'feature-data', { reconciliation: scope.reconciliation }] as const;
+const reconciliationFeatureDataAll = (scope: ReconciliationFeatureScope, featureTypeName: string) =>
+  [...upload(scope), 'feature-data', { reconciliation: scope.reconciliation }, featureTypeName] as const;
 
 /**
- * Key of one page of an upload's raw feature data for one reconciliation outcome.
+ * Key of one page of an upload's raw feature data of one feature type for one reconciliation outcome.
  *
  * @param {ReconciliationFeatureScope} scope The upload and outcome.
+ * @param {string} featureTypeName The feature type.
  * @param {ApiPaginationRequestOptions} pagination The page and sort.
  * @returns The raw feature data key.
  */
-const reconciliationFeatureData = (scope: ReconciliationFeatureScope, pagination: ApiPaginationRequestOptions) =>
-  [...reconciliationFeatureDataAll(scope), { pagination }] as const;
+const reconciliationFeatureData = (
+  scope: ReconciliationFeatureScope,
+  featureTypeName: string,
+  pagination: ApiPaginationRequestOptions
+) => [...reconciliationFeatureDataAll(scope, featureTypeName), { pagination }] as const;
 
 /**
  * Key unique feature-type property definitions across the entire upload.

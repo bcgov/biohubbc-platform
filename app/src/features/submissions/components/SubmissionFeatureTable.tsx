@@ -1,16 +1,16 @@
-import Typography from '@mui/material/Typography';
 import { GridColDef } from '@mui/x-data-grid';
 import CustomDataGrid from 'components/data-grid/CustomDataGrid';
 import { PageSection } from 'components/section/PageSection';
 import { SubmissionFeatureTableProps } from './SubmissionFeatureTable.interface';
 
 /**
- * Render paginated submission features.
- * @param props Feature rows, navigation, and server pagination controls.
+ * Render paginated submission features of the selected feature type, beneath a tab for each feature type.
+ * @param props Feature type tabs, feature rows, navigation, and server pagination controls.
  * @returns Feature table within its standard Features section.
  */
 export const SubmissionFeatureTable = (props: SubmissionFeatureTableProps) => {
   const {
+    featureTypeTabs,
     rows,
     rowCount,
     isLoading,
@@ -28,17 +28,8 @@ export const SubmissionFeatureTable = (props: SubmissionFeatureTableProps) => {
   ];
 
   return (
-    <PageSection
-      id="submission-features"
-      headerContent={headerContent}
-      label={
-        <>
-          Features{' '}
-          <Typography sx={{ fontSize: 'inherit' }} component="span" color="textSecondary">
-            ({rowCount})
-          </Typography>
-        </>
-      }>
+    <PageSection id="submission-features" headerContent={headerContent} label="Features">
+      {featureTypeTabs}
       <CustomDataGrid
         autoHeight
         rows={rows}

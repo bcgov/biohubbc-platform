@@ -95,13 +95,14 @@ describe('useAdminApi', () => {
     expect(
       await useAdminApi(axios).getReconciliationFeatureData(
         { submissionId: 7, submissionUploadId: 'upload-1', reconciliation: 'modified' },
+        { feature_type: 'survey' },
         pagination,
         {
           signal
         }
       )
     ).toEqual(response);
-    expect(mock.history.get[0].params).toEqual(pagination);
+    expect(mock.history.get[0].params).toEqual({ feature_type: 'survey', ...pagination });
     expect(mock.history.get[0].signal).toBe(signal);
   });
 
