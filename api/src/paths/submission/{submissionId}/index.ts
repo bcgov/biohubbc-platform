@@ -30,7 +30,7 @@ export const GET: Operation = [
 
 GET.apiDoc = {
   description:
-    "Submission metadata, available only to members of the submission's team and to data and system administrators, regardless of publication, upload decision, or end date. Returns identifiers, name, description, audit timestamps and user IDs, contributor identity, and feature/security summaries. Internal comments are excluded; feature content has separate access checks.",
+    "Submission metadata, available only to members of the submission's team and to data and system administrators, regardless of publication, upload decision, or end date. Returns identifiers, name, description, audit timestamps and user IDs, contributor identity, and feature/security summaries. Internal comments are excluded; the listed feature types are those the caller can find in search.",
   tags: ['meta'],
   security: [{ Bearer: [] }],
   parameters: [

@@ -744,30 +744,112 @@ describe('SubmissionRepository', () => {
     });
   });
 
-  describe('getSubmissionFeaturesCount', () => {
-    it('should return the correct submission feature count', async () => {
-      const mockQueryResponse = { rows: [{ count: 42 }], rowCount: 1 } as any;
-      const dbConnection = getMockDBConnection({ knex: () => mockQueryResponse });
+  describe('submission feature lists', () => {
+    const captureKnex = (rows: unknown[] = []) => {
+      const queries: { sql: string; bindings: readonly unknown[] }[] = [];
+      const connection = getMockDBConnection({
+        knex: async (query: any) => {
+          const compiled = query.toSQL();
+          queries.push({ sql: compiled.sql, bindings: compiled.bindings });
+          return { rows, rowCount: rows.length } as any;
+        }
+      });
+      return { connection, queries };
+    };
 
-      const repository = new SubmissionRepository(dbConnection);
+    it("lists only the submission's published current features, with no access predicate", async () => {
+      const { connection, queries } = captureKnex();
 
-      const count = await repository.getSubmissionFeaturesCount(123, null);
+      await new SubmissionRepository(connection).getSubmissionFeatures(7, { lifecycle: 'current' });
 
-      expect(count).to.equal(42);
+      const { sql, bindings } = queries[0];
+      expect(sql).to.include('"submission_feature"."submission_id" = ?');
+      expect(sql).to.include('submission_feature.record_effective_date <= now()');
+      expect(sql).to.include('submission_feature.successor_submission_feature_id IS NULL');
+      expect(sql).not.to.include('team_member');
+      expect(bindings).to.include.members([7]);
     });
 
-    it('should throw an error when count query fails', async () => {
-      const mockQueryResponse = { rows: [], rowCount: 0 } as any;
-      const dbConnection = getMockDBConnection({ knex: () => mockQueryResponse });
+    it('lists only superseded or ended published features for the superseded lifecycle', async () => {
+      const { connection, queries } = captureKnex();
 
-      const repository = new SubmissionRepository(dbConnection);
+      await new SubmissionRepository(connection).getSubmissionFeatures(7, { lifecycle: 'superseded' });
 
-      try {
-        await repository.getSubmissionFeaturesCount(123, null);
-        expect.fail();
-      } catch (error) {
-        expect((error as ApiExecuteSQLError).message).to.equal('Failed to get submission feature count');
+      expect(queries[0].sql).to.include('submission_feature.record_effective_date <= now()');
+      expect(queries[0].sql).to.include('NOT (submission_feature.record_effective_date <= now() AND');
+    });
+
+    it('lists every published feature for the all lifecycle', async () => {
+      const { connection, queries } = captureKnex();
+
+      await new SubmissionRepository(connection).getSubmissionFeatures(7, { lifecycle: 'all' });
+
+      expect(queries[0].sql).to.include('submission_feature.record_effective_date <= now()');
+      expect(queries[0].sql).not.to.include('successor_submission_feature_id IS NULL');
+    });
+
+    it('counts with the same lifecycle predicates', async () => {
+      const { connection, queries } = captureKnex([{ count: 42 }]);
+
+      const count = await new SubmissionRepository(connection).getSubmissionFeaturesCount(7, {
+        lifecycle: 'current'
+      });
+
+      expect(count).to.equal(42);
+      expect(queries[0].sql).to.include('submission_feature.successor_submission_feature_id IS NULL');
+      expect(queries[0].sql).not.to.include('team_member');
+      expect(queries[0].bindings).to.include.members([7]);
+    });
+
+    it("lists an upload's features at any lifecycle stage without reading the closure", async () => {
+      const { connection, queries } = captureKnex();
+
+      await new SubmissionRepository(connection).getSubmissionUploadFeatures(7, 'upload-id');
+
+      const { sql, bindings } = queries[0];
+      expect(sql).to.include('"submission_feature"."submission_upload_id" = ?');
+      expect(sql).not.to.include('team_member');
+      expect(sql).not.to.include('record_effective_date');
+      expect(sql).not.to.include('submission_feature_closure');
+      expect(bindings).to.include.members([7, 'upload-id']);
+    });
+
+    it('orders pages by the requested sort, then by feature ID', async () => {
+      const { connection, queries } = captureKnex();
+      const repository = new SubmissionRepository(connection);
+      const pagination = { page: 2, limit: 10, sort: 'feature_type_name', order: 'desc' as const };
+
+      await repository.getSubmissionFeatures(7, { lifecycle: 'all' }, pagination);
+      await repository.getSubmissionUploadFeatures(7, 'upload-id', pagination);
+
+      for (const { sql } of queries) {
+        expect(sql).to.include('order by "feature_type_name" desc, "submission_feature_id" asc');
       }
+      expect(queries).to.have.lengthOf(2);
+    });
+
+    it('orders pages by feature ID when no sort is requested', async () => {
+      const { connection, queries } = captureKnex();
+      const repository = new SubmissionRepository(connection);
+      const pagination = { page: 1, limit: 10 };
+
+      await repository.getSubmissionFeatures(7, { lifecycle: 'all' }, pagination);
+      await repository.getSubmissionUploadFeatures(7, 'upload-id', pagination);
+
+      for (const { sql } of queries) {
+        expect(sql).to.include('order by "submission_feature_id" asc');
+      }
+      expect(queries).to.have.lengthOf(2);
+    });
+
+    it("counts an upload's features with the same predicates", async () => {
+      const { connection, queries } = captureKnex([{ count: 3 }]);
+
+      const count = await new SubmissionRepository(connection).getSubmissionUploadFeaturesCount(7, 'upload-id');
+
+      expect(count).to.equal(3);
+      expect(queries[0].sql).not.to.include('submission_feature_closure');
+      expect(queries[0].bindings).to.include.members([7, 'upload-id']);
     });
   });
 
