@@ -77,3 +77,9 @@ export const SubmissionRecordSchema = z.object({
 });
 
 export type SubmissionRecord = z.infer<typeof SubmissionRecordSchema>;
+
+/** Submission that owns a feature. */
+export const SubmissionFeatureSubmissionId = z.object({
+  submission_id: z.number().int()
+});
+export type SubmissionFeatureSubmissionId = z.infer<typeof SubmissionFeatureSubmissionId>;

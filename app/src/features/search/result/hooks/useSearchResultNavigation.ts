@@ -2,6 +2,7 @@ import { URL_PARAMS } from 'constants/query-params';
 import { SearchFeatureResultWithRelevancy } from 'interfaces/useSearchApi.interface';
 import { useCallback } from 'react';
 import { useLocation, useNavigate } from 'react-router';
+import { buildFeaturePath } from 'utils/routes';
 import { ISearchContainerLink } from '../../container/tab/SearchTabs.interface';
 
 /**
@@ -11,32 +12,27 @@ import { ISearchContainerLink } from '../../container/tab/SearchTabs.interface';
  * detail navigation and feature-type tab navigation.
  *
  * @param {ISearchContainerLink[]} featureTypeLinks - Current feature-type tab links, used to resolve tab values to routes.
+ * @param {string} featureSearch - Query string carrying the originating search to feature pages.
  * @returns Handlers for result clicks and feature-type tab changes.
  */
-export const useSearchResultNavigation = (featureTypeLinks: ISearchContainerLink[]) => {
+export const useSearchResultNavigation = (featureTypeLinks: ISearchContainerLink[], featureSearch: string) => {
   const navigate = useNavigate();
   const location = useLocation();
 
   /**
    * Opens the detail page for a selected search result.
-   * Preserves the current query string for back-navigation context.
+   * Carries the originating search, including its feature type, so the page can link back to it.
    *
    * Accepts only the identifiers it needs, so a feature selected on the map (whose tiles carry ids and nothing else)
    * navigates through exactly the same path as a table row.
    *
-   * @param {Pick<SearchFeatureResultWithRelevancy, 'submission_id' | 'submission_feature_id'>} result - Selection.
+   * @param {Pick<SearchFeatureResultWithRelevancy, 'submission_feature_id'>} result - Selection.
    */
   const handleResultClick = useCallback(
-    (result: Pick<SearchFeatureResultWithRelevancy, 'submission_id' | 'submission_feature_id'>) => {
-      // Global search uses its route segment for the feature type. Do not carry a stale
-      // submission selection into a new submission's pagination context.
-      const params = new URLSearchParams(location.search);
-      params.delete(URL_PARAMS.FEATURE_TYPE);
-      const queryString = params.toString();
-      const search = queryString ? `?${queryString}` : '';
-      navigate(`/submission/${result.submission_id}/feature/${result.submission_feature_id}${search}`);
+    (result: Pick<SearchFeatureResultWithRelevancy, 'submission_feature_id'>) => {
+      navigate(buildFeaturePath(result.submission_feature_id, featureSearch));
     },
-    [location.search, navigate]
+    [featureSearch, navigate]
   );
 
   /**

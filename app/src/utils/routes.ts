@@ -1,4 +1,5 @@
 import { FEATURE_TYPE_CONFIG, PRIORITY_FEATURE_TYPE } from 'constants/feature-type';
+import { URL_PARAMS } from 'constants/query-params';
 import { type SubmissionPropertyValuePathResolvers } from './routes.interface';
 
 /**
@@ -29,6 +30,43 @@ export const buildSearchFeatureTypePath = (
   const path = `/search/${featureTypeName}`;
 
   return queryString ? `${path}?${queryString}` : path;
+};
+
+/**
+ * Builds the query string a search result page passes to the public feature pages it opens.
+ *
+ * The search page keeps its feature type in the path, so it is added to the query string for
+ * `buildSearchReturnPath` to restore.
+ *
+ * @param {string} search - Query string of the search result page.
+ * @param {string} [featureTypeName] - Feature type being searched, once resolved.
+ * @returns {string} Query string (including the leading `?`), or an empty string when there are no parameters.
+ */
+export const buildFeatureSearchString = (search: string, featureTypeName?: string): string => {
+  const searchParams = new URLSearchParams(search);
+  searchParams.delete(URL_PARAMS.FEATURE_TYPE);
+
+  if (featureTypeName) {
+    searchParams.set(URL_PARAMS.FEATURE_TYPE, featureTypeName);
+  }
+
+  const queryString = searchParams.toString();
+
+  return queryString ? `?${queryString}` : '';
+};
+
+/**
+ * Builds the path from a public feature page back to the search it was opened from.
+ *
+ * Without an originating feature type, such as on a directly opened feature page, the path is the search root.
+ *
+ * @param {string} search - Query string of the feature page, built by `buildFeatureSearchString`.
+ * @returns {string} Search path with the originating feature type and query.
+ */
+export const buildSearchReturnPath = (search: string): string => {
+  const featureTypeName = new URLSearchParams(search).get(URL_PARAMS.FEATURE_TYPE) ?? '';
+
+  return `${buildSearchFeatureTypePath(encodeURIComponent(featureTypeName))}${buildFeatureSearchString(search)}`;
 };
 
 /**
@@ -90,7 +128,7 @@ export const parseRouteId = (value: string | undefined): number | null => {
 /**
  * Builds the path of the taxon page for a taxon referenced from a submission's features.
  *
- * @param {string} basePath - Submission route base, e.g. `/submission` or `/portal/submission`.
+ * @param {string} basePath - Submission route base, e.g. `/portal/submission`.
  * @param {number} submissionId - Submission the referencing feature belongs to.
  * @param {number} taxonId - BioHub taxon identifier.
  * @param {string} [search=''] - Query string (including the leading `?`) to carry over, if any.
@@ -108,7 +146,7 @@ export const buildSubmissionTaxonPath = (
  *
  * Codeset and code keys are contributor-supplied text, so each is URL-encoded as its own path segment.
  *
- * @param {string} basePath - Submission route base, e.g. `/submission` or `/portal/submission`.
+ * @param {string} basePath - Submission route base, e.g. `/portal/submission`.
  * @param {number} submissionId - Submission the referencing feature belongs to.
  * @param {string} codesetKey - Machine-readable key of the codeset.
  * @param {string} codeKey - Machine-readable key of the code within the codeset.
@@ -127,7 +165,7 @@ export const buildSubmissionCodePath = (
 /**
  * Builds the path of a submission feature's detail page.
  *
- * @param {string} basePath - Submission route base, e.g. `/submission` or `/portal/submission`.
+ * @param {string} basePath - Submission route base, e.g. `/portal/submission`.
  * @param {number} submissionId - Submission the feature belongs to.
  * @param {number} submissionFeatureId - The feature.
  * @param {string} [search=''] - Query string (including the leading `?`) to carry over, if any.
@@ -141,9 +179,19 @@ export const buildSubmissionFeaturePath = (
 ): string => `${basePath}/${submissionId}/feature/${submissionFeatureId}${search}`;
 
 /**
+ * Builds the path of a feature's public detail page, which is addressed by the feature alone.
+ *
+ * @param {number} submissionFeatureId - The feature.
+ * @param {string} [search=''] - Query string (including the leading `?`) to carry over, if any.
+ * @returns {string} Public feature detail page path.
+ */
+export const buildFeaturePath = (submissionFeatureId: number, search = ''): string =>
+  `/feature/${submissionFeatureId}${search}`;
+
+/**
  * Builds link target resolvers for submitted property values under a standard submission route base.
  *
- * @param {string} basePath - Submission route base, e.g. `/submission` or `/portal/submission`.
+ * @param {string} basePath - Submission route base, e.g. `/portal/submission`.
  * @param {string} [search=''] - Query string (including the leading `?`) to carry over, if any.
  * @returns {SubmissionPropertyValuePathResolvers} Link target resolvers for submitted property values.
  */
@@ -156,4 +204,16 @@ export const buildSubmissionPropertyValuePathResolvers = (
     buildSubmissionCodePath(basePath, submissionId, codesetKey, codeKey, search),
   getSubmissionFeaturePath: (submissionId, submissionFeatureId) =>
     buildSubmissionFeaturePath(basePath, submissionId, submissionFeatureId, search)
+});
+
+/**
+ * Builds link target resolvers for submitted property values shown on public pages, where a referenced feature links to
+ * its public detail page rather than through its submission.
+ *
+ * @param {string} [search=''] - Query string (including the leading `?`) to carry over, if any.
+ * @returns {SubmissionPropertyValuePathResolvers} Link target resolvers for submitted property values.
+ */
+export const buildPublicPropertyValuePathResolvers = (search = ''): SubmissionPropertyValuePathResolvers => ({
+  ...buildSubmissionPropertyValuePathResolvers('/submission', search),
+  getSubmissionFeaturePath: (_submissionId, submissionFeatureId) => buildFeaturePath(submissionFeatureId, search)
 });

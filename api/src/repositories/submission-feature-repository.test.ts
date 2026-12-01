@@ -1,6 +1,7 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
 import { getMockDBConnection, mockQueryResult } from '../__mocks__/db';
+import { ApiExecuteSQLError } from '../errors/api-error';
 import { isSubmissionFeatureCurrent, isSubmissionFeaturePublished } from './sql-fragments';
 import { SubmissionFeatureRepository } from './submission-feature-repository';
 
@@ -49,6 +50,30 @@ describe('SubmissionFeatureRepository feature lookup', () => {
     expect(text).to.include('sf.submission_id =');
     expect(text).to.include('JOIN submission_upload');
     expect(text).to.include('su.record_end_date IS NULL');
+  });
+
+  it("reads only a published feature's submission ID", async () => {
+    const sql = sinon.stub().resolves(mockQueryResult([{ submission_id: 2 }], 1));
+    const repository = new SubmissionFeatureRepository(getMockDBConnection({ sql }));
+
+    expect(await repository.getSubmissionIdBySubmissionFeatureId(1)).to.eql({ submission_id: 2 });
+
+    const statement = sql.firstCall.args[0];
+    expect(statement.text).to.include(isSubmissionFeaturePublished('sf'));
+    expect(statement.text).not.to.include('WITH RECURSIVE');
+    expect(statement.values).to.eql([1]);
+  });
+
+  it('rejects the submission ID read of a missing or unpublished feature', async () => {
+    const sql = sinon.stub().resolves(mockQueryResult([], 0));
+    const repository = new SubmissionFeatureRepository(getMockDBConnection({ sql }));
+
+    try {
+      await repository.getSubmissionIdBySubmissionFeatureId(1);
+      expect.fail('Expected the read to fail');
+    } catch (error_) {
+      expect(error_).to.be.instanceOf(ApiExecuteSQLError);
+    }
   });
 
   it('resolves a feature id when it has been published', async () => {
