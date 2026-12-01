@@ -8,9 +8,10 @@ import {
 import { SubmissionUploadHistoryStatus } from '../../models/submission-upload-decision';
 
 /**
- * Optional identity claims for a person on whose behalf an upload is initiated. The authenticated
- * user is always added to the submission and upload teams. When these claims are supplied, BioHub
- * also finds or creates those people and adds them to both teams.
+ * Optional identity claims for a person on whose behalf an upload is initiated. BioHub finds or
+ * creates each person. Creating a submission adds them, with the authenticated user, to the teams of
+ * the submission and its first upload. Uploading to an existing submission adds them, with the
+ * authenticated user, to the team of the new upload only.
  */
 export const SubmitterSchema: OpenAPIV3.SchemaObject = {
   type: 'object',
@@ -74,7 +75,7 @@ export const CreateSubmissionUploadRequestSchema: OpenAPIV3.SchemaObject = {
     submitters: {
       type: 'array',
       description:
-        'Optional people the caller grants ongoing submission-list and history access, plus access to this upload team. Active existing users are reused and missing users are created. Recipients need not belong to the contributor; adding them does not grant contributor membership.',
+        'Optional people to add, with the caller, to the team of the new submission and of its first upload. Members of the submission team have access to the whole submission: every upload and feature, including secured features. Active existing users are reused and missing users are created. Recipients need not belong to the contributor; adding them does not grant contributor membership.',
       maxItems: 100,
       items: SubmitterSchema
     },
@@ -194,7 +195,7 @@ export const SubmissionUploadRequestSchema: OpenAPIV3.SchemaObject = {
     submitters: {
       type: 'array',
       description:
-        'Optional people the caller grants ongoing submission-list and history access, plus access to this upload team. Active existing users are reused and missing users are created. Recipients need not belong to the contributor; adding them does not grant contributor membership.',
+        'Optional people to add, with the caller, to the team of this upload. They are not added to the team of the submission, and can use their upload access only while they also belong to it. Active existing users are reused and missing users are created. Recipients need not belong to the contributor; adding them does not grant contributor membership.',
       maxItems: 100,
       items: SubmitterSchema
     },

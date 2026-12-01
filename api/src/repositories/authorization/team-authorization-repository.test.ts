@@ -110,12 +110,20 @@ describe('TeamAuthorizationRepository', () => {
       expect(result).to.be.null;
     });
 
-    it('joins through submission_upload.team_id and requires active records', async () => {
+    it('requires active membership of both the upload team and the submission team', async () => {
       const mockConnection = getMockDBConnection({
         knex: async (query: any) => {
           const sql = query.toSQL().sql.toLowerCase();
           expect(sql).to.include('join "team" as "team" on "team"."team_id" = "su"."team_id"');
           expect(sql).to.include('join "team_member" as "tm" on "tm"."team_id" = "su"."team_id"');
+          expect(sql).to.include('join "submission" as "s" on "s"."submission_id" = "su"."submission_id"');
+          expect(sql).to.include('join "team" as "submission_team" on "submission_team"."team_id" = "s"."team_id"');
+          expect(sql).to.include('join "team_member" as "submission_tm" on "submission_tm"."team_id" = "s"."team_id"');
+          expect(sql).to.include('"tm"."system_user_id" = ?');
+          expect(sql).to.include('"submission_tm"."system_user_id" = ?');
+          expect(sql).to.include('"s"."record_end_date" is null');
+          expect(sql).to.include('"submission_team"."record_end_date" is null');
+          expect(sql).to.include('"submission_tm"."record_end_date" is null');
           expect(sql).to.include('"su"."record_end_date" is null');
           expect(sql).to.include('"team"."record_end_date" is null');
           expect(sql).to.include('"tm"."record_end_date" is null');
