@@ -1,5 +1,4 @@
 import Box from '@mui/material/Box';
-import Typography from '@mui/material/Typography';
 import { GridColDef } from '@mui/x-data-grid';
 import CustomDataGrid from 'components/data-grid/CustomDataGrid';
 import { PageSection } from 'components/section/PageSection';
@@ -68,16 +67,7 @@ export const SubmissionUploadReviewValidationReconciliationFeatureDataTable = ({
   );
 
   return (
-    <PageSection
-      id="reconciliation-features"
-      label={
-        <>
-          Features{' '}
-          <Typography sx={{ fontSize: 'inherit' }} color="textSecondary" component="span">
-            ({rowCount})
-          </Typography>
-        </>
-      }>
+    <PageSection id="reconciliation-features" label="Features">
       {featureTypeTabs}
       <CustomDataGrid
         autoHeight

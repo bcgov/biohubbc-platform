@@ -1,4 +1,3 @@
-import Typography from '@mui/material/Typography';
 import { GridColDef } from '@mui/x-data-grid';
 import CustomDataGrid from 'components/data-grid/CustomDataGrid';
 import { PageSection } from 'components/section/PageSection';
@@ -29,17 +28,7 @@ export const SubmissionFeatureTable = (props: SubmissionFeatureTableProps) => {
   ];
 
   return (
-    <PageSection
-      id="submission-features"
-      headerContent={headerContent}
-      label={
-        <>
-          Features{' '}
-          <Typography sx={{ fontSize: 'inherit' }} component="span" color="textSecondary">
-            ({rowCount})
-          </Typography>
-        </>
-      }>
+    <PageSection id="submission-features" headerContent={headerContent} label="Features">
       {featureTypeTabs}
       <CustomDataGrid
         autoHeight
