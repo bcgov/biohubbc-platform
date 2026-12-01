@@ -30,6 +30,7 @@ import { SubmissionUploadReviewSecurityService } from '../../services/upload/sub
 import { SubmissionUploadReviewService } from '../../services/upload/submission-upload-review-service';
 import { createTestUpload } from '../helpers/test-feature-property-helpers';
 import {
+  buildFullScopeFeatureBitmap,
   computeAnchors,
   createPolicy,
   createPolicyStatement,
@@ -337,7 +338,7 @@ describe('Security scope feature bitmap refresh (integration)', function () {
     }
 
     await recomputeAnchors(db, securityScopeId);
-    await scopeService.buildScopeFeatureBitmap(securityScopeId, urn);
+    await buildFullScopeFeatureBitmap(scopeService, securityScopeId, urn);
 
     // Fixture check: the full build holds every seeded feature of every submission, and nothing else.
     const built = await getBitmap(db, securityScopeId);
@@ -446,7 +447,7 @@ describe('Security scope feature bitmap refresh (integration)', function () {
     }
 
     await recomputeAnchors(db, securityScopeId);
-    await scopeService.buildScopeFeatureBitmap(securityScopeId, urn);
+    await buildFullScopeFeatureBitmap(scopeService, securityScopeId, urn);
 
     return { securityScopeId, urn, policyId };
   }
@@ -721,7 +722,7 @@ describe('Security scope feature bitmap refresh (integration)', function () {
     await service.refreshScopeFeatureBitmapForSubmission(scope.securityScopeId, scope.urn, submissionA.submissionId);
     const refreshed = await getBitmap(connection, scope.securityScopeId);
 
-    await service.buildScopeFeatureBitmap(scope.securityScopeId, scope.urn);
+    await buildFullScopeFeatureBitmap(service, scope.securityScopeId, scope.urn);
     const fullyBuilt = await getBitmap(connection, scope.securityScopeId);
 
     // Fixture check: the data change reaches a full build, so the comparison below is not between
@@ -806,6 +807,50 @@ describe('Security scope feature bitmap refresh (integration)', function () {
     `);
 
     expect(result.rows[0].is_null, 'feature_ids IS NULL after the refresh').to.be.true;
+  });
+
+  it('a full build starts a bitmap that was never built as empty, and leaves a built bitmap as it is', async () => {
+    const scope = await seedBuiltScope(connection, 1);
+    const service = new SecurityScopeService(connection);
+    const built = await getBitmap(connection, scope.securityScopeId);
+
+    await service.startScopeFeatureBitmapBuild(scope.securityScopeId);
+    const afterStartOnBuilt = await getBitmap(connection, scope.securityScopeId);
+
+    // A scope in use keeps what it grants while it is rebuilt.
+    expect(afterStartOnBuilt.hex, 'feature_ids after starting a build of a built bitmap').to.equal(built.hex);
+
+    await connection.sql(SQL`
+      UPDATE security_scope
+      SET feature_ids = NULL
+      WHERE security_scope_id = ${scope.securityScopeId};
+    `);
+    await service.startScopeFeatureBitmapBuild(scope.securityScopeId);
+    const afterStartOnNull = await getBitmap(connection, scope.securityScopeId);
+
+    expect(afterStartOnNull.ids, 'feature_ids after starting a build of a NULL bitmap').to.eql([]);
+  });
+
+  it("a full build's batch replaces only the submissions after its cursor", async () => {
+    const scope = await seedBuiltScope(connection, 2);
+    const [submissionA, submissionB] = scope.submissions;
+    expect(submissionA.submissionId, 'fixture: A is paged before B').to.be.lessThan(submissionB.submissionId);
+
+    const newInA = await insertSecuredFeature(connection, submissionA);
+    const newInB = await insertSecuredFeature(connection, submissionB);
+
+    // No anchor recompute here: that helper also runs a full build. The batch derives anchors itself.
+    const lastSubmissionId = await new SecurityScopeService(connection).buildScopeFeatureBitmapBatch(
+      scope.securityScopeId,
+      scope.urn,
+      submissionA.submissionId
+    );
+    const afterBatch = await getBitmap(connection, scope.securityScopeId);
+
+    expect(lastSubmissionId, 'cursor after the batch').to.be.at.least(submissionB.submissionId);
+    expect(afterBatch.ids, 'new feature of B, which is after the cursor').to.include(newInB);
+    expect(afterBatch.ids, 'new feature of A, which is not after the cursor').to.not.include(newInA);
+    expect(afterBatch.ids, "A's ids are left as they were").to.include.members(submissionA.builtIds);
   });
 
   // Discovery: zero rows updated is a normal result for the refresh.
@@ -1103,7 +1148,8 @@ describe('Security scope feature bitmap refresh (integration)', function () {
       );
 
       // Connection 2: start a full build of the same scope.
-      const pending = new SecurityScopeService(secondConnection).buildScopeFeatureBitmap(
+      const pending = buildFullScopeFeatureBitmap(
+        new SecurityScopeService(secondConnection),
         scope.securityScopeId,
         scope.urn
       );
@@ -1127,7 +1173,11 @@ describe('Security scope feature bitmap refresh (integration)', function () {
       let rebuilt: Awaited<ReturnType<typeof getBitmap>>;
 
       try {
-        await new SecurityScopeService(rebuildConnection).buildScopeFeatureBitmap(scope.securityScopeId, scope.urn);
+        await buildFullScopeFeatureBitmap(
+          new SecurityScopeService(rebuildConnection),
+          scope.securityScopeId,
+          scope.urn
+        );
         rebuilt = await getBitmap(rebuildConnection, scope.securityScopeId);
       } finally {
         await rebuildConnection.rollback();
@@ -1221,7 +1271,7 @@ describe('Security scope feature bitmap refresh (integration)', function () {
         secondConnection = await openConnection();
 
         // Connection 1: the scope's first full build, uncommitted.
-        await new SecurityScopeService(firstConnection).buildScopeFeatureBitmap(scope.securityScopeId, scope.urn);
+        await buildFullScopeFeatureBitmap(new SecurityScopeService(firstConnection), scope.securityScopeId, scope.urn);
 
         // Fixture checks: the build wrote the parent and the child, and nobody else sees them yet.
         const built = await getBitmap(firstConnection, scope.securityScopeId);

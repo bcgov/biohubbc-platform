@@ -1,6 +1,9 @@
 import { expect } from 'chai';
 import { describe, it } from 'mocha';
+import { getKnex } from '../database/db';
 import {
+  buildCallerGrantsQuery,
+  buildSecurityFilter,
   buildSubmissionFeatureTerminalSubquery,
   codePropertyValueJson,
   featureReferencePropertyValueJson,
@@ -90,63 +93,97 @@ describe('sql-fragments', () => {
     });
   });
 
+  describe('buildCallerGrantsQuery', () => {
+    const knex = getKnex();
+
+    it('unions the bitmaps of the scopes held by the caller through active team records', () => {
+      const sql = buildCallerGrantsQuery(knex, 42).toSQL().sql.toLowerCase();
+
+      expect(sql).to.include('select rb_or_agg(caller_scope.feature_ids) as feature_ids');
+      expect(sql).to.include('from security_scope caller_scope');
+      expect(sql).to.include('join team_security_scope caller_tss on caller_tss.team_id = caller_tm.team_id');
+      expect(sql).to.include('caller_team.record_end_date is null');
+      expect(sql).to.include('caller_tm.record_end_date is null');
+    });
+
+    it('reads each scope once however many of the caller teams hold it', () => {
+      const sql = buildCallerGrantsQuery(knex, 42).toSQL().sql.toLowerCase();
+
+      expect(sql).to.match(/where caller_scope\.security_scope_id in \(\s*select caller_tss\.security_scope_id/);
+    });
+
+    it('references no outer row, so the union does not depend on the candidate', () => {
+      const { sql } = buildCallerGrantsQuery(knex, 42).toSQL();
+      const qualifiers = new Set(sql.match(/\b[a-z_]+(?=\.)/g));
+
+      expect([...qualifiers].sort()).to.eql(['caller_scope', 'caller_team', 'caller_tm', 'caller_tss']);
+      expect(sql).to.not.include('submission_feature_id');
+    });
+
+    it('binds exactly the system user id', () => {
+      const { sql, bindings } = buildCallerGrantsQuery(knex, 42).toSQL();
+
+      expect(sql.match(/\?/g) || []).to.have.lengthOf(1);
+      expect(sql).to.include('caller_tm.system_user_id = ?');
+      expect(bindings).to.eql([42]);
+    });
+  });
+
   describe('isAccessibleToUser', () => {
-    it('requires active team records for scope grants', () => {
+    it('grants a secured feature by testing its id against the caller_grants bitmap union', () => {
       const sql = isAccessibleToUser('wf.submission_feature_id').toLowerCase();
 
-      expect(sql).to.include('join team t on t.team_id = tss.team_id');
-      expect(sql).to.include('and t.record_end_date is null');
-    });
-
-    it('revalidates cached anchors before treating them as grants', () => {
-      const sql = isAccessibleToUser('wf.submission_feature_id').toLowerCase();
-
-      expect(sql).to.include('closure_ready');
-      expect(sql).to.include('submission_feature_security');
-      expect(sql).to.include('urn_submission_id');
-      expect(sql).to.include('urn_feature_type');
-      expect(sql).to.include('urn_feature_id');
-      expect(sql).to.include('scope_anchor_sf.record_effective_date <= now()');
-    });
-
-    it('probes the closure ancestry for a scope anchor instead of a recursive parent walk', () => {
-      // Verifies: the rewritten access check resolves ancestry via the precomputed closure
-      // (is_ancestor = true) and joins security_scope_anchor on the closure target id — no
-      // recursive CTE.
-
-      // Step 1: Build the fragment and lowercase for token matching
-      const sql = isAccessibleToUser('wf.submission_feature_id').toLowerCase();
-
-      // Step 2: Verify it reads the closure ancestry
-      expect(sql).to.include('submission_feature_closure');
-      expect(sql).to.include('is_ancestor');
-
-      // Step 3: Verify the scope anchor is joined on the closure target id
       expect(sql).to.include(
-        'security_scope_anchor ssa on ssa.anchor_submission_feature_id = c.target_submission_feature_id'
+        'coalesce(rb_contains((select feature_ids from caller_grants), wf.submission_feature_id), false)'
       );
-
-      // Step 4: Verify it does NOT use the recursive parent walk
+      expect(sql).to.not.include('rb_or_agg');
+      expect(sql).to.not.include('security_scope_anchor');
+      expect(sql).to.not.include('urn_submission_id');
       expect(sql).to.not.include('with recursive');
-      expect(sql).to.not.include('ancestor_chain');
     });
 
-    it('keeps the candidate feature expression bound to the caller when the caller aliases its row anchor_sf', () => {
-      const sql = isAccessibleToUser('anchor_sf.submission_feature_id');
+    it('requires the candidate closure self-loop for a bitmap grant', () => {
+      const sql = isAccessibleToUser('wf.submission_feature_id').toLowerCase();
 
-      expect(sql).to.include('WHERE c.source_submission_feature_id = anchor_sf.submission_feature_id');
-      expect(sql).to.not.match(/JOIN submission_feature anchor_sf\b/);
-      expect(sql).to.not.match(/JOIN feature_type anchor_ft\b/);
+      expect(sql).to.include('granted_ready.source_submission_feature_id = wf.submission_feature_id');
+      expect(sql).to.include('granted_ready.target_submission_feature_id = wf.submission_feature_id');
     });
 
-    it('contains exactly one bound placeholder for systemUserId', () => {
-      // Verifies: only the team_member.system_user_id comparison is parameterized — exactly one `?`
+    it('keeps the candidate feature expression bound to the caller when the caller aliases its row caller_scope', () => {
+      const sql = isAccessibleToUser('caller_scope.submission_feature_id');
 
-      // Step 1: Build the fragment
+      // The candidate is tested outside the caller_grants read, so the union's own caller_scope cannot capture it.
+      expect(sql).to.include('(SELECT feature_ids FROM caller_grants), caller_scope.submission_feature_id), false)');
+      expect(sql).to.include('granted_ready.source_submission_feature_id = caller_scope.submission_feature_id');
+    });
+
+    it('contains no bound placeholder, because the system user id is bound by the caller_grants CTE', () => {
       const sql = isAccessibleToUser('wf.submission_feature_id');
 
-      // Step 2: Count `?` placeholders — must be exactly one (the system user id)
-      expect(sql.match(/\?/g) || []).to.have.lengthOf(1);
+      expect(sql.match(/\?/g) || []).to.have.lengthOf(0);
+    });
+  });
+
+  describe('buildSecurityFilter', () => {
+    const knex = getKnex();
+
+    it('returns no filter for an internal caller', () => {
+      expect(buildSecurityFilter(knex, undefined)).to.equal(null);
+    });
+
+    it('filters an anonymous caller to unsecured features without reading caller_grants', () => {
+      const { sql, bindings } = buildSecurityFilter(knex, null, 'sf.submission_feature_id')!.toSQL();
+
+      expect(sql).to.match(/^NOT \(/);
+      expect(sql).to.not.include('caller_grants');
+      expect(bindings).to.eql([]);
+    });
+
+    it('reads caller_grants for a signed-in caller and binds nothing itself', () => {
+      const { sql, bindings } = buildSecurityFilter(knex, 42, 'sf.submission_feature_id')!.toSQL();
+
+      expect(sql).to.include('(SELECT feature_ids FROM caller_grants), sf.submission_feature_id)');
+      expect(bindings).to.eql([]);
     });
   });
 

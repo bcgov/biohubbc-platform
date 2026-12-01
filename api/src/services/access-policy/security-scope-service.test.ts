@@ -3,11 +3,20 @@ import { describe } from 'mocha';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import { getMockDBConnection } from '../../__mocks__/db';
+import { ApiConflictError } from '../../errors/api-error';
 import { SecurityScopeRepository } from '../../repositories/authorization/security-scope-repository';
 import { TeamPolicyRepository } from '../../repositories/authorization/team-policy-repository';
 import { SecurityScopeService } from './security-scope-service';
 
 chai.use(sinonChai);
+
+/**
+ * What the connection throws when a lock is not granted within `lock_timeout`.
+ *
+ * @return {*}  {ApiConflictError}
+ */
+const lockNotAvailableError = (): ApiConflictError =>
+  new ApiConflictError('Another change to the same data is in progress. Try again in a moment.');
 
 describe('SecurityScopeService', () => {
   let mockDBConnection: ReturnType<typeof getMockDBConnection>;
@@ -58,6 +67,11 @@ describe('SecurityScopeService', () => {
     const policyId = 'policy-1';
     const scopeIdOne = '11111111-1111-1111-1111-111111111111';
     const scopeIdTwo = '22222222-2222-2222-2222-222222222222';
+
+    beforeEach(() => {
+      // Every statement scope is held, so no bitmap is cleared.
+      sinon.stub(SecurityScopeRepository.prototype, 'lockUnheldSecurityScopesForFeatureIdsUpdate').resolves([]);
+    });
 
     it('A1: materializes ALLOW statements then issues the team grant (effect gate + ordering)', async () => {
       const getStatementsStub = sinon
@@ -197,6 +211,54 @@ describe('SecurityScopeService', () => {
     const policyId = 'policy-1';
     const scopeIdOne = '11111111-1111-1111-1111-111111111111';
     const scopeIdTwo = '22222222-2222-2222-2222-222222222222';
+    let lockUnheldStub: sinon.SinonStub;
+    let clearUnheldStub: sinon.SinonStub;
+
+    beforeEach(() => {
+      lockUnheldStub = sinon
+        .stub(SecurityScopeRepository.prototype, 'lockUnheldSecurityScopesForFeatureIdsUpdate')
+        .resolves([]);
+      clearUnheldStub = sinon
+        .stub(SecurityScopeRepository.prototype, 'updateUnheldSecurityScopeFeatureIdsToNull')
+        .resolves();
+    });
+
+    it('does not clear a bitmap when a team holds every statement scope', async () => {
+      sinon
+        .stub(SecurityScopeRepository.prototype, 'findActiveAllowStatementsForApprovedPolicy')
+        .resolves([{ security_scope_id: scopeIdOne }, { security_scope_id: scopeIdTwo }]);
+      sinon
+        .stub(SecurityScopeService.dependencies, 'publishComputeScopeAnchorsJob')
+        .resolves({ status: 'published', jobId: 'job-1' });
+      sinon
+        .stub(SecurityScopeService.dependencies, 'publishComputeScopeFeatureBitmapJob')
+        .resolves({ status: 'published', jobId: 'job-2' });
+
+      await service.materializePolicyStatementScopes(policyId);
+
+      expect(lockUnheldStub).to.have.been.calledOnceWithExactly([scopeIdOne, scopeIdTwo]);
+      expect(clearUnheldStub).not.to.have.been.called;
+    });
+
+    it('locks the unheld statement scopes, then clears their bitmaps, before any job is published', async () => {
+      lockUnheldStub.resolves([{ security_scope_id: scopeIdTwo }]);
+      sinon
+        .stub(SecurityScopeRepository.prototype, 'findActiveAllowStatementsForApprovedPolicy')
+        .resolves([{ security_scope_id: scopeIdOne }, { security_scope_id: scopeIdTwo }]);
+      const anchorPublishStub = sinon
+        .stub(SecurityScopeService.dependencies, 'publishComputeScopeAnchorsJob')
+        .resolves({ status: 'published', jobId: 'job-1' });
+      sinon
+        .stub(SecurityScopeService.dependencies, 'publishComputeScopeFeatureBitmapJob')
+        .resolves({ status: 'published', jobId: 'job-2' });
+
+      await service.materializePolicyStatementScopes(policyId);
+
+      expect(lockUnheldStub).to.have.been.calledOnceWithExactly([scopeIdOne, scopeIdTwo]);
+      expect(clearUnheldStub).to.have.been.calledOnceWithExactly([scopeIdTwo]);
+      expect(lockUnheldStub).to.have.been.calledBefore(clearUnheldStub);
+      expect(clearUnheldStub).to.have.been.calledBefore(anchorPublishStub);
+    });
 
     it("publishes a bitmap job for each statement scope, after that scope's anchor job", async () => {
       sinon
@@ -235,6 +297,8 @@ describe('SecurityScopeService', () => {
       expect(materialized).to.be.false;
       expect(anchorPublishStub).not.to.have.been.called;
       expect(bitmapPublishStub).not.to.have.been.called;
+      expect(lockUnheldStub).not.to.have.been.called;
+      expect(clearUnheldStub).not.to.have.been.called;
     });
 
     it('throws when the bitmap publish fails, before the next statement is reached', async () => {
@@ -457,59 +521,85 @@ describe('SecurityScopeService', () => {
     });
   });
 
-  describe('buildScopeFeatureBitmap', () => {
-    it('builds a wildcard scope across every submission', async () => {
-      const urn = { urn_submission_id: '*', urn_feature_type: 'telemetry', urn_feature_id: '*' };
-      const stub = sinon.stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIds').resolves();
+  describe('startScopeFeatureBitmapBuild', () => {
+    it('gives the scope an empty bitmap if it has none', async () => {
+      const stub = sinon
+        .stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIdsToEmptyIfNull')
+        .resolves();
 
-      await service.buildScopeFeatureBitmap('scope-1', urn);
+      await service.startScopeFeatureBitmapBuild('scope-1');
 
-      expect(stub).to.have.been.calledOnceWith('scope-1', urn, null);
+      expect(stub).to.have.been.calledOnceWith('scope-1');
     });
+  });
 
-    it('limits a scope naming one submission to that submission', async () => {
-      const urn = { urn_submission_id: '7', urn_feature_type: 'telemetry', urn_feature_id: '*' };
-      const stub = sinon.stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIds').resolves();
+  describe('buildScopeFeatureBitmapBatch', () => {
+    const wildcardUrn = { urn_submission_id: '*', urn_feature_type: 'telemetry', urn_feature_id: '*' };
 
-      await service.buildScopeFeatureBitmap('scope-1', urn);
-
-      expect(stub).to.have.been.calledOnceWith('scope-1', urn, 7);
-    });
-
-    it('propagates a repository failure', async () => {
-      const urn = { urn_submission_id: '*', urn_feature_type: 'telemetry', urn_feature_id: '*' };
-      sinon
-        .stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIds')
-        .rejects(new Error('update failed'));
-
-      try {
-        await service.buildScopeFeatureBitmap('scope-1', urn);
-        expect.fail('Should have thrown');
-      } catch (error) {
-        expect((error as Error).message).to.equal('update failed');
-      }
-    });
-
-    it("locks the scope's row before it rebuilds the bitmap", async () => {
-      const urn = { urn_submission_id: '*', urn_feature_type: 'telemetry', urn_feature_id: '*' };
+    it("builds a wildcard scope's next page of submissions under the row lock and returns the last id", async () => {
+      const findStub = sinon
+        .stub(SecurityScopeRepository.prototype, 'findSubmissionIdsForFeatureIdsBuild')
+        .resolves([{ submission_id: 3 }, { submission_id: 7 }]);
       const lockStub = sinon.stub(SecurityScopeRepository.prototype, 'lockSecurityScopeForFeatureIdsUpdate').resolves();
-      const updateStub = sinon.stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIds').resolves();
+      const updateStub = sinon
+        .stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIdsForSubmissions')
+        .resolves();
 
-      await service.buildScopeFeatureBitmap('scope-1', urn);
+      const result = await service.buildScopeFeatureBitmapBatch('scope-1', wildcardUrn, 2);
 
+      expect(findStub).to.have.been.calledOnceWith(2);
       expect(lockStub).to.have.been.calledOnceWith('scope-1');
+      expect(updateStub).to.have.been.calledOnceWith('scope-1', wildcardUrn, [3, 7]);
       expect(lockStub).to.have.been.calledBefore(updateStub);
+      expect(result).to.equal(7);
     });
 
-    it('does not rebuild the bitmap when the lock fails', async () => {
-      const urn = { urn_submission_id: '*', urn_feature_type: 'telemetry', urn_feature_id: '*' };
+    it('returns null without locking when no submissions remain', async () => {
+      sinon.stub(SecurityScopeRepository.prototype, 'findSubmissionIdsForFeatureIdsBuild').resolves([]);
+      const lockStub = sinon.stub(SecurityScopeRepository.prototype, 'lockSecurityScopeForFeatureIdsUpdate').resolves();
+      const updateStub = sinon
+        .stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIdsForSubmissions')
+        .resolves();
+
+      const result = await service.buildScopeFeatureBitmapBatch('scope-1', wildcardUrn, 7);
+
+      expect(result).to.be.null;
+      expect(lockStub).not.to.have.been.called;
+      expect(updateStub).not.to.have.been.called;
+    });
+
+    it('builds a scope naming one submission in one batch, without paging submissions', async () => {
+      const namedUrn = { ...wildcardUrn, urn_submission_id: '7' };
+      const findStub = sinon
+        .stub(SecurityScopeRepository.prototype, 'findSubmissionIdsForFeatureIdsBuild')
+        .resolves([]);
+      sinon.stub(SecurityScopeRepository.prototype, 'lockSecurityScopeForFeatureIdsUpdate').resolves();
+      const updateStub = sinon
+        .stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIdsForSubmissions')
+        .resolves();
+
+      const first = await service.buildScopeFeatureBitmapBatch('scope-1', namedUrn, 0);
+      const second = await service.buildScopeFeatureBitmapBatch('scope-1', namedUrn, first ?? 0);
+
+      expect(first).to.equal(7);
+      expect(second).to.be.null;
+      expect(updateStub).to.have.been.calledOnceWith('scope-1', namedUrn, [7]);
+      expect(findStub).not.to.have.been.called;
+    });
+
+    it('does not write the batch when the lock fails', async () => {
+      sinon
+        .stub(SecurityScopeRepository.prototype, 'findSubmissionIdsForFeatureIdsBuild')
+        .resolves([{ submission_id: 3 }]);
       sinon
         .stub(SecurityScopeRepository.prototype, 'lockSecurityScopeForFeatureIdsUpdate')
         .rejects(new Error('lock failed'));
-      const updateStub = sinon.stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIds').resolves();
+      const updateStub = sinon
+        .stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIdsForSubmissions')
+        .resolves();
 
       try {
-        await service.buildScopeFeatureBitmap('scope-1', urn);
+        await service.buildScopeFeatureBitmapBatch('scope-1', wildcardUrn, 0);
         expect.fail('Should have thrown');
       } catch (error) {
         expect((error as Error).message).to.equal('lock failed');
@@ -525,28 +615,26 @@ describe('SecurityScopeService', () => {
     it("locks the scope's row, then refreshes the submission's part of the bitmap", async () => {
       const lockStub = sinon.stub(SecurityScopeRepository.prototype, 'lockSecurityScopeForFeatureIdsUpdate').resolves();
       const refreshStub = sinon
-        .stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIdsForSubmission')
+        .stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIdsForSubmissions')
         .resolves();
-      const buildStub = sinon.stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIds').resolves();
 
       await service.refreshScopeFeatureBitmapForSubmission('scope-1', urn, 42);
 
       expect(lockStub).to.have.been.calledOnceWith('scope-1');
-      expect(refreshStub).to.have.been.calledOnceWith('scope-1', urn, 42);
+      expect(refreshStub).to.have.been.calledOnceWith('scope-1', urn, [42]);
       expect(lockStub).to.have.been.calledBefore(refreshStub);
-      expect(buildStub).not.to.have.been.called;
     });
 
     it('refreshes the triggering submission, not the one a scope URN names', async () => {
       const namedUrn = { ...urn, urn_submission_id: '7' };
       sinon.stub(SecurityScopeRepository.prototype, 'lockSecurityScopeForFeatureIdsUpdate').resolves();
       const refreshStub = sinon
-        .stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIdsForSubmission')
+        .stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIdsForSubmissions')
         .resolves();
 
       await service.refreshScopeFeatureBitmapForSubmission('scope-1', namedUrn, 42);
 
-      expect(refreshStub).to.have.been.calledOnceWith('scope-1', namedUrn, 42);
+      expect(refreshStub).to.have.been.calledOnceWith('scope-1', namedUrn, [42]);
     });
 
     it('does not refresh the bitmap when the lock fails', async () => {
@@ -554,7 +642,7 @@ describe('SecurityScopeService', () => {
         .stub(SecurityScopeRepository.prototype, 'lockSecurityScopeForFeatureIdsUpdate')
         .rejects(new Error('lock failed'));
       const refreshStub = sinon
-        .stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIdsForSubmission')
+        .stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIdsForSubmissions')
         .resolves();
 
       try {
@@ -570,7 +658,7 @@ describe('SecurityScopeService', () => {
     it('propagates a repository failure', async () => {
       sinon.stub(SecurityScopeRepository.prototype, 'lockSecurityScopeForFeatureIdsUpdate').resolves();
       sinon
-        .stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIdsForSubmission')
+        .stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIdsForSubmissions')
         .rejects(new Error('update failed'));
 
       try {
@@ -579,6 +667,103 @@ describe('SecurityScopeService', () => {
       } catch (error) {
         expect((error as Error).message).to.equal('update failed');
       }
+    });
+  });
+
+  describe('materializeStatementScopesForPolicies', () => {
+    const scopeIdOne = '11111111-1111-1111-1111-111111111111';
+    const scopeIdTwo = '22222222-2222-2222-2222-222222222222';
+    const scopeIdThree = '33333333-3333-3333-3333-333333333333';
+
+    beforeEach(() => {
+      sinon
+        .stub(SecurityScopeService.dependencies, 'publishComputeScopeAnchorsJob')
+        .resolves({ status: 'published', jobId: 'job-1' });
+    });
+
+    it('locks the scopes of every policy in one statement, a shared scope once', async () => {
+      const statementsStub = sinon.stub(
+        SecurityScopeRepository.prototype,
+        'findActiveAllowStatementsForApprovedPolicy'
+      );
+      statementsStub
+        .withArgs('policy-a')
+        .resolves([{ security_scope_id: scopeIdTwo }, { security_scope_id: scopeIdOne }]);
+      statementsStub
+        .withArgs('policy-b')
+        .resolves([{ security_scope_id: scopeIdOne }, { security_scope_id: scopeIdThree }]);
+      const lockUnheldStub = sinon
+        .stub(SecurityScopeRepository.prototype, 'lockUnheldSecurityScopesForFeatureIdsUpdate')
+        .resolves([]);
+      const bitmapPublishStub = sinon
+        .stub(SecurityScopeService.dependencies, 'publishComputeScopeFeatureBitmapJob')
+        .resolves({ status: 'published', jobId: 'job-2' });
+
+      const materialized = await service.materializeStatementScopesForPolicies(['policy-a', 'policy-b']);
+
+      expect(lockUnheldStub).to.have.been.calledOnceWithExactly([scopeIdTwo, scopeIdOne, scopeIdThree]);
+      expect(bitmapPublishStub).to.have.been.calledThrice;
+      expect([...materialized]).to.eql(['policy-a', 'policy-b']);
+    });
+
+    it('returns only the policies that have an active ALLOW statement', async () => {
+      const statementsStub = sinon.stub(
+        SecurityScopeRepository.prototype,
+        'findActiveAllowStatementsForApprovedPolicy'
+      );
+      statementsStub.withArgs('policy-a').resolves([]);
+      statementsStub.withArgs('policy-b').resolves([{ security_scope_id: scopeIdOne }]);
+      sinon.stub(SecurityScopeRepository.prototype, 'lockUnheldSecurityScopesForFeatureIdsUpdate').resolves([]);
+      sinon
+        .stub(SecurityScopeService.dependencies, 'publishComputeScopeFeatureBitmapJob')
+        .resolves({ status: 'published', jobId: 'job-2' });
+
+      const materialized = await service.materializeStatementScopesForPolicies(['policy-a', 'policy-b']);
+
+      expect([...materialized]).to.eql(['policy-b']);
+    });
+
+    it('sets the lock timeout before it locks', async () => {
+      sinon
+        .stub(SecurityScopeRepository.prototype, 'findActiveAllowStatementsForApprovedPolicy')
+        .resolves([{ security_scope_id: scopeIdOne }]);
+      const timeoutStub = sinon.stub(SecurityScopeRepository.prototype, 'setScopeLockTimeout').resolves();
+      const lockUnheldStub = sinon
+        .stub(SecurityScopeRepository.prototype, 'lockUnheldSecurityScopesForFeatureIdsUpdate')
+        .resolves([]);
+      sinon
+        .stub(SecurityScopeService.dependencies, 'publishComputeScopeFeatureBitmapJob')
+        .resolves({ status: 'published', jobId: 'job-2' });
+
+      await service.materializeStatementScopesForPolicies(['policy-a']);
+
+      expect(timeoutStub).to.have.been.calledOnce;
+      expect(timeoutStub).to.have.been.calledBefore(lockUnheldStub);
+    });
+
+    it('clears and queues nothing when a scope lock is not granted in time', async () => {
+      sinon
+        .stub(SecurityScopeRepository.prototype, 'findActiveAllowStatementsForApprovedPolicy')
+        .resolves([{ security_scope_id: scopeIdOne }]);
+      sinon.stub(SecurityScopeRepository.prototype, 'setScopeLockTimeout').resolves();
+      sinon
+        .stub(SecurityScopeRepository.prototype, 'lockUnheldSecurityScopesForFeatureIdsUpdate')
+        .rejects(lockNotAvailableError());
+      const clearUnheldStub = sinon.stub(
+        SecurityScopeRepository.prototype,
+        'updateUnheldSecurityScopeFeatureIdsToNull'
+      );
+      const bitmapPublishStub = sinon.stub(SecurityScopeService.dependencies, 'publishComputeScopeFeatureBitmapJob');
+
+      try {
+        await service.materializeStatementScopesForPolicies(['policy-a']);
+        expect.fail('Should have thrown');
+      } catch (error) {
+        expect(error).to.be.instanceOf(ApiConflictError);
+      }
+
+      expect(clearUnheldStub).not.to.have.been.called;
+      expect(bitmapPublishStub).not.to.have.been.called;
     });
   });
 
@@ -663,6 +848,28 @@ describe('SecurityScopeService', () => {
         expect((error as Error).message).to.equal('lock failed');
       }
 
+      expect(clearStub).not.to.have.been.called;
+      expect(triggerStub).not.to.have.been.called;
+    });
+
+    it('sets the lock timeout first, and clears nothing when a scope lock is not granted in time', async () => {
+      const timeoutStub = sinon.stub(SecurityScopeRepository.prototype, 'setScopeLockTimeout').resolves();
+      const lockStub = sinon
+        .stub(SecurityScopeRepository.prototype, 'lockSecurityScopesForSubmissionFeatureIdsUpdate')
+        .rejects(lockNotAvailableError());
+      const clearStub = sinon
+        .stub(SecurityScopeRepository.prototype, 'updateSecurityScopeFeatureIdsWithoutSubmission')
+        .resolves();
+      const triggerStub = sinon.stub(service, 'triggerAnchorComputationForSubmission').resolves();
+
+      try {
+        await service.revokeSubmissionFromScopeFeatureBitmaps(42);
+        expect.fail('Should have thrown');
+      } catch (error) {
+        expect(error).to.be.instanceOf(ApiConflictError);
+      }
+
+      expect(timeoutStub).to.have.been.calledBefore(lockStub);
       expect(clearStub).not.to.have.been.called;
       expect(triggerStub).not.to.have.been.called;
     });

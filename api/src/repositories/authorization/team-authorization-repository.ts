@@ -8,6 +8,7 @@ import {
 } from '../../models/team-authorization';
 import { BaseRepository } from '../base-repository';
 import {
+  buildCallerGrantsQuery,
   buildSecurityFilter,
   buildSubmissionFeatureTerminalSubquery,
   isSubmissionFeatureCurrent,
@@ -205,6 +206,9 @@ export class TeamAuthorizationRepository extends BaseRepository {
     const currentSecurityFilter = buildSecurityFilter(knex, systemUserId, terminalFeatureId);
     if (currentSecurityFilter) {
       query.whereRaw(currentSecurityFilter);
+    }
+    if (systemUserId) {
+      query.withMaterialized('caller_grants', buildCallerGrantsQuery(knex, systemUserId));
     }
 
     query.where((lifecycle) => {

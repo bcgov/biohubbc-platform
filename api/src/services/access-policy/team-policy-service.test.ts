@@ -164,8 +164,8 @@ describe('TeamPolicyService', () => {
       });
 
       const materializeStub = sinon
-        .stub(SecurityScopeService.prototype, 'materializePolicyStatementScopes')
-        .resolves(true);
+        .stub(SecurityScopeService.prototype, 'materializeStatementScopesForPolicies')
+        .resolves(new Set(['33333333-3333-3333-3333-333333333333', '55555555-5555-5555-5555-555555555555']));
       const grantStub = sinon.stub(SecurityScopeService.prototype, 'grantTeamAccessForPolicy').resolves();
 
       const result = await service.createTeamPolicies('22222222-2222-2222-2222-222222222222', [
@@ -178,9 +178,11 @@ describe('TeamPolicyService', () => {
       });
 
       expect(insertStub).to.have.been.calledTwice;
-      expect(materializeStub).to.have.been.calledTwice;
-      expect(materializeStub.firstCall).to.have.been.calledWith('33333333-3333-3333-3333-333333333333');
-      expect(materializeStub.secondCall).to.have.been.calledWith('55555555-5555-5555-5555-555555555555');
+      // Both policies go in one call, so their scopes are locked once, in one order.
+      expect(materializeStub).to.have.been.calledOnceWithExactly([
+        '33333333-3333-3333-3333-333333333333',
+        '55555555-5555-5555-5555-555555555555'
+      ]);
       expect(grantStub).to.have.been.calledTwice;
       expect(grantStub.firstCall).to.have.been.calledWith(
         '22222222-2222-2222-2222-222222222222',
@@ -226,8 +228,8 @@ describe('TeamPolicyService', () => {
       });
 
       const materializeStub = sinon
-        .stub(SecurityScopeService.prototype, 'materializePolicyStatementScopes')
-        .resolves(true);
+        .stub(SecurityScopeService.prototype, 'materializeStatementScopesForPolicies')
+        .resolves(new Set(['55555555-5555-5555-5555-555555555555']));
       const grantStub = sinon.stub(SecurityScopeService.prototype, 'grantTeamAccessForPolicy').resolves();
 
       const result = await service.createTeamPolicies('22222222-2222-2222-2222-222222222222', [
@@ -245,7 +247,7 @@ describe('TeamPolicyService', () => {
       });
 
       // Materialize + grant only for the newly created policy, not the pre-existing one
-      expect(materializeStub).to.have.been.calledOnceWith('55555555-5555-5555-5555-555555555555');
+      expect(materializeStub).to.have.been.calledOnceWithExactly(['55555555-5555-5555-5555-555555555555']);
       expect(grantStub).to.have.been.calledOnceWith(
         '22222222-2222-2222-2222-222222222222',
         '55555555-5555-5555-5555-555555555555'
@@ -275,8 +277,8 @@ describe('TeamPolicyService', () => {
 
       const insertStub = sinon.stub(TeamPolicyRepository.prototype, 'insertTeamPolicy');
       const materializeStub = sinon
-        .stub(SecurityScopeService.prototype, 'materializePolicyStatementScopes')
-        .resolves(true);
+        .stub(SecurityScopeService.prototype, 'materializeStatementScopesForPolicies')
+        .resolves(new Set());
       const grantStub = sinon.stub(SecurityScopeService.prototype, 'grantTeamAccessForPolicy').resolves();
 
       const result = await service.createTeamPolicies('22222222-2222-2222-2222-222222222222', [
@@ -284,9 +286,34 @@ describe('TeamPolicyService', () => {
       ]);
 
       expect(insertStub).to.not.have.been.called;
-      expect(materializeStub).to.not.have.been.called;
+      expect(materializeStub).to.have.been.calledOnceWithExactly([]);
       expect(grantStub).to.not.have.been.called;
       expect(result).to.eql([]);
+    });
+
+    it('should grant scopes only for the policies whose statement scopes were materialized', async () => {
+      sinon.stub(TeamPolicyRepository.prototype, 'getPoliciesByTeamId').resolves([]);
+      sinon.stub(TeamPolicyRepository.prototype, 'insertTeamPolicy').resolves({
+        team_policy_id: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
+        team_id: '22222222-2222-2222-2222-222222222222',
+        policy_id: '55555555-5555-5555-5555-555555555555',
+        record_end_date: null
+      });
+      // The first policy is not approved, or has no ALLOW statement.
+      sinon
+        .stub(SecurityScopeService.prototype, 'materializeStatementScopesForPolicies')
+        .resolves(new Set(['55555555-5555-5555-5555-555555555555']));
+      const grantStub = sinon.stub(SecurityScopeService.prototype, 'grantTeamAccessForPolicy').resolves();
+
+      await service.createTeamPolicies('22222222-2222-2222-2222-222222222222', [
+        '33333333-3333-3333-3333-333333333333',
+        '55555555-5555-5555-5555-555555555555'
+      ]);
+
+      expect(grantStub).to.have.been.calledOnceWithExactly(
+        '22222222-2222-2222-2222-222222222222',
+        '55555555-5555-5555-5555-555555555555'
+      );
     });
   });
 
