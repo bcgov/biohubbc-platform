@@ -84,56 +84,6 @@ describe('SubmissionUploadReconciliationService', () => {
     }
   });
 
-  it('pages raw feature data with the count of the same outcome and feature type as its total', async () => {
-    const getUpload = sinon
-      .stub(SubmissionUploadService.prototype, 'getSubmissionUploadBySubmissionId')
-      .resolves(UPLOAD);
-    const overviewCounts = sinon.stub(
-      SubmissionFeatureReconciliationRepository.prototype,
-      'getSubmissionFeatureReconciliationOverviewCounts'
-    );
-    const features = [{ submission_feature_id: 5, data: { id: 'A' } }];
-    const getData = sinon
-      .stub(SubmissionFeatureReconciliationRepository.prototype, 'getReconciliationFeatureData')
-      .resolves(features);
-    const getCount = sinon
-      .stub(SubmissionFeatureReconciliationRepository.prototype, 'getReconciliationFeatureDataCount')
-      .resolves(12);
-    const service = new SubmissionUploadReconciliationService(getMockDBConnection());
-    const scope = { submissionId: 9, submissionUploadId: UPLOAD_ID, reconciliation: 'modified' as const };
-    const filters = { featureTypeName: 'observation' };
-    const pagination = { page: 2, limit: 10 };
-
-    expect(await service.getReconciliationFeatureData(scope, filters, pagination)).to.eql({
-      features,
-      pagination: { total: 12, per_page: 10, current_page: 2, last_page: 2, sort: undefined, order: undefined }
-    });
-    expect(getData).to.have.been.calledOnceWithExactly(scope, filters, pagination);
-    expect(getCount).to.have.been.calledOnceWithExactly(scope, filters);
-    expect(overviewCounts).to.not.have.been.called;
-    expect(getUpload).to.have.been.calledOnceWithExactly(9, UPLOAD_ID);
-  });
-
-  it('rejects raw feature data when the upload belongs to another submission', async () => {
-    sinon
-      .stub(SubmissionUploadService.prototype, 'getSubmissionUploadBySubmissionId')
-      .rejects(new ApiNotFoundError('Submission upload not found'));
-    const getData = sinon.stub(SubmissionFeatureReconciliationRepository.prototype, 'getReconciliationFeatureData');
-    const service = new SubmissionUploadReconciliationService(getMockDBConnection());
-
-    try {
-      await service.getReconciliationFeatureData(
-        { submissionId: 10, submissionUploadId: UPLOAD_ID, reconciliation: 'new' },
-        { featureTypeName: 'observation' },
-        { page: 1, limit: 10 }
-      );
-      expect.fail('Expected submission upload ownership check to fail');
-    } catch (error) {
-      expect(error).to.be.instanceOf(ApiNotFoundError);
-    }
-    expect(getData).to.not.have.been.called;
-  });
-
   it('activates the stored reconciliation during approval', async () => {
     stubUpload();
     const getCounts = sinon

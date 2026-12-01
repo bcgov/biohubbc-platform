@@ -1,9 +1,11 @@
 import { Knex } from 'knex';
-import type {
-  SearchFeatureCursor,
-  SearchFeatureQueryOptions,
-  SearchFeatureSort
+import { ApiValidationError } from '../errors/api-error';
+import {
+  SearchFeatureSort,
+  type SearchFeatureCursor,
+  type SearchFeatureQueryOptions
 } from '../models/search-feature-pagination';
+import { ApiCursorPaginationOptions } from '../zod-schema/pagination';
 
 /**
  * Returns the opposite SQL sort direction.
@@ -91,4 +93,88 @@ function applySearchCursor(
     cursor.create_date,
     cursor.submission_feature_id
   ]);
+}
+
+/**
+ * Applies stable SQL-side ordering for expression search results.
+ *
+ * @example
+ * Sorting by `create_date DESC` adds `submission_feature_id DESC` as a deterministic tie-breaker. Sorting directly by
+ * `submission_feature_id` adds no second order column because the primary key is already unique.
+ *
+ * @param {Knex.QueryBuilder} query - Search query
+ * @param {string} tableAlias - Table alias used to qualify sortable columns.
+ * @param {SearchFeatureQueryOptions} options - Cursor pagination and sort options
+ * @return {Knex.QueryBuilder} Query with stable ordering applied
+ */
+export function applySearchFeatureOrder(
+  query: Knex.QueryBuilder,
+  tableAlias: string,
+  options: SearchFeatureQueryOptions
+): Knex.QueryBuilder {
+  query.orderBy(`${tableAlias}.${options.sort}`, options.order);
+
+  if (options.sort !== 'submission_feature_id') {
+    query.orderBy(`${tableAlias}.submission_feature_id`, options.order);
+  }
+
+  return query;
+}
+
+/**
+ * Resolves the supported database sort and order for a feature search.
+ *
+ * Relevance currently has no variable score, so it uses stable feature-ID
+ * ordering. Explicit ID and creation-date sorts retain their requested order.
+ *
+ * @example
+ * An omitted sort or `relevancy_score` returns `{ sort: 'submission_feature_id', order: 'asc' }`.
+ * `{ sort: 'create_date', order: 'desc' }` remains unchanged after validation.
+ *
+ * @param {ApiCursorPaginationOptions} [cursorPagination] - Requested cursor pagination and sorting
+ * @return {{ sort: SearchFeatureSort; order: 'asc' | 'desc' }} Validated database sort definition
+ */
+function getSearchFeatureSort(cursorPagination?: ApiCursorPaginationOptions): {
+  sort: SearchFeatureSort;
+  order: 'asc' | 'desc';
+} {
+  if (!cursorPagination?.sort || cursorPagination.sort === 'relevancy_score') {
+    return { sort: 'submission_feature_id', order: 'asc' };
+  }
+
+  const sort = SearchFeatureSort.safeParse(cursorPagination.sort);
+  if (!sort.success) {
+    throw new ApiValidationError('Unsupported search result sort field');
+  }
+
+  return {
+    sort: sort.data,
+    order: cursorPagination.order
+  };
+}
+
+/**
+ * Builds the normalized query options used to page the feature-ID subquery before hydration.
+ *
+ * The request boundary is already decoded and validated at the HTTP boundary. Only positional
+ * values needed by the active sort are used to resume the query.
+ *
+ * @example
+ * Input: `{ limit: 25, sort: 'create_date', order: 'desc', boundary }`
+ * Output: `{ limit: 25, sort: 'create_date', order: 'desc', boundary }`
+ *
+ * Relevancy sorting is resolved earlier to stable feature-ID ordering because expression search currently has no
+ * variable relevance score.
+ *
+ * @param {ApiCursorPaginationOptions} [cursorPagination] - Requested cursor pagination and sorting
+ * @return {SearchFeatureQueryOptions} Database sort, boundary, and optional page limit
+ */
+export function getSearchFeatureQueryOptions(cursorPagination?: ApiCursorPaginationOptions): SearchFeatureQueryOptions {
+  const sort = getSearchFeatureSort(cursorPagination);
+
+  return {
+    ...sort,
+    ...(cursorPagination?.boundary && { boundary: cursorPagination.boundary }),
+    ...(cursorPagination?.limit && { limit: cursorPagination.limit })
+  };
 }

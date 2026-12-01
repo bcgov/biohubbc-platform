@@ -9,7 +9,7 @@ import {
   AdminSubmissionListResponse,
   SubmissionFeatureListFilters,
   SubmissionFeaturePage,
-  SubmissionFeatureTypeName,
+  SubmissionFeatureTypeCount,
   SubmissionFilters,
   SubmissionSummary
 } from '../models/submission';
@@ -26,7 +26,7 @@ import {
   SubmissionRepository
 } from '../repositories/submission-repository';
 import { makePaginationResponse } from '../utils/pagination';
-import { ApiPaginationOptions } from '../zod-schema/pagination';
+import { ApiCursorPaginationOptions, ApiPaginationOptions } from '../zod-schema/pagination';
 import { PolicyService } from './access-policy/policy-service';
 import { TeamPolicyService } from './access-policy/team-policy-service';
 import { TeamService } from './access-policy/team-service';
@@ -423,26 +423,23 @@ export class SubmissionService extends DBService {
   }
 
   /**
-   * Get one page of a submission's published (approved) features in a lifecycle, with the total.
+   * Get one cursor page of a submission's published (approved) features of one type in a lifecycle.
    *
    * Security does not filter the list: the route authorizes the caller for the whole submission. Unreviewed features
    * are not published, so they appear only in their upload's feature list until the upload is approved.
    *
    * @param {number} submissionId ID of the submission whose features should be returned.
    * @param {SubmissionFeatureListFilters} filters Lifecycle and feature type of the published features returned.
-   * @param {ApiPaginationOptions} pagination Page, page size and sort.
-   * @returns {Promise<SubmissionFeaturePage>} The page of features and its pagination totals.
+   * @param {ApiCursorPaginationOptions} pagination Page size, sort and cursor.
+   * @returns {Promise<SubmissionFeaturePage>} The page of features, the type's columns and adjacent-page cursors.
    * @memberof SubmissionService
    */
   async getSubmissionFeaturePage(
     submissionId: number,
     filters: SubmissionFeatureListFilters,
-    pagination: ApiPaginationOptions
+    pagination: ApiCursorPaginationOptions
   ): Promise<SubmissionFeaturePage> {
-    const features = await this.submissionFeatureService.getSubmissionFeatures(submissionId, filters, pagination);
-    const total = await this.submissionFeatureService.getSubmissionFeaturesCount(submissionId, filters);
-
-    return { features, pagination: makePaginationResponse(total, pagination) };
+    return this.submissionFeatureService.getSubmissionFeaturePage(submissionId, filters, pagination);
   }
 
   /**
@@ -451,11 +448,11 @@ export class SubmissionService extends DBService {
    * Security does not filter the list: the route authorizes the caller for the whole submission.
    *
    * @param {number} submissionId Submission whose feature types are returned.
-   * @returns {Promise<SubmissionFeatureTypeName[]>} The feature types, ordered by name.
+   * @returns {Promise<SubmissionFeatureTypeCount[]>} The feature types, ordered by name.
    * @memberof SubmissionService
    */
-  async getSubmissionFeatureTypes(submissionId: number): Promise<SubmissionFeatureTypeName[]> {
-    return this.submissionFeatureService.getSubmissionFeatureTypes(submissionId, { lifecycle: 'current' });
+  async getSubmissionFeatureTypes(submissionId: number): Promise<SubmissionFeatureTypeCount[]> {
+    return this.submissionFeatureService.getSubmissionFeatureTypes(submissionId, 'current');
   }
 
   /**

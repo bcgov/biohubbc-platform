@@ -19,13 +19,14 @@ import { SubmissionRepository } from '../repositories/submission-repository';
 import { optimizeExpression } from '../utils/expression-optimization';
 import { getLogger } from '../utils/logger';
 import {
-  encodeSearchFeatureCursor,
   ensureCompleteCursorPaginationOptions,
-  makePaginationResponse
+  makePaginationResponse,
+  makeSearchFeatureCursorPage
 } from '../utils/pagination';
 import { ApiCursorPaginationOptions, ApiCursorPaginationResults, ApiPaginationOptions } from '../zod-schema/pagination';
 import { DBService } from './db-service';
 import { ExpressionTreeNormalizationService } from './expression-tree-normalization-service';
+import { FeaturePropertyService } from './feature-property-service';
 import { SearchFeatureResultWithRelevancy } from './search-feature-service.interface';
 import { SubmissionUploadService } from './upload/submission-upload-service';
 
@@ -38,6 +39,7 @@ const defaultLog = getLogger('services/search-feature-service');
 export class SearchFeatureService extends DBService {
   searchFeatureRepository: SearchFeatureRepository;
   submissionUploadService: SubmissionUploadService;
+  featurePropertyService: FeaturePropertyService;
   expressionTreeNormalizationService: ExpressionTreeNormalizationService;
 
   /**
@@ -48,6 +50,7 @@ export class SearchFeatureService extends DBService {
   constructor(connection: IDBConnection) {
     super(connection);
     this.submissionUploadService = new SubmissionUploadService(connection);
+    this.featurePropertyService = new FeaturePropertyService(connection);
     this.searchFeatureRepository = new SearchFeatureRepository(connection);
     this.expressionTreeNormalizationService = new ExpressionTreeNormalizationService(connection);
   }
@@ -138,7 +141,7 @@ export class SearchFeatureService extends DBService {
     const expression = await this.prepareSearchExpression(anchorFeatureType, expressionTree);
     const [page, properties, hasInaccessibleSecuredFeatures] = await Promise.all([
       this.getPublishedSearchFeaturePage(anchorFeatureType, expression, cursorPagination, securityContext, filters),
-      this.searchFeatureRepository.getFeatureTypeProperties(anchorFeatureType),
+      this.featurePropertyService.getFeatureTypeProperties(anchorFeatureType),
       this.searchFeatureRepository.hasInaccessibleSecuredFeaturesByExpressionTree(
         anchorFeatureType,
         expression,
@@ -171,18 +174,7 @@ export class SearchFeatureService extends DBService {
       { expression },
       { ...pagination, limit: pagination.limit + 1 }
     );
-    const isPrevious = pagination.boundary?.direction === 'previous';
-    const hasLookahead = rows.length > pagination.limit;
-    const features = isPrevious ? rows.slice(-pagination.limit) : rows.slice(0, pagination.limit);
-    return {
-      features,
-      pagination: this.buildSearchFeatureCursorPagination(
-        features,
-        pagination,
-        isPrevious || hasLookahead,
-        pagination.boundary?.direction === 'next' || (isPrevious && hasLookahead)
-      )
-    };
+    return makeSearchFeatureCursorPage(rows, pagination);
   }
 
   /**
@@ -225,64 +217,7 @@ export class SearchFeatureService extends DBService {
       securityContext,
       filters
     );
-    const direction = pagination.boundary?.direction;
-    const isPrevious = direction === 'previous';
-    const hasLookahead = rows.length > pagination.limit;
-    // The repository restores display order, so backward lookahead is the first row.
-    const features = isPrevious ? rows.slice(-pagination.limit) : rows.slice(0, pagination.limit);
-    const hasNext = isPrevious || hasLookahead;
-    const hasPrevious = direction === 'next' || (isPrevious && hasLookahead);
-
-    return {
-      features,
-      pagination: this.buildSearchFeatureCursorPagination(features, pagination, hasNext, hasPrevious)
-    };
-  }
-
-  /**
-   * Builds cursor-pagination metadata from the request and page boundary rows.
-   *
-   * Every cursor contains the boundary feature's ID and creation date. ID sorting
-   * uses the ID directly; date sorting uses the date plus the ID as a stable
-   * tie-breaker. The first row anchors the previous cursor and the last row
-   * anchors the next cursor. Lookahead proves availability in the requested
-   * direction; the incoming cursor identifies the return direction.
-   * Return navigation may become stale if matching rows change between requests.
-   *
-   * @param {SearchFeatureResultWithRelevancy[]} features - Ordered feature rows for the current page
-   * @param {ApiCursorPaginationOptions} cursorPagination - Cursor-pagination request used to produce the page
-   * @param {boolean} hasNext - Whether accessible matches exist after the returned rows.
-   * @param {boolean} hasPrevious - Whether accessible matches exist before the returned rows.
-   * @return {ApiCursorPaginationResults} Effective limit/sort/order and encoded cursors for adjacent pages
-   */
-  private buildSearchFeatureCursorPagination(
-    features: SearchFeatureResultWithRelevancy[],
-    cursorPagination: ApiCursorPaginationOptions,
-    hasNext: boolean,
-    hasPrevious: boolean
-  ): ApiCursorPaginationResults {
-    const { limit, sort, order } = cursorPagination;
-    const metadata = { limit, sort, order };
-
-    if (features.length === 0) {
-      return { ...metadata, next_cursor: null, previous_cursor: null };
-    }
-
-    const firstFeature = features.at(0)!;
-    const lastFeature = features.at(-1)!;
-
-    const encode = (feature: SearchFeatureResultWithRelevancy, direction: 'next' | 'previous') =>
-      encodeSearchFeatureCursor({
-        direction,
-        submission_feature_id: feature.submission_feature_id,
-        create_date: feature.create_date
-      });
-
-    return {
-      ...metadata,
-      next_cursor: hasNext ? encode(lastFeature, 'next') : null,
-      previous_cursor: hasPrevious ? encode(firstFeature, 'previous') : null
-    };
+    return makeSearchFeatureCursorPage(rows, pagination);
   }
 
   /**

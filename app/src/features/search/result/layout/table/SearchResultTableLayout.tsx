@@ -6,22 +6,22 @@ import { Box, Typography } from '@mui/material';
 import { GridCellParams, GridColDef } from '@mui/x-data-grid';
 import CustomDataGrid from 'components/data-grid/CustomDataGrid';
 import { PropertyValueDisplay } from 'components/property/PropertyValueDisplay';
-import { SearchFeatureProperty, SearchFeatureResultWithRelevancy } from 'interfaces/useSearchApi.interface';
+import { FeatureTableRow, SearchFeatureProperty } from 'interfaces/useSearchApi.interface';
 import { useMemo } from 'react';
 import { type SubmissionPropertyValuePathResolvers } from 'utils/routes.interface';
 import { formatSubmissionPropertyValue } from 'utils/search-result-utils';
 
-interface SearchResultTableLayoutProps {
-  results: SearchFeatureResultWithRelevancy[];
+interface SearchResultTableLayoutProps<T extends FeatureTableRow> {
+  results: T[];
   featureTypeProperties: SearchFeatureProperty[];
   /** Optional destination for property headings when the owning workflow exposes type-level definitions. */
   featureTypePropertiesPath?: string;
   pathResolvers: SubmissionPropertyValuePathResolvers;
-  onClick?: (result: SearchFeatureResultWithRelevancy) => void;
+  onClick?: (result: T) => void;
 }
 
 /**
- * Renders search results in the table view.
+ * Renders features of one type in a table with a column for each of the type's properties.
  *
  * Table-view layout for result rows. Builds grid columns from the result schema
  * and forwards row clicks to `SearchResultOptions`. Property cells render via
@@ -31,46 +31,44 @@ interface SearchResultTableLayoutProps {
  * @param {SearchResultTableLayoutProps} props - Results, feature type properties, and optional row click callback.
  * @returns {JSX.Element} Search result data grid.
  */
-export const SearchResultTableLayout = ({
+export const SearchResultTableLayout = <T extends FeatureTableRow>({
   results,
   featureTypeProperties,
   featureTypePropertiesPath,
   pathResolvers,
   onClick
-}: SearchResultTableLayoutProps) => {
-  const columns = useMemo<GridColDef<SearchFeatureResultWithRelevancy>[]>(() => {
-    const propertyColumns: GridColDef<SearchFeatureResultWithRelevancy>[] = featureTypeProperties.map(
-      (property, index) => ({
-        field: String(property.feature_property_id),
-        headerName: property.display_name,
-        renderHeader: featureTypePropertiesPath
-          ? () => (
-              <Link component={RouterLink} to={featureTypePropertiesPath} color="inherit" underline="hover">
-                {property.display_name}
-              </Link>
-            )
-          : undefined,
-        minWidth: 160,
-        flex: 1,
-        sortable: false,
-        cellClassName: index === featureTypeProperties.length - 1 ? 'last-column-cell' : undefined,
-        headerClassName: index === featureTypeProperties.length - 1 ? 'last-column-header' : undefined,
-        valueGetter: (_value, row) => formatSubmissionPropertyValue(row.properties?.[property.name]),
-        renderCell: (params) => (
-          <Typography
-            variant="body2"
-            noWrap
-            title={typeof params.value === 'string' ? params.value : ''}
-            sx={{ width: '100%' }}>
-            <PropertyValueDisplay
-              value={params.row.properties?.[property.name]}
-              submissionId={params.row.submission_id}
-              pathResolvers={pathResolvers}
-            />
-          </Typography>
-        )
-      })
-    );
+}: SearchResultTableLayoutProps<T>) => {
+  const columns = useMemo<GridColDef<T>[]>(() => {
+    const propertyColumns: GridColDef<T>[] = featureTypeProperties.map((property, index) => ({
+      field: String(property.feature_property_id),
+      headerName: property.display_name,
+      renderHeader: featureTypePropertiesPath
+        ? () => (
+            <Link component={RouterLink} to={featureTypePropertiesPath} color="inherit" underline="hover">
+              {property.display_name}
+            </Link>
+          )
+        : undefined,
+      minWidth: 160,
+      flex: 1,
+      sortable: false,
+      cellClassName: index === featureTypeProperties.length - 1 ? 'last-column-cell' : undefined,
+      headerClassName: index === featureTypeProperties.length - 1 ? 'last-column-header' : undefined,
+      valueGetter: (_value, row) => formatSubmissionPropertyValue(row.properties?.[property.name]),
+      renderCell: (params) => (
+        <Typography
+          variant="body2"
+          noWrap
+          title={typeof params.value === 'string' ? params.value : ''}
+          sx={{ width: '100%' }}>
+          <PropertyValueDisplay
+            value={params.row.properties?.[property.name]}
+            submissionId={params.row.submission_id}
+            pathResolvers={pathResolvers}
+          />
+        </Typography>
+      )
+    }));
 
     return [
       {
@@ -103,9 +101,7 @@ export const SearchResultTableLayout = ({
       rows={results}
       columns={columns}
       getRowId={(row) => row.uuid}
-      onRowClick={(params) => {
-        onClick?.(params.row as SearchFeatureResultWithRelevancy);
-      }}
+      onRowClick={onClick ? (params) => onClick(params.row) : undefined}
       disableRowSelectionOnClick
       disableColumnSelector
       disableColumnMenu

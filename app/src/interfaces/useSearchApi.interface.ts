@@ -36,8 +36,8 @@ export interface SearchFeatureCountResponse {
   total: number;
 }
 
-/** Search result representing a matched feature with relevancy */
-export interface SearchFeatureResultWithRelevancy {
+/** A feature with its property values, as feature tables show it */
+export interface FeatureTableRow {
   submission_feature_id: number;
   submission_id: number;
   uuid: string;
@@ -45,8 +45,12 @@ export interface SearchFeatureResultWithRelevancy {
   feature_type_name: string;
   properties: Record<string, JsonValue>;
   is_secured: boolean;
-  relevancy_score: number;
   create_date: string;
+}
+
+/** Search result representing a matched feature with relevancy */
+export interface SearchFeatureResultWithRelevancy extends FeatureTableRow {
+  relevancy_score: number;
 }
 
 /** Taxon search result */

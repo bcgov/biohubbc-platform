@@ -5,7 +5,7 @@ import {
   ICreateSubmission,
   AdminSubmissionUploadsResponse,
   IGetSubmissionsForUserResponse,
-  ISubmissionFeatureForReviewResponse,
+  SubmissionFeaturesResponse,
   ISubmissionUploadResponse,
   ISubmissionUploadsResponse,
   ISubmissionUploadPart,
@@ -16,7 +16,7 @@ import {
   SubmissionRecordWithSecurity
 } from 'interfaces/useSubmissionsApi.interface';
 import qs from 'qs';
-import { ApiPaginationRequestOptions } from 'types/pagination';
+import { ApiCursorPaginationRequestOptions, ApiPaginationRequestOptions } from 'types/pagination';
 
 /**
  * Returns a set of supported CRUD api methods submissions.
@@ -90,16 +90,16 @@ const useSubmissionsApi = (axios: AxiosInstance) => {
    *
    * @param {number} submissionId ID of the submission whose features should be returned.
    * @param {SubmissionFeatureListFilters} filters Feature type of the features returned.
-   * @param {ApiPaginationRequestOptions} [pagination] Optional pagination and sorting parameters.
+   * @param {ApiCursorPaginationRequestOptions} pagination Page size, sort and cursor.
    * @param {Pick<AxiosRequestConfig, 'signal'>} [options] Request cancellation.
-   * @returns {Promise<ISubmissionFeatureForReviewResponse>} Paginated visible submission features.
+   * @returns {Promise<SubmissionFeaturesResponse>} The page of features and the type's columns.
    */
   const getSubmissionFeatures = async (
     submissionId: number,
     filters: SubmissionFeatureListFilters,
-    pagination?: ApiPaginationRequestOptions,
+    pagination: ApiCursorPaginationRequestOptions,
     options?: Pick<AxiosRequestConfig, 'signal'>
-  ): Promise<ISubmissionFeatureForReviewResponse> => {
+  ): Promise<SubmissionFeaturesResponse> => {
     const { data } = await axios.get(`/api/submission/${submissionId}/feature`, {
       params: { ...filters, ...pagination },
       paramsSerializer: (params) => qs.stringify(params),
@@ -177,18 +177,18 @@ const useSubmissionsApi = (axios: AxiosInstance) => {
    * @param {number} submissionId Submission that owns the upload.
    * @param {string} submissionUploadId Upload whose features are listed.
    * @param {SubmissionFeatureListFilters} filters Feature type of the features returned.
-   * @param {ApiPaginationRequestOptions} pagination Page and sort options.
+   * @param {ApiCursorPaginationRequestOptions} pagination Page size, sort and cursor.
    * @param {Pick<AxiosRequestConfig, 'signal'>} [options] Request cancellation.
-   * @returns {Promise<ISubmissionFeatureForReviewResponse>} The upload's features with server pagination totals.
+   * @returns {Promise<SubmissionFeaturesResponse>} The page of features and the type's columns.
    */
   const getSubmissionUploadFeatures = async (
     submissionId: number,
     submissionUploadId: string,
     filters: SubmissionFeatureListFilters,
-    pagination: ApiPaginationRequestOptions,
+    pagination: ApiCursorPaginationRequestOptions,
     options?: Pick<AxiosRequestConfig, 'signal'>
-  ): Promise<ISubmissionFeatureForReviewResponse> => {
-    const { data } = await axios.get<ISubmissionFeatureForReviewResponse>(
+  ): Promise<SubmissionFeaturesResponse> => {
+    const { data } = await axios.get<SubmissionFeaturesResponse>(
       `api/submission/${submissionId}/upload/${submissionUploadId}/feature`,
       { params: { ...filters, ...pagination }, paramsSerializer: (params) => qs.stringify(params), ...options }
     );

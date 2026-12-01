@@ -10,7 +10,8 @@ import {
   makeCursorPaginationOptionsFromBody,
   makePaginationOptionsFromBody,
   makePaginationOptionsFromRequest,
-  makePaginationResponse
+  makePaginationResponse,
+  makeSearchFeatureCursorPage
 } from './pagination';
 
 describe('pagination', () => {
@@ -259,5 +260,40 @@ describe('pagination', () => {
         order: 'desc'
       });
     });
+  });
+});
+
+describe('makeSearchFeatureCursorPage', () => {
+  const row = (id: number) => ({ submission_feature_id: id, create_date: '2026-01-01T00:00:00.000Z' });
+  const pagination = { limit: 2, sort: 'submission_feature_id', order: 'asc' as const };
+  const boundary = (direction: 'next' | 'previous') => ({ direction, ...row(9) });
+  const read = (rows: { submission_feature_id: number; create_date: string }[], direction?: 'next' | 'previous') => {
+    const page = makeSearchFeatureCursorPage(rows, {
+      ...pagination,
+      boundary: direction && boundary(direction)
+    });
+    return {
+      ids: page.features.map((feature) => feature.submission_feature_id),
+      next: page.pagination.next_cursor && decodeSearchFeatureCursor(page.pagination.next_cursor).submission_feature_id,
+      previous:
+        page.pagination.previous_cursor &&
+        decodeSearchFeatureCursor(page.pagination.previous_cursor).submission_feature_id
+    };
+  };
+
+  it('has no cursors without rows', () => {
+    expect(read([], 'next')).to.eql({ ids: [], next: null, previous: null });
+  });
+
+  it('drops the lookahead row and points past the last row', () => {
+    expect(read([row(1), row(2), row(3)])).to.eql({ ids: [1, 2], next: 2, previous: null });
+  });
+
+  it('has no next page when a full page has no lookahead row', () => {
+    expect(read([row(1), row(2)], 'next')).to.eql({ ids: [1, 2], next: null, previous: 1 });
+  });
+
+  it('drops the leading lookahead row of a previous page', () => {
+    expect(read([row(1), row(2), row(3)], 'previous')).to.eql({ ids: [2, 3], next: 3, previous: 2 });
   });
 });

@@ -1,15 +1,8 @@
 import { IDBConnection } from '../../database/db';
 import { HTTP500 } from '../../errors/http-error';
-import {
-  ReconciliationCounts,
-  ReconciliationFeatureDataFilters,
-  ReconciliationFeatureDataPage,
-  ReconciliationFeatureScope
-} from '../../models/reconciliation';
+import { ReconciliationCounts } from '../../models/reconciliation';
 import { SubmissionFeatureReconciliationRepository } from '../../repositories/reconciliation/submission-feature-reconciliation-repository';
 import { getLogger } from '../../utils/logger';
-import { makePaginationResponse } from '../../utils/pagination';
-import { ApiPaginationOptions } from '../../zod-schema/pagination';
 import { DBService } from '../db-service';
 import { SubmissionService } from '../submission-service';
 import { SubmissionUploadService } from '../upload/submission-upload-service';
@@ -105,38 +98,6 @@ export class SubmissionUploadReconciliationService extends DBService {
     return this.submissionFeatureReconciliationRepository.getSubmissionFeatureReconciliationOverviewCounts(
       submissionUploadId
     );
-  }
-
-  /**
-   * Get one page of an upload's features with one reconciliation outcome and their raw submitted data.
-   *
-   * The total counts the same outcome, feature type and complete feature lifecycle as the page.
-   *
-   * @param {ReconciliationFeatureScope} scope Submission, upload, and outcome boundary.
-   * @param {ReconciliationFeatureDataFilters} filters Feature type of the features returned.
-   * @param {ApiPaginationOptions} pagination Page size, offset and sort order.
-   * @returns {Promise<ReconciliationFeatureDataPage>} Raw feature data and pagination totals.
-   * @throws {ApiNotFoundError} When the upload does not belong to the submission.
-   * @memberof SubmissionUploadReconciliationService
-   */
-  async getReconciliationFeatureData(
-    scope: ReconciliationFeatureScope,
-    filters: ReconciliationFeatureDataFilters,
-    pagination: ApiPaginationOptions
-  ): Promise<ReconciliationFeatureDataPage> {
-    await this.submissionUploadService.getSubmissionUploadBySubmissionId(scope.submissionId, scope.submissionUploadId);
-
-    const features = await this.submissionFeatureReconciliationRepository.getReconciliationFeatureData(
-      scope,
-      filters,
-      pagination
-    );
-    const total = await this.submissionFeatureReconciliationRepository.getReconciliationFeatureDataCount(
-      scope,
-      filters
-    );
-
-    return { features, pagination: makePaginationResponse(total, pagination) };
   }
 
   /**

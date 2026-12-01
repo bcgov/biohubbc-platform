@@ -1,7 +1,12 @@
 import { Request } from 'express';
 import { ApiValidationError } from '../errors/api-error';
 import { SearchFeatureCursor } from '../models/search-feature-pagination';
-import { ApiCursorPaginationOptions, ApiPaginationOptions, ApiPaginationResults } from '../zod-schema/pagination';
+import {
+  ApiCursorPaginationOptions,
+  ApiCursorPaginationResults,
+  ApiPaginationOptions,
+  ApiPaginationResults
+} from '../zod-schema/pagination';
 
 export const DEFAULT_PAGINATION_PAGE = 1;
 export const DEFAULT_PAGINATION_LIMIT = 25;
@@ -113,10 +118,14 @@ export const makePaginationOptionsFromBody = (request: Request): ApiPaginationOp
 };
 
 /**
- * Extracts cursor pagination from request body.
+ * Shared cursor-pagination extractor from a generic object.
+ * Works with query params or body params.
+ *
+ * @param {Record<string, unknown>} source - Object containing cursor-pagination keys.
+ * @returns {ApiCursorPaginationOptions} Complete cursor-pagination options.
+ * @throws {ApiValidationError} If the cursor cannot be decoded.
  */
-export const makeCursorPaginationOptionsFromBody = (request: Request): ApiCursorPaginationOptions => {
-  const source = request.body.pagination ?? {};
+const makeCursorPaginationOptionsFromSource = (source: Record<string, unknown>): ApiCursorPaginationOptions => {
   const limit = toNumber(source.limit);
   const { sort, order } = makePaginationSortingFromSource(source);
   let boundary: SearchFeatureCursor | undefined;
@@ -135,6 +144,74 @@ export const makeCursorPaginationOptionsFromBody = (request: Request): ApiCursor
     sort,
     order
   });
+};
+
+/**
+ * Extracts cursor pagination from request body.
+ *
+ * @param {Request} request - Request carrying `pagination` in its body.
+ * @returns {ApiCursorPaginationOptions} Complete cursor-pagination options.
+ */
+export const makeCursorPaginationOptionsFromBody = (request: Request): ApiCursorPaginationOptions => {
+  return makeCursorPaginationOptionsFromSource(request.body.pagination ?? {});
+};
+
+/**
+ * Extracts cursor pagination from query parameters.
+ *
+ * @param {Request} request - Request carrying cursor pagination in its query string.
+ * @returns {ApiCursorPaginationOptions} Complete cursor-pagination options.
+ */
+export const makeCursorPaginationOptionsFromRequest = (request: Request): ApiCursorPaginationOptions => {
+  return makeCursorPaginationOptionsFromSource(request.query);
+};
+
+/**
+ * Builds one cursor page from rows read with one row of lookahead.
+ *
+ * Every cursor contains the boundary feature's ID and creation date. ID sorting uses the ID directly; date sorting uses
+ * the date plus the ID as a stable tie-breaker. The first row anchors the previous cursor and the last row anchors the
+ * next cursor. Lookahead proves availability in the requested direction; the incoming cursor identifies the return
+ * direction. Return navigation may become stale if matching rows change between requests.
+ *
+ * @param {T[]} rows - Up to `limit + 1` rows in display order. Backward lookahead is the first row.
+ * @param {ApiCursorPaginationOptions} pagination - Cursor-pagination request used to produce the rows.
+ * @returns {{ features: T[]; pagination: ApiCursorPaginationResults }} The page and its adjacent-page cursors.
+ */
+export const makeSearchFeatureCursorPage = <T extends { submission_feature_id: number; create_date: string }>(
+  rows: T[],
+  pagination: ApiCursorPaginationOptions
+): { features: T[]; pagination: ApiCursorPaginationResults } => {
+  const { limit, sort, order, boundary } = pagination;
+  const isPrevious = boundary?.direction === 'previous';
+  const hasLookahead = rows.length > limit;
+  const features = isPrevious ? rows.slice(-limit) : rows.slice(0, limit);
+  const firstFeature = features.at(0);
+  const lastFeature = features.at(-1);
+
+  if (!firstFeature || !lastFeature) {
+    return { features, pagination: { limit, sort, order, next_cursor: null, previous_cursor: null } };
+  }
+
+  const hasNext = isPrevious || hasLookahead;
+  const hasPrevious = boundary?.direction === 'next' || (isPrevious && hasLookahead);
+  const encode = (feature: T, direction: 'next' | 'previous') =>
+    encodeSearchFeatureCursor({
+      direction,
+      submission_feature_id: feature.submission_feature_id,
+      create_date: feature.create_date
+    });
+
+  return {
+    features,
+    pagination: {
+      limit,
+      sort,
+      order,
+      next_cursor: hasNext ? encode(lastFeature, 'next') : null,
+      previous_cursor: hasPrevious ? encode(firstFeature, 'previous') : null
+    }
+  };
 };
 
 /**

@@ -118,6 +118,37 @@ export const cursorPaginationRequestBodySchema: OpenAPIV3.SchemaObject = {
 };
 
 /**
+ * Cursor pagination parameters for feature lists requested with query parameters.
+ */
+export const cursorPaginationRequestQueryParamSchema: OpenAPIV3.ParameterObject[] = [
+  {
+    in: 'query',
+    name: 'limit',
+    required: false,
+    schema: { type: 'integer', minimum: 1, maximum: 200, default: 25 }
+  },
+  {
+    in: 'query',
+    name: 'cursor',
+    required: false,
+    description: 'Opaque cursor returned by an adjacent page.',
+    schema: { type: 'string' }
+  },
+  {
+    in: 'query',
+    name: 'sort',
+    required: false,
+    schema: { type: 'string', enum: ['relevancy_score', 'submission_feature_id', 'create_date'] }
+  },
+  {
+    in: 'query',
+    name: 'order',
+    required: false,
+    schema: { type: 'string', enum: ['asc', 'desc'] }
+  }
+];
+
+/**
  * API schema to assert pagination information for paginated data
  * responses.
  */

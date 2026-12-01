@@ -1,6 +1,7 @@
 import { OpenAPIV3 } from 'openapi-types';
 import { SECURITY_APPLIED_STATUS } from '../../repositories/security-repository';
-import { paginationResponseSchema } from './pagination';
+import { cursorPaginationResponseSchema, paginationResponseSchema } from './pagination';
+import { featureSearchPropertySchema } from './search/search-feature';
 
 export const SubmissionResponseSchema: OpenAPIV3.SchemaObject = {
   type: 'object',
@@ -154,10 +155,10 @@ export const AdminSubmissionPaginatedListResponseSchema: OpenAPIV3.SchemaObject 
 
 /** Optional query filter that limits a feature list to one feature type. */
 export const featureTypeQueryParamSchema: OpenAPIV3.ParameterObject = {
-  description: 'Name of the only feature type returned. Every feature type is returned when omitted.',
+  description: 'Name of the feature type returned.',
   in: 'query',
   name: 'feature_type',
-  required: false,
+  required: true,
   schema: { type: 'string', minLength: 1 }
 };
 
@@ -171,36 +172,55 @@ export const SubmissionFeatureTypeListResponseSchema: OpenAPIV3.SchemaObject = {
       type: 'array',
       items: {
         type: 'object',
-        required: ['feature_type_name'],
+        required: ['feature_type_name', 'count'],
         additionalProperties: false,
         properties: {
-          feature_type_name: { type: 'string' }
+          feature_type_name: { type: 'string' },
+          count: { type: 'integer', minimum: 0 }
         }
       }
     }
   }
 };
 
-/** One page of a submission's or an upload's features. */
+/** One cursor page of a submission's or an upload's features of one type, with the type's property columns. */
 export const SubmissionFeatureListResponseSchema: OpenAPIV3.SchemaObject = {
   type: 'object',
-  required: ['features', 'pagination'],
+  required: ['features', 'properties', 'pagination'],
   additionalProperties: false,
   properties: {
     features: {
       type: 'array',
       items: {
         type: 'object',
-        required: ['submission_id', 'submission_feature_id', 'feature_type_name', 'feature_type_id'],
+        required: [
+          'submission_id',
+          'submission_feature_id',
+          'uuid',
+          'feature_type_id',
+          'feature_type_name',
+          'properties',
+          'is_secured',
+          'create_date'
+        ],
         additionalProperties: false,
         properties: {
           submission_id: { type: 'integer', minimum: 1 },
           submission_feature_id: { type: 'integer', minimum: 1 },
+          uuid: { type: 'string', format: 'uuid' },
+          feature_type_id: { type: 'integer', minimum: 1 },
           feature_type_name: { type: 'string' },
-          feature_type_id: { type: 'integer', minimum: 1 }
+          properties: { type: 'object', additionalProperties: true },
+          is_secured: { type: 'boolean' },
+          create_date: { type: 'string', format: 'date-time' }
         }
       }
     },
-    pagination: paginationResponseSchema
+    properties: {
+      type: 'array',
+      description: 'One entry per property ever assigned to the feature type, under any Blueprint.',
+      items: featureSearchPropertySchema
+    },
+    pagination: cursorPaginationResponseSchema
   }
 };

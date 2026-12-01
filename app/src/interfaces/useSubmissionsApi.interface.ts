@@ -1,6 +1,7 @@
-import { ApiPaginationResponseParams } from 'types/pagination';
+import { ApiCursorResponseParams, ApiPaginationResponseParams } from 'types/pagination';
 import { JsonValue } from 'types/json';
 import { SECURITY_APPLIED_STATUS } from './useArtifactApi.interface';
+import { FeatureTableRow, SearchFeatureProperty } from './useSearchApi.interface';
 import { SubmissionUploadDecision, SubmissionUploadJobStatus } from './useTicketsApi.interface';
 
 export interface AdminSubmissionUpload {
@@ -153,28 +154,28 @@ export interface IGetSubmissionGroupedFeatureResponse {
   features: SubmissionFeatureRecordWithTypeAndSecurity[];
 }
 
-/** One of a submission's features, identified by id and type, as its team's feature lists show it. */
-export type ISubmissionFeatureForReview = {
-  submission_feature_id: number;
-  submission_id: number;
-  feature_type_id: number;
-  feature_type_name: string;
-};
-
-export interface ISubmissionFeatureForReviewResponse {
-  features: ISubmissionFeatureForReview[];
-  pagination: ApiPaginationResponseParams;
+/** One cursor page of features of one type, with the type's property columns. */
+export interface SubmissionFeaturesResponse {
+  features: FeatureTableRow[];
+  properties: SearchFeatureProperty[];
+  pagination: ApiCursorResponseParams;
 }
 
 /** Filters of a feature list, sent as query parameters. */
 export interface SubmissionFeatureListFilters {
-  /** Name of the only feature type returned; every type when omitted. */
-  feature_type?: string;
+  /** Name of the feature type returned. */
+  feature_type: string;
+}
+
+/** A feature type present in a feature list, and the number of its features there. */
+export interface FeatureTypeCount {
+  feature_type_name: string;
+  count: number;
 }
 
 /** The feature types present in a submission's or an upload's feature list. */
 export interface SubmissionFeatureTypesResponse {
-  feature_types: { feature_type_name: string }[];
+  feature_types: FeatureTypeCount[];
 }
 
 export interface IGetSubmissionsForUserResponse {

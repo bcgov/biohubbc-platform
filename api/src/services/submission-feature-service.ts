@@ -1,14 +1,17 @@
 import { IDBConnection } from '../database/db';
 import {
-  SubmissionFeatureForReview,
+  SubmissionFeatureLifecycle,
   SubmissionFeatureListFilters,
-  SubmissionFeatureTypeName,
+  SubmissionFeaturePage,
+  SubmissionFeatureTypeCount,
   SubmissionUploadFeatureListFilters
 } from '../models/submission';
 import { SubmissionFeatureRepository } from '../repositories/submission-feature-repository';
 import { SubmissionFeature, SubmissionFeatureRecord } from '../repositories/submission-repository';
-import { ApiPaginationOptions } from '../zod-schema/pagination';
+import { makeSearchFeatureCursorPage } from '../utils/pagination';
+import { ApiCursorPaginationOptions } from '../zod-schema/pagination';
 import { DBService } from './db-service';
+import { FeaturePropertyService } from './feature-property-service';
 
 /**
  * Service for submission-feature scoped operations.
@@ -19,10 +22,12 @@ import { DBService } from './db-service';
  */
 export class SubmissionFeatureService extends DBService {
   submissionFeatureRepository: SubmissionFeatureRepository;
+  featurePropertyService: FeaturePropertyService;
 
   constructor(connection: IDBConnection) {
     super(connection);
     this.submissionFeatureRepository = new SubmissionFeatureRepository(connection);
+    this.featurePropertyService = new FeaturePropertyService(connection);
   }
 
   /**
@@ -109,102 +114,82 @@ export class SubmissionFeatureService extends DBService {
   }
 
   /**
-   * Get one page of a submission's published features in a lifecycle.
+   * Get one cursor page of a submission's published features of one type in a lifecycle, with the type's columns.
    *
    * @param {number} submissionId ID of the submission whose features should be returned.
    * @param {SubmissionFeatureListFilters} filters Lifecycle and feature type of the published features returned.
-   * @param {ApiPaginationOptions} [pagination] Optional pagination and sorting options.
-   * @returns {Promise<SubmissionFeatureForReview[]>} The page of matching features.
+   * @param {ApiCursorPaginationOptions} pagination Page size, sort and cursor.
+   * @returns {Promise<SubmissionFeaturePage>} The page of features, the type's columns and adjacent-page cursors.
    * @memberof SubmissionFeatureService
    */
-  async getSubmissionFeatures(
+  async getSubmissionFeaturePage(
     submissionId: number,
     filters: SubmissionFeatureListFilters,
-    pagination?: ApiPaginationOptions
-  ): Promise<SubmissionFeatureForReview[]> {
-    return this.submissionFeatureRepository.getSubmissionFeatures(submissionId, filters, pagination);
+    pagination: ApiCursorPaginationOptions
+  ): Promise<SubmissionFeaturePage> {
+    const lookahead = { ...pagination, limit: pagination.limit + 1 };
+    const rows = await this.submissionFeatureRepository.getSubmissionFeatures(submissionId, filters, lookahead);
+    const properties = await this.featurePropertyService.getFeatureTypeProperties(filters.featureTypeName);
+    const page = makeSearchFeatureCursorPage(rows, pagination);
+
+    return { ...page, properties };
   }
 
   /**
-   * Count a submission's published features in a lifecycle.
-   *
-   * @param {number} submissionId ID of the submission whose features should be counted.
-   * @param {SubmissionFeatureListFilters} filters Lifecycle and feature type of the published features counted.
-   * @returns {Promise<number>} Number of matching features.
-   * @memberof SubmissionFeatureService
-   */
-  async getSubmissionFeaturesCount(submissionId: number, filters: SubmissionFeatureListFilters): Promise<number> {
-    return this.submissionFeatureRepository.getSubmissionFeaturesCount(submissionId, filters);
-  }
-
-  /**
-   * List the feature types of a submission's published features in a lifecycle.
+   * List the feature types of a submission's published features in a lifecycle, with the number of features of each.
    *
    * @param {number} submissionId Submission whose feature types are returned.
-   * @param {SubmissionFeatureListFilters} filters Lifecycle of the published features considered.
-   * @returns {Promise<SubmissionFeatureTypeName[]>} The feature types, ordered by name.
+   * @param {SubmissionFeatureLifecycle} lifecycle Lifecycle of the published features considered.
+   * @returns {Promise<SubmissionFeatureTypeCount[]>} The feature types, ordered by name.
    * @memberof SubmissionFeatureService
    */
   async getSubmissionFeatureTypes(
     submissionId: number,
-    filters: SubmissionFeatureListFilters
-  ): Promise<SubmissionFeatureTypeName[]> {
-    return this.submissionFeatureRepository.getSubmissionFeatureTypes(submissionId, filters);
+    lifecycle: SubmissionFeatureLifecycle
+  ): Promise<SubmissionFeatureTypeCount[]> {
+    return this.submissionFeatureRepository.getSubmissionFeatureTypes(submissionId, lifecycle);
   }
 
   /**
-   * Get one page of an upload's features, at any lifecycle stage.
+   * Get one cursor page of an upload's features of one type, at any lifecycle stage, with the type's columns.
    *
    * @param {number} submissionId Submission the upload belongs to.
    * @param {string} submissionUploadId Upload whose features are returned.
-   * @param {SubmissionUploadFeatureListFilters} filters Feature type of the features returned.
-   * @param {ApiPaginationOptions} [pagination] Optional pagination and sorting options.
-   * @returns {Promise<SubmissionFeatureForReview[]>} The page of the upload's features.
+   * @param {SubmissionUploadFeatureListFilters} filters Feature type and reconciliation outcome of the features returned.
+   * @param {ApiCursorPaginationOptions} pagination Page size, sort and cursor.
+   * @returns {Promise<SubmissionFeaturePage>} The page of features, the type's columns and adjacent-page cursors.
    * @memberof SubmissionFeatureService
    */
-  async getSubmissionUploadFeatures(
+  async getSubmissionUploadFeaturePage(
     submissionId: number,
     submissionUploadId: string,
     filters: SubmissionUploadFeatureListFilters,
-    pagination?: ApiPaginationOptions
-  ): Promise<SubmissionFeatureForReview[]> {
-    return this.submissionFeatureRepository.getSubmissionUploadFeatures(
+    pagination: ApiCursorPaginationOptions
+  ): Promise<SubmissionFeaturePage> {
+    const rows = await this.submissionFeatureRepository.getSubmissionUploadFeatures(
       submissionId,
       submissionUploadId,
       filters,
-      pagination
+      { ...pagination, limit: pagination.limit + 1 }
     );
+    const properties = await this.featurePropertyService.getFeatureTypeProperties(filters.featureTypeName);
+    const page = makeSearchFeatureCursorPage(rows, pagination);
+
+    return { ...page, properties };
   }
 
   /**
-   * Count an upload's features, at any lifecycle stage.
-   *
-   * @param {number} submissionId Submission the upload belongs to.
-   * @param {string} submissionUploadId Upload whose features are counted.
-   * @param {SubmissionUploadFeatureListFilters} filters Feature type of the features counted.
-   * @returns {Promise<number>} Number of the upload's features.
-   * @memberof SubmissionFeatureService
-   */
-  async getSubmissionUploadFeaturesCount(
-    submissionId: number,
-    submissionUploadId: string,
-    filters: SubmissionUploadFeatureListFilters
-  ): Promise<number> {
-    return this.submissionFeatureRepository.getSubmissionUploadFeaturesCount(submissionId, submissionUploadId, filters);
-  }
-
-  /**
-   * List the feature types of an upload's features, at any lifecycle stage.
+   * List the feature types of an upload's features at any lifecycle stage, with the number of features of each.
    *
    * @param {number} submissionId Submission the upload belongs to.
    * @param {string} submissionUploadId Upload whose feature types are returned.
-   * @returns {Promise<SubmissionFeatureTypeName[]>} The feature types, ordered by name.
+   * @returns {Promise<SubmissionFeatureTypeCount[]>} The feature types, ordered by name.
    * @memberof SubmissionFeatureService
    */
   async getSubmissionUploadFeatureTypes(
     submissionId: number,
     submissionUploadId: string
-  ): Promise<SubmissionFeatureTypeName[]> {
+  ): Promise<SubmissionFeatureTypeCount[]> {
     return this.submissionFeatureRepository.getSubmissionUploadFeatureTypes(submissionId, submissionUploadId);
   }
 }

@@ -85,15 +85,19 @@ describe('useAdminApi', () => {
     expect(mock.history.get[0].signal).toBe(signal);
   });
 
-  it('requests one page of raw reconciliation feature data', async () => {
+  it('requests one cursor page of reconciliation features', async () => {
     const signal = new AbortController().signal;
-    const response = { features: [], pagination: { total: 0, current_page: 1, last_page: 1, per_page: 10 } };
-    const pagination = { page: 1, limit: 10, sort: 'submission_feature_id', order: 'asc' as const };
+    const response = {
+      features: [],
+      properties: [],
+      pagination: { limit: 10, sort: 'submission_feature_id', order: 'asc', next_cursor: null, previous_cursor: null }
+    };
+    const pagination = { limit: 10, cursor: 'next-cursor' };
     mock
       .onGet('/api/administrative/submission/7/upload/upload-1/reconciliation/modified/features')
       .reply(200, response);
     expect(
-      await useAdminApi(axios).getReconciliationFeatureData(
+      await useAdminApi(axios).getReconciliationFeatures(
         { submissionId: 7, submissionUploadId: 'upload-1', reconciliation: 'modified' },
         { feature_type: 'survey' },
         pagination,

@@ -1,9 +1,9 @@
 import { ITabGroupItem } from 'components/tabs/TabGroup';
 import { URL_PARAMS } from 'constants/query-params';
+import { FeatureTypeCount } from 'interfaces/useSubmissionsApi.interface';
 import { useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { getFeatureTypeDisplayLabel } from 'utils/feature-type';
-import { IServerPaginatedGridState } from './useServerPaginatedGridState';
 
 /**
  * Feature-type tabs of a features table and the selected one.
@@ -13,6 +13,8 @@ export interface IFeatureTypeTabsState {
   featureTypes: ITabGroupItem[];
   /** Selected feature type, or undefined while there are none. */
   activeFeatureType: string | undefined;
+  /** Number of features of the selected feature type, or undefined while there are none. */
+  totalCount: number | undefined;
   /** Selects another feature type and returns the table to its first page. */
   onFeatureTypeChange: (featureTypeName: string) => void;
 }
@@ -20,28 +22,24 @@ export interface IFeatureTypeTabsState {
 /**
  * Selects one of a features table's feature types from the `feature_type` query parameter.
  *
- * A missing or unknown type falls back to the first. Selecting a type replaces the current history entry and returns
- * the grid to its first page.
+ * A missing or unknown type falls back to the first. Selecting a type replaces the current history entry and removes
+ * the cursor, which returns the table to its first page.
  *
- * @param {{ feature_type_name: string }[] | undefined} featureTypeNames Feature types the table holds, in tab order;
+ * @param {FeatureTypeCount[] | undefined} featureTypeCounts Feature types the table holds, in tab order;
  * undefined while they load. Pass the query's own array, since the tabs are rebuilt whenever it changes.
- * @param {IServerPaginatedGridState} grid Pagination state of the table the tabs filter.
  * @returns {IFeatureTypeTabsState} The tabs, the selected feature type, and the change handler: the props of
  * `FeatureTypeFilterTabs`.
  */
-export const useFeatureTypeTabs = (
-  featureTypeNames: { feature_type_name: string }[] | undefined,
-  grid: IServerPaginatedGridState
-): IFeatureTypeTabsState => {
+export const useFeatureTypeTabs = (featureTypeCounts: FeatureTypeCount[] | undefined): IFeatureTypeTabsState => {
   const [searchParams, setSearchParams] = useSearchParams();
 
   const featureTypes = useMemo(
     () =>
-      (featureTypeNames ?? []).map(({ feature_type_name }) => ({
+      (featureTypeCounts ?? []).map(({ feature_type_name }) => ({
         value: feature_type_name,
         label: getFeatureTypeDisplayLabel(feature_type_name)
       })),
-    [featureTypeNames]
+    [featureTypeCounts]
   );
 
   const requestedFeatureType = searchParams.get(URL_PARAMS.FEATURE_TYPE);
@@ -51,9 +49,11 @@ export const useFeatureTypeTabs = (
   const onFeatureTypeChange = (featureTypeName: string) => {
     const next = new URLSearchParams(searchParams);
     next.set(URL_PARAMS.FEATURE_TYPE, featureTypeName);
+    next.delete(URL_PARAMS.CURSOR);
     setSearchParams(next, { replace: true });
-    grid.handlePaginationChange({ ...grid.paginationModel, page: 0 });
   };
 
-  return { featureTypes, activeFeatureType, onFeatureTypeChange };
+  const totalCount = featureTypeCounts?.find((type) => type.feature_type_name === activeFeatureType)?.count;
+
+  return { featureTypes, activeFeatureType, totalCount, onFeatureTypeChange };
 };

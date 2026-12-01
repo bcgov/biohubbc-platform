@@ -8,7 +8,6 @@ import { getOperationHandler } from '../../../../__mocks__/operation';
 import { SYSTEM_ROLE } from '../../../../constants/roles';
 import * as db from '../../../../database/db';
 import { HTTP403 } from '../../../../errors/http-error';
-import { SubmissionFeatureForReview } from '../../../../models/submission';
 import { authorizationDependencies } from '../../../../request-handlers/security/authorization';
 import { SubmissionService } from '../../../../services/submission-service';
 
@@ -19,46 +18,49 @@ describe('getSubmissionFeatures', () => {
     sinon.restore();
   });
 
-  const features: SubmissionFeatureForReview[] = [
-    {
-      submission_id: 1,
-      submission_feature_id: 2,
-      feature_type_name: 'observation',
-      feature_type_id: 3
-    }
-  ];
-  const pagination = { total: 1, current_page: 2, last_page: 1, per_page: 10, sort: undefined, order: undefined };
+  const page = {
+    features: [
+      {
+        submission_id: 7,
+        submission_feature_id: 20,
+        uuid: '33333333-3333-4333-8333-333333333333',
+        feature_type_id: 3,
+        feature_type_name: 'survey',
+        properties: { name: 'North' },
+        is_secured: false,
+        create_date: '2026-01-01T00:00:00.000Z'
+      }
+    ],
+    properties: [],
+    pagination: { limit: 10, sort: 'relevancy_score', order: 'desc' as const, next_cursor: null, previous_cursor: null }
+  };
 
   it('returns the current features page by default', async () => {
     const connection = getMockDBConnection();
     sinon.stub(db.dbDependencies, 'getDBConnection').returns(connection);
-    const pageStub = sinon
-      .stub(SubmissionService.prototype, 'getSubmissionFeaturePage')
-      .resolves({ features, pagination });
+    const pageStub = sinon.stub(SubmissionService.prototype, 'getSubmissionFeaturePage').resolves(page);
 
     const requestHandler = index.getSubmissionFeatures();
     const { mockReq, mockRes } = getRequestHandlerMocks();
     mockReq.keycloak_token = {};
     mockReq.params = { submissionId: '1' };
-    mockReq.query = { page: '2', limit: '10' };
+    mockReq.query = { limit: '10', feature_type: 'survey' };
 
     await requestHandler(mockReq, mockRes, () => {});
 
     expect(pageStub).to.have.been.calledOnceWith(
       1,
-      { lifecycle: 'current', featureTypeName: undefined },
-      sinon.match({ page: 2, limit: 10 })
+      { lifecycle: 'current', featureTypeName: 'survey' },
+      sinon.match({ limit: 10 })
     );
     expect(mockRes.statusValue).to.equal(200);
-    expect(mockRes.jsonValue).to.eql({ features, pagination });
+    expect(mockRes.jsonValue).to.eql(page);
   });
 
   it('passes the requested lifecycle and feature type to the service', async () => {
     const connection = getMockDBConnection();
     sinon.stub(db.dbDependencies, 'getDBConnection').returns(connection);
-    const pageStub = sinon
-      .stub(SubmissionService.prototype, 'getSubmissionFeaturePage')
-      .resolves({ features, pagination });
+    const pageStub = sinon.stub(SubmissionService.prototype, 'getSubmissionFeaturePage').resolves(page);
 
     const requestHandler = index.getSubmissionFeatures();
     const { mockReq, mockRes } = getRequestHandlerMocks();
@@ -83,12 +85,12 @@ describe('getSubmissionFeatures', () => {
     expect(lifecycle?.schema).to.eql({ type: 'string', enum: ['current', 'superseded', 'all'], default: 'current' });
   });
 
-  it('documents an optional, non-empty feature type query parameter', () => {
+  it('documents a required, non-empty feature type query parameter', () => {
     const featureType = (index.GET.apiDoc?.parameters as { name: string }[]).find(
       (parameter) => parameter.name === 'feature_type'
     );
 
-    expect(featureType).to.deep.include({ in: 'query', required: false, schema: { type: 'string', minLength: 1 } });
+    expect(featureType).to.deep.include({ in: 'query', required: true, schema: { type: 'string', minLength: 1 } });
   });
 
   it('accepts only the listed columns as sorts', () => {
@@ -97,7 +99,7 @@ describe('getSubmissionFeatures', () => {
     );
 
     expect(sorts.map(({ schema }) => schema)).to.eql([
-      { type: 'string', enum: ['submission_feature_id', 'feature_type_name'] }
+      { type: 'string', enum: ['relevancy_score', 'submission_feature_id', 'create_date'] }
     ]);
   });
 });

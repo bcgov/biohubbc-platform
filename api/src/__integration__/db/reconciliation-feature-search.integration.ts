@@ -1,11 +1,12 @@
 import { expect } from 'chai';
 import SQL from 'sql-template-strings';
 import { defaultPoolConfig, getAPIUserDBConnection, IDBConnection, initDBPool } from '../../database/db';
-import { ReconciliationFeatureScope, ReconciliationType } from '../../models/reconciliation';
+import { ReconciliationType } from '../../models/reconciliation';
+import { SubmissionUploadScope } from '../../models/submission-upload';
 import { SubmissionFeatureReconciliationRepository } from '../../repositories/reconciliation/submission-feature-reconciliation-repository';
 import { SearchFeatureRepository } from '../../repositories/search-feature-repository';
-import { SubmissionUploadReconciliationService } from '../../services/reconciliation/submission-upload-reconciliation-service';
 import { SearchFeatureService } from '../../services/search-feature-service';
+import { SubmissionUploadService } from '../../services/upload/submission-upload-service';
 import { createTestUpload, insertPendingFeature } from '../helpers/test-feature-property-helpers';
 import { createTestSubmission } from '../helpers/test-submission-helpers';
 
@@ -13,7 +14,7 @@ import { createTestSubmission } from '../helpers/test-submission-helpers';
 describe('Reconciliation feature browsing (integration)', function () {
   this.timeout(30000);
   let connection: IDBConnection;
-  let scope: ReconciliationFeatureScope;
+  let scope: SubmissionUploadScope & { reconciliation: ReconciliationType };
   let service: SearchFeatureService;
 
   before(() => initDBPool(defaultPoolConfig));
@@ -77,25 +78,19 @@ describe('Reconciliation feature browsing (integration)', function () {
       order: 'desc'
     });
     expect(secondPage.feature_types).to.deep.equal([{ feature_type_name: 'survey', count: 1 }]);
-    const reconciliationService = new SubmissionUploadReconciliationService(connection);
-    const page = await reconciliationService.getReconciliationFeatureData(scope, {}, { page: 1, limit: 10 });
-    expect(page.features.map((row) => row.submission_feature_id)).to.deep.equal([first, second, survey]);
-    expect(page.features[0].data).to.be.an('object');
-    expect(page.pagination.total).to.equal(3);
-    const animalPage = await reconciliationService.getReconciliationFeatureData(
-      scope,
-      { featureTypeName: 'animal' },
-      { page: 2, limit: 1 }
-    );
-    expect(animalPage.features.map((row) => row.submission_feature_id)).to.deep.equal([second]);
-    expect(animalPage.pagination.total).to.equal(2);
-    const unknownTypePage = await reconciliationService.getReconciliationFeatureData(
-      scope,
-      { featureTypeName: 'not-a-feature-type' },
-      { page: 1, limit: 10 }
-    );
-    expect(unknownTypePage.features).to.deep.equal([]);
-    expect(unknownTypePage.pagination.total).to.equal(0);
+    const uploadService = new SubmissionUploadService(connection);
+    const readFeatureIds = async (featureTypeName: string) => {
+      const page = await uploadService.getSubmissionUploadFeaturePage(
+        scope.submissionId,
+        scope.submissionUploadId,
+        { featureTypeName, reconciliation: scope.reconciliation },
+        { limit: 10, sort: 'submission_feature_id', order: 'asc' }
+      );
+      return page.features.map((feature) => feature.submission_feature_id);
+    };
+    expect(await readFeatureIds('animal')).to.deep.equal([first, second]);
+    expect(await readFeatureIds('survey')).to.deep.equal([survey]);
+    expect(await readFeatureIds('not-a-feature-type')).to.deep.equal([]);
     expect(
       await new SearchFeatureRepository(connection).listSubmissionUploadFeatureTypes(
         { ...scope, submissionId: -1 },
@@ -113,12 +108,5 @@ describe('Reconciliation feature browsing (integration)', function () {
     );
     expect(featureTypes.feature_types).to.deep.equal([]);
     expect(featureTypes.pagination.total).to.equal(0);
-    const page = await new SubmissionUploadReconciliationService(connection).getReconciliationFeatureData(
-      scope,
-      {},
-      { page: 1, limit: 10 }
-    );
-    expect(page.features).to.deep.equal([]);
-    expect(page.pagination.total).to.equal(0);
   });
 });

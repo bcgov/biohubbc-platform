@@ -5,7 +5,7 @@ import { HTTP400, HTTP409 } from '../../errors/http-error';
 import { Blueprint } from '../../models/blueprint';
 import {
   SubmissionFeaturePage,
-  SubmissionFeatureTypeName,
+  SubmissionFeatureTypeCount,
   SubmissionUploadFeatureListFilters
 } from '../../models/submission';
 import {
@@ -38,7 +38,7 @@ import { SubmissionUploadRepository } from '../../repositories/upload/submission
 import { getLogger } from '../../utils/logger';
 import { makePaginationResponse } from '../../utils/pagination';
 import { getSupersededProcessingStatuses } from '../../utils/submission-upload-status';
-import { ApiPaginationOptions } from '../../zod-schema/pagination';
+import { ApiCursorPaginationOptions, ApiPaginationOptions } from '../../zod-schema/pagination';
 import { TeamService } from '../access-policy/team-service';
 import { BlueprintService } from '../blueprint-service';
 import { DBService } from '../db-service';
@@ -353,15 +353,16 @@ export class SubmissionUploadService extends DBService {
   }
 
   /**
-   * Get one page of an upload's features at any lifecycle stage (unreviewed, current or superseded), with the total.
+   * Get one cursor page of an upload's features of one type at any lifecycle stage (unreviewed, current or
+   * superseded).
    *
    * Security does not filter the list: the route authorizes the caller for the whole submission.
    *
    * @param {number} submissionId Submission the upload belongs to.
    * @param {string} submissionUploadId Upload whose features are returned.
-   * @param {SubmissionUploadFeatureListFilters} filters Feature type of the features returned.
-   * @param {ApiPaginationOptions} pagination Page, page size and sort.
-   * @returns {Promise<SubmissionFeaturePage>} The page of the upload's features and its pagination totals.
+   * @param {SubmissionUploadFeatureListFilters} filters Feature type and reconciliation outcome of the features returned.
+   * @param {ApiCursorPaginationOptions} pagination Page size, sort and cursor.
+   * @returns {Promise<SubmissionFeaturePage>} The page of features, the type's columns and adjacent-page cursors.
    * @throws {ApiNotFoundError} If the submission has no active upload with the ID.
    * @memberof SubmissionUploadService
    */
@@ -369,23 +370,16 @@ export class SubmissionUploadService extends DBService {
     submissionId: number,
     submissionUploadId: string,
     filters: SubmissionUploadFeatureListFilters,
-    pagination: ApiPaginationOptions
+    pagination: ApiCursorPaginationOptions
   ): Promise<SubmissionFeaturePage> {
     await this.getSubmissionUploadBySubmissionId(submissionId, submissionUploadId);
 
-    const features = await this.submissionFeatureService.getSubmissionUploadFeatures(
+    return this.submissionFeatureService.getSubmissionUploadFeaturePage(
       submissionId,
       submissionUploadId,
       filters,
       pagination
     );
-    const total = await this.submissionFeatureService.getSubmissionUploadFeaturesCount(
-      submissionId,
-      submissionUploadId,
-      filters
-    );
-
-    return { features, pagination: makePaginationResponse(total, pagination) };
   }
 
   /**
@@ -395,14 +389,14 @@ export class SubmissionUploadService extends DBService {
    *
    * @param {number} submissionId Submission the upload belongs to.
    * @param {string} submissionUploadId Upload whose feature types are returned.
-   * @returns {Promise<SubmissionFeatureTypeName[]>} The feature types, ordered by name.
+   * @returns {Promise<SubmissionFeatureTypeCount[]>} The feature types, ordered by name.
    * @throws {ApiNotFoundError} If the submission has no active upload with the ID.
    * @memberof SubmissionUploadService
    */
   async getSubmissionUploadFeatureTypes(
     submissionId: number,
     submissionUploadId: string
-  ): Promise<SubmissionFeatureTypeName[]> {
+  ): Promise<SubmissionFeatureTypeCount[]> {
     await this.getSubmissionUploadBySubmissionId(submissionId, submissionUploadId);
 
     return this.submissionFeatureService.getSubmissionUploadFeatureTypes(submissionId, submissionUploadId);

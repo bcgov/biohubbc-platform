@@ -52,7 +52,10 @@ describe('GET /api/submission/{submissionId}/feature-type', () => {
 
   it("returns the submission's feature types", async () => {
     sinon.stub(db.dbDependencies, 'getDBConnection').returns(getMockDBConnection());
-    const featureTypes = [{ feature_type_name: 'dataset' }, { feature_type_name: 'observation' }];
+    const featureTypes = [
+      { feature_type_name: 'dataset', count: 1 },
+      { feature_type_name: 'observation', count: 2 }
+    ];
     const typesStub = sinon.stub(SubmissionService.prototype, 'getSubmissionFeatureTypes').resolves(featureTypes);
 
     const { mockReq, mockRes, mockNext } = getRequestHandlerMocks();

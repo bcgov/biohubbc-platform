@@ -1,6 +1,6 @@
 import { QUERY_KEY_ROOT } from 'constants/query-keys';
 import { SubmissionFilters } from 'interfaces/useSubmissionsApi.interface';
-import { ApiPaginationRequestOptions } from 'types/pagination';
+import { ApiCursorPaginationRequestOptions, ApiPaginationRequestOptions } from 'types/pagination';
 
 /**
  * Key of one page of the current user's submissions.
@@ -104,10 +104,10 @@ const featuresOfType = (submissionId: number, featureTypeName: string) =>
  *
  * @param {number} submissionId The submission.
  * @param {string} featureTypeName The feature type.
- * @param {ApiPaginationRequestOptions} pagination The page and sort.
+ * @param {ApiCursorPaginationRequestOptions} pagination The page and sort.
  * @returns The submission features key.
  */
-const features = (submissionId: number, featureTypeName: string, pagination: ApiPaginationRequestOptions) =>
+const features = (submissionId: number, featureTypeName: string, pagination: ApiCursorPaginationRequestOptions) =>
   [...featuresOfType(submissionId, featureTypeName), { pagination }] as const;
 
 /**
@@ -168,14 +168,14 @@ const uploadFeaturesOfType = (submissionId: number, submissionUploadId: string, 
  * @param {number} submissionId The submission that owns the upload.
  * @param {string} submissionUploadId The upload.
  * @param {string} featureTypeName The feature type.
- * @param {ApiPaginationRequestOptions} pagination The page and sort.
+ * @param {ApiCursorPaginationRequestOptions} pagination The page and sort.
  * @returns The upload features key.
  */
 const uploadFeatures = (
   submissionId: number,
   submissionUploadId: string,
   featureTypeName: string,
-  pagination: ApiPaginationRequestOptions
+  pagination: ApiCursorPaginationRequestOptions
 ) => [...uploadFeaturesOfType(submissionId, submissionUploadId, featureTypeName), { pagination }] as const;
 
 /**

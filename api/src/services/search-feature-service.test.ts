@@ -12,6 +12,7 @@ import { SearchFeatureRepository } from '../repositories/search-feature-reposito
 import { SubmissionRepository } from '../repositories/submission-repository';
 import { decodeSearchFeatureCursor } from '../utils/pagination';
 import { ExpressionTreeNormalizationService } from './expression-tree-normalization-service';
+import { FeaturePropertyService } from './feature-property-service';
 import { SearchFeatureService } from './search-feature-service';
 import { SearchFeatureResultWithRelevancy } from './search-feature-service.interface';
 import { SubmissionUploadService } from './upload/submission-upload-service';
@@ -199,7 +200,7 @@ describe('SearchFeatureService', () => {
       const search = sinon
         .stub(SearchFeatureRepository.prototype, 'searchSubmissionUploadFeatures')
         .resolves(mockFeatures);
-      const metadata = sinon.stub(SearchFeatureRepository.prototype, 'getFeatureTypeProperties');
+      const metadata = sinon.stub(FeaturePropertyService.prototype, 'getFeatureTypeProperties');
       const inaccessible = sinon.stub(
         SearchFeatureRepository.prototype,
         'hasInaccessibleSecuredFeaturesByExpressionTree'
@@ -246,7 +247,7 @@ describe('SearchFeatureService', () => {
         .stub(SearchFeatureRepository.prototype, 'searchFeaturesByExpressionTree')
         .resolves(mockFeatures);
       const propertiesStub = sinon
-        .stub(SearchFeatureRepository.prototype, 'getFeatureTypeProperties')
+        .stub(FeaturePropertyService.prototype, 'getFeatureTypeProperties')
         .resolves(mockProperties);
       const hiddenSecuredStub = sinon
         .stub(SearchFeatureRepository.prototype, 'hasInaccessibleSecuredFeaturesByExpressionTree')
@@ -286,7 +287,7 @@ describe('SearchFeatureService', () => {
       sinon
         .stub(SearchFeatureRepository.prototype, 'searchFeaturesByExpressionTree')
         .resolves([...mockFeatures, { ...mockFeatures[0], submission_feature_id: 2 }]);
-      sinon.stub(SearchFeatureRepository.prototype, 'getFeatureTypeProperties').resolves(mockProperties);
+      sinon.stub(FeaturePropertyService.prototype, 'getFeatureTypeProperties').resolves(mockProperties);
       sinon.stub(SearchFeatureRepository.prototype, 'hasInaccessibleSecuredFeaturesByExpressionTree').resolves(false);
 
       const result = await service.searchFeaturesByExpressionTreeWithMetadata(
@@ -310,7 +311,7 @@ describe('SearchFeatureService', () => {
 
       sinon.stub(SubmissionRepository.prototype, 'getFeatureTypeIdByName').resolves({ feature_type_id: 7 });
       sinon.stub(SearchFeatureRepository.prototype, 'searchFeaturesByExpressionTree').resolves(mockFeatures);
-      sinon.stub(SearchFeatureRepository.prototype, 'getFeatureTypeProperties').resolves(mockProperties);
+      sinon.stub(FeaturePropertyService.prototype, 'getFeatureTypeProperties').resolves(mockProperties);
       sinon.stub(SearchFeatureRepository.prototype, 'hasInaccessibleSecuredFeaturesByExpressionTree').resolves(false);
 
       const result = await service.searchFeaturesByExpressionTreeWithMetadata(
@@ -347,7 +348,7 @@ describe('SearchFeatureService', () => {
           }));
           sinon.stub(SubmissionRepository.prototype, 'getFeatureTypeIdByName').resolves({ feature_type_id: 7 });
           const search = sinon.stub(SearchFeatureRepository.prototype, 'searchFeaturesByExpressionTree').resolves(rows);
-          sinon.stub(SearchFeatureRepository.prototype, 'getFeatureTypeProperties').resolves([]);
+          sinon.stub(FeaturePropertyService.prototype, 'getFeatureTypeProperties').resolves([]);
           sinon
             .stub(SearchFeatureRepository.prototype, 'hasInaccessibleSecuredFeaturesByExpressionTree')
             .resolves(false);

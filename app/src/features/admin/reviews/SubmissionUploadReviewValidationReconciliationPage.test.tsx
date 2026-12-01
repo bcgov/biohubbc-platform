@@ -7,14 +7,14 @@ import { render } from 'test-helpers/test-utils';
 import { SubmissionUploadReviewValidationReconciliationPage } from './SubmissionUploadReviewValidationReconciliationPage';
 
 vi.mock('react-router-dom', () => vi.importActual('react-router'));
-const mocks = vi.hoisted(() => ({ getReview: vi.fn(), count: vi.fn(), featureData: vi.fn(), setSnackbar: vi.fn() }));
+const mocks = vi.hoisted(() => ({ getReview: vi.fn(), count: vi.fn(), features: vi.fn(), setSnackbar: vi.fn() }));
 vi.mock('hooks/useContext', () => ({ useDialogContext: () => ({ setSnackbar: mocks.setSnackbar }) }));
 vi.mock('hooks/useApi', () => ({
   useApi: () => ({
     admin: {
       getSubmissionUploadReview: mocks.getReview,
       listSubmissionUploadFeatureTypes: mocks.count,
-      getReconciliationFeatureData: mocks.featureData
+      getReconciliationFeatures: mocks.features
     }
   })
 }));
@@ -22,6 +22,28 @@ vi.mock('hooks/useApi', () => ({
 const uploadId = '11111111-1111-4111-8111-111111111111';
 const reviewId = '22222222-2222-4222-8222-222222222222';
 const reviewPath = `/admin/submission/16/upload/${uploadId}/review/${reviewId}`;
+const CURSOR = { limit: 10, sort: 'submission_feature_id', order: 'asc', next_cursor: null, previous_cursor: null };
+const properties = [
+  {
+    feature_property_id: 1,
+    name: 'site',
+    display_name: 'Site',
+    description: null,
+    type_name: 'string',
+    calculated_value: false,
+    allow_multiple: false
+  }
+];
+const buildFeature = (id: number) => ({
+  submission_feature_id: id,
+  submission_id: 16,
+  uuid: `feature-${id}`,
+  feature_type_id: 3,
+  feature_type_name: 'survey',
+  properties: { site: `Site ${id}` },
+  is_secured: false,
+  create_date: '2026-01-01T00:00:00.000Z'
+});
 const review = {
   submission_upload_id: uploadId,
   submission_upload_review_id: reviewId,
@@ -80,19 +102,21 @@ describe('SubmissionUploadReviewValidationReconciliationPage', () => {
       { page: 1, limit: 10, sort: 'feature_type_name', order: 'asc' },
       { signal: expect.any(AbortSignal) }
     );
-    expect(mocks.featureData).not.toHaveBeenCalled();
+    expect(mocks.features).not.toHaveBeenCalled();
   });
 
-  it('shows one page of the outcome features with their raw data on the Features tab', async () => {
-    mocks.featureData.mockResolvedValue({
-      features: [{ submission_feature_id: 41, data: { id: 'site-1', type: 'site', properties: { name: 'North' } } }],
-      pagination: { total: 1, current_page: 1, last_page: 1, per_page: 10 }
+  it('shows one page of the outcome features with their properties as columns on the Features tab', async () => {
+    mocks.features.mockResolvedValue({
+      features: [buildFeature(41)],
+      properties,
+      pagination: CURSOR
     });
     renderPage('/changed');
     fireEvent.click(await screen.findByRole('tab', { name: 'Features' }));
 
-    expect(await screen.findByRole('gridcell', { name: '41' })).toBeVisible();
-    expect(screen.getByText(/"name": "North"/)).toBeVisible();
+    expect(await screen.findByRole('gridcell', { name: 'Site 41' })).toBeVisible();
+    expect(screen.getByRole('columnheader', { name: 'Site' })).toBeVisible();
+    expect(screen.getByText('Showing 1 of 2 row')).toBeVisible();
     expect(screen.getByRole('tab', { name: 'Features' })).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByRole('tab', { name: 'Animal' })).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByRole('tab', { name: 'Survey' })).toHaveAttribute('aria-selected', 'false');
@@ -101,11 +125,11 @@ describe('SubmissionUploadReviewValidationReconciliationPage', () => {
       { page: 1, limit: 200, sort: 'feature_type_name', order: 'asc' },
       { signal: expect.any(AbortSignal) }
     );
-    expect(mocks.featureData).toHaveBeenCalledTimes(1);
-    expect(mocks.featureData).toHaveBeenCalledWith(
+    expect(mocks.features).toHaveBeenCalledTimes(1);
+    expect(mocks.features).toHaveBeenCalledWith(
       { submissionId: 16, submissionUploadId: uploadId, reconciliation: 'modified' },
       { feature_type: 'animal' },
-      { page: 1, limit: 10, sort: 'submission_feature_id', order: 'asc' },
+      { limit: 10, sort: undefined, order: undefined, cursor: undefined },
       { signal: expect.any(AbortSignal) }
     );
   });
@@ -114,69 +138,69 @@ describe('SubmissionUploadReviewValidationReconciliationPage', () => {
     ['survey', 'Survey', 'survey'],
     ['unknown', 'Animal', 'animal']
   ])('lists the %s feature type from the URL as %s on the Features tab', async (requested, label, featureType) => {
-    mocks.featureData.mockResolvedValue({
-      features: [{ submission_feature_id: 41, data: {} }],
-      pagination: { total: 1, current_page: 1, last_page: 1, per_page: 10 }
+    mocks.features.mockResolvedValue({
+      features: [buildFeature(41)],
+      properties,
+      pagination: CURSOR
     });
     renderPage(`/new?tab=features&feature_type=${requested}`);
 
-    expect(await screen.findByRole('gridcell', { name: '41' })).toBeVisible();
+    expect(await screen.findByRole('gridcell', { name: 'Site 41' })).toBeVisible();
     expect(screen.getByRole('tab', { name: label })).toHaveAttribute('aria-selected', 'true');
-    expect(mocks.featureData).toHaveBeenCalledTimes(1);
-    expect(mocks.featureData).toHaveBeenCalledWith(
-      expect.anything(),
-      { feature_type: featureType },
-      expect.anything(),
-      { signal: expect.any(AbortSignal) }
-    );
+    expect(mocks.features).toHaveBeenCalledTimes(1);
+    expect(mocks.features).toHaveBeenCalledWith(expect.anything(), { feature_type: featureType }, expect.anything(), {
+      signal: expect.any(AbortSignal)
+    });
   });
 
   it('returns to the first page and drops the previous rows when another feature type is selected', async () => {
     let finishSurveys!: (value: unknown) => void;
-    mocks.featureData.mockImplementation(async (_scope, filters, pagination) => {
+    mocks.features.mockImplementation(async (_scope, filters, pagination) => {
       if (filters.feature_type === 'survey') {
         return new Promise((resolve) => (finishSurveys = resolve));
       }
 
-      const submissionFeatureId = pagination.page === 2 ? 42 : 41;
+      const submissionFeatureId = pagination.cursor === 'second-page' ? 42 : 41;
 
       return {
-        features: [{ submission_feature_id: submissionFeatureId, data: {} }],
-        pagination: { total: 12, current_page: pagination.page, last_page: 2, per_page: 10 }
+        features: [buildFeature(submissionFeatureId)],
+        properties,
+        pagination: { ...CURSOR, next_cursor: pagination.cursor ? null : 'second-page' }
       };
     });
     renderPage('/new?tab=features');
-    expect(await screen.findByRole('gridcell', { name: '41' })).toBeVisible();
+    expect(await screen.findByRole('gridcell', { name: 'Site 41' })).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'Go to next page' }));
-    expect(await screen.findByRole('gridcell', { name: '42' })).toBeVisible();
+    expect(await screen.findByRole('gridcell', { name: 'Site 42' })).toBeVisible();
 
     fireEvent.click(screen.getByRole('tab', { name: 'Survey' }));
 
     await waitFor(() =>
-      expect(mocks.featureData).toHaveBeenLastCalledWith(
+      expect(mocks.features).toHaveBeenLastCalledWith(
         expect.anything(),
         { feature_type: 'survey' },
-        expect.objectContaining({ page: 1 }),
+        expect.objectContaining({ cursor: undefined }),
         { signal: expect.any(AbortSignal) }
       )
     );
     expect(screen.getByRole('tab', { name: 'Survey' })).toHaveAttribute('aria-selected', 'true');
-    expect(screen.queryByRole('gridcell', { name: '41' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('gridcell', { name: '42' })).not.toBeInTheDocument();
-    expect(mocks.featureData).not.toHaveBeenCalledWith(
+    expect(screen.queryByRole('gridcell', { name: 'Site 41' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('gridcell', { name: 'Site 42' })).not.toBeInTheDocument();
+    expect(mocks.features).not.toHaveBeenCalledWith(
       expect.anything(),
       { feature_type: 'survey' },
-      expect.objectContaining({ page: 2 }),
+      expect.objectContaining({ cursor: 'second-page' }),
       expect.anything()
     );
 
     await act(async () => {
       finishSurveys({
-        features: [{ submission_feature_id: 50, data: {} }],
-        pagination: { total: 1, current_page: 1, last_page: 1, per_page: 10 }
+        features: [buildFeature(50)],
+        properties,
+        pagination: CURSOR
       });
     });
-    expect(await screen.findByRole('gridcell', { name: '50' })).toBeVisible();
+    expect(await screen.findByRole('gridcell', { name: 'Site 50' })).toBeVisible();
   });
 
   it('shows the empty Features table, without tabs or a features request, for an outcome without features', async () => {
@@ -188,7 +212,7 @@ describe('SubmissionUploadReviewValidationReconciliationPage', () => {
 
     expect(await screen.findByText('No features found.')).toBeVisible();
     expect(screen.queryByRole('tablist', { name: 'Feature types' })).not.toBeInTheDocument();
-    expect(mocks.featureData).not.toHaveBeenCalled();
+    expect(mocks.features).not.toHaveBeenCalled();
   });
 
   it('reports failed feature type requests on the Features tab', async () => {
@@ -197,7 +221,7 @@ describe('SubmissionUploadReviewValidationReconciliationPage', () => {
 
     expect(await screen.findByText('Unable to load features.')).toBeVisible();
     expect(mocks.setSnackbar).toHaveBeenCalledWith({ open: true, snackbarMessage: 'Cannot load outcome' });
-    expect(mocks.featureData).not.toHaveBeenCalled();
+    expect(mocks.features).not.toHaveBeenCalled();
   });
 
   it('pages and sorts feature types on the server, keeping the current page visible while the next loads', async () => {

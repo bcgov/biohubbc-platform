@@ -17,7 +17,7 @@ const mockUseApi = useApi as Mock;
 const mockNavigate = vi.fn();
 
 vi.mock('react-router-dom', async () => {
-  const actual = await vi.importActual('react-router-dom');
+  const actual = await vi.importActual('react-router');
   return {
     ...actual,
     useNavigate: () => mockNavigate
@@ -47,20 +47,30 @@ const mockSubmission = {
   security: 'UNSECURED' as const
 };
 
-const mockFeaturesResponse = {
-  features: [
-    {
-      submission_feature_id: 10,
-      uuid: 'feat-uuid-1',
-      submission_id: 1,
-      feature_type_id: 100,
-      feature_type_name: 'Observation',
-      secured: false,
-      submission_feature_security_ids: []
-    }
-  ],
-  pagination: { total: 1, current_page: 1, last_page: 1, per_page: 10 }
-};
+const CURSOR = { limit: 10, sort: 'submission_feature_id', order: 'asc', next_cursor: null, previous_cursor: null };
+const properties = [
+  {
+    feature_property_id: 1,
+    name: 'site',
+    display_name: 'Site',
+    description: null,
+    type_name: 'string',
+    calculated_value: false,
+    allow_multiple: false
+  }
+];
+const buildFeature = (id: number) => ({
+  submission_feature_id: id,
+  submission_id: 1,
+  uuid: `feature-${id}`,
+  feature_type_id: 3,
+  feature_type_name: 'survey',
+  properties: { site: `Site ${id}` },
+  is_secured: false,
+  create_date: '2026-01-01T00:00:00.000Z'
+});
+
+const mockFeaturesResponse = { features: [buildFeature(10)], properties, pagination: CURSOR };
 
 const renderPage = (queryClient?: QueryClient, initialPath = '/portal/submission/1') =>
   render(
@@ -88,7 +98,10 @@ describe('PortalSubmissionDetailPage', () => {
     mockGetSubmissionRecordWithSecurity.mockResolvedValue(mockSubmission);
     mockGetSubmissionFeatures.mockResolvedValue(mockFeaturesResponse);
     mockGetSubmissionFeatureTypes.mockResolvedValue({
-      feature_types: [{ feature_type_name: 'survey' }, { feature_type_name: 'animal' }]
+      feature_types: [
+        { feature_type_name: 'survey', count: 12 },
+        { feature_type_name: 'animal', count: 12 }
+      ]
     });
   });
 
@@ -100,12 +113,12 @@ describe('PortalSubmissionDetailPage', () => {
 
       expect(await screen.findByRole('tab', { name: 'Survey' })).toHaveAttribute('aria-selected', 'true');
       expect(screen.getByRole('tab', { name: 'Animal' })).toHaveAttribute('aria-selected', 'false');
-      expect(await screen.findByText('Observation')).toBeVisible();
+      expect(await screen.findByText('Site 10')).toBeVisible();
       expect(mockGetSubmissionFeatures).toHaveBeenCalledTimes(1);
       expect(mockGetSubmissionFeatures).toHaveBeenCalledWith(
         1,
         { feature_type: 'survey' },
-        expect.objectContaining({ page: 1 }),
+        expect.objectContaining({ cursor: undefined }),
         signal
       );
     });
@@ -114,7 +127,7 @@ describe('PortalSubmissionDetailPage', () => {
       renderPage(undefined, '/portal/submission/1?feature_type=animal');
 
       expect(await screen.findByRole('tab', { name: 'Animal' })).toHaveAttribute('aria-selected', 'true');
-      expect(await screen.findByText('Observation')).toBeVisible();
+      expect(await screen.findByText('Site 10')).toBeVisible();
       expect(mockGetSubmissionFeatures).toHaveBeenCalledTimes(1);
       expect(mockGetSubmissionFeatures).toHaveBeenCalledWith(1, { feature_type: 'animal' }, expect.anything(), signal);
     });
@@ -123,30 +136,30 @@ describe('PortalSubmissionDetailPage', () => {
       renderPage(undefined, '/portal/submission/1?feature_type=unknown');
 
       expect(await screen.findByRole('tab', { name: 'Survey' })).toHaveAttribute('aria-selected', 'true');
-      expect(await screen.findByText('Observation')).toBeVisible();
+      expect(await screen.findByText('Site 10')).toBeVisible();
       expect(mockGetSubmissionFeatures).toHaveBeenCalledTimes(1);
       expect(mockGetSubmissionFeatures).toHaveBeenCalledWith(1, { feature_type: 'survey' }, expect.anything(), signal);
     });
 
     it('returns to the first page and drops the previous rows when another feature type is selected', async () => {
-      const feature = mockFeaturesResponse.features[0];
       let finishAnimals!: (value: typeof mockFeaturesResponse) => void;
       mockGetSubmissionFeatures.mockImplementation(async (_submissionId, filters, pagination) => {
         if (filters.feature_type === 'animal') {
           return new Promise((resolve) => (finishAnimals = resolve));
         }
 
-        const submissionFeatureId = pagination.page === 2 ? 11 : 10;
+        const submissionFeatureId = pagination.cursor === 'second-page' ? 11 : 10;
 
         return {
-          features: [{ ...feature, submission_feature_id: submissionFeatureId }],
-          pagination: { total: 12, current_page: pagination.page, last_page: 2, per_page: 10 }
+          features: [buildFeature(submissionFeatureId)],
+          properties,
+          pagination: { ...CURSOR, next_cursor: pagination.cursor ? null : 'second-page' }
         };
       });
       renderPage();
-      expect(await screen.findByRole('gridcell', { name: '10' })).toBeVisible();
+      expect(await screen.findByRole('gridcell', { name: 'Site 10' })).toBeVisible();
       fireEvent.click(screen.getByRole('button', { name: 'Go to next page' }));
-      expect(await screen.findByRole('gridcell', { name: '11' })).toBeVisible();
+      expect(await screen.findByRole('gridcell', { name: 'Site 11' })).toBeVisible();
 
       fireEvent.click(screen.getByRole('tab', { name: 'Animal' }));
 
@@ -154,27 +167,28 @@ describe('PortalSubmissionDetailPage', () => {
         expect(mockGetSubmissionFeatures).toHaveBeenLastCalledWith(
           1,
           { feature_type: 'animal' },
-          expect.objectContaining({ page: 1 }),
+          expect.objectContaining({ cursor: undefined }),
           signal
         )
       );
       expect(screen.getByRole('tab', { name: 'Animal' })).toHaveAttribute('aria-selected', 'true');
-      expect(screen.queryByRole('gridcell', { name: '10' })).not.toBeInTheDocument();
-      expect(screen.queryByRole('gridcell', { name: '11' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('gridcell', { name: 'Site 10' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('gridcell', { name: 'Site 11' })).not.toBeInTheDocument();
       expect(mockGetSubmissionFeatures).not.toHaveBeenCalledWith(
         1,
         { feature_type: 'animal' },
-        expect.objectContaining({ page: 2 }),
+        expect.objectContaining({ cursor: 'second-page' }),
         signal
       );
 
       await act(async () => {
         finishAnimals({
-          features: [{ ...feature, submission_feature_id: 30 }],
-          pagination: { total: 1, current_page: 1, last_page: 1, per_page: 10 }
+          features: [buildFeature(30)],
+          properties,
+          pagination: CURSOR
         });
       });
-      expect(await screen.findByRole('gridcell', { name: '30' })).toBeVisible();
+      expect(await screen.findByRole('gridcell', { name: 'Site 30' })).toBeVisible();
     });
 
     it('shows the empty table, without tabs or a features request, when the submission has no features', async () => {
@@ -200,7 +214,7 @@ describe('PortalSubmissionDetailPage', () => {
   it('keeps the existing submission and feature table mounted during background refresh', async () => {
     const queryClient = createTestQueryClient();
     const { findByText, getByRole } = renderPage(queryClient);
-    const originalRow = await findByText('Observation');
+    const originalRow = await findByText('Site 10');
     const originalTable = getByRole('grid');
     let finishRefresh!: (value: typeof mockSubmission) => void;
     mockGetSubmissionRecordWithSecurity.mockReturnValueOnce(
@@ -221,10 +235,14 @@ describe('PortalSubmissionDetailPage', () => {
     expect(getByRole('grid')).toBe(originalTable);
   });
 
-  it('renders feature rows', async () => {
+  it("renders a column for each of the feature type's properties, as search does, and the type's total", async () => {
     const { findByText } = renderPage();
 
-    expect(await findByText('Observation')).toBeVisible();
+    expect(await findByText('Site 10')).toBeVisible();
+    expect(screen.getByRole('columnheader', { name: 'Site' })).toBeVisible();
+    expect(screen.queryByRole('columnheader', { name: 'ID' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('columnheader', { name: 'Feature Type' })).not.toBeInTheDocument();
+    expect(screen.getByText('Showing 1 of 12 row')).toBeVisible();
   });
 
   it('renders portal breadcrumbs with submission name', async () => {
@@ -248,7 +266,7 @@ describe('PortalSubmissionDetailPage', () => {
   it('navigates to portal feature page when row is clicked', async () => {
     const { findByText } = renderPage();
 
-    const row = await findByText('Observation');
+    const row = await findByText('Site 10');
     fireEvent.click(row.closest('.MuiDataGrid-row')!);
 
     await waitFor(() => {
@@ -269,7 +287,7 @@ describe('PortalSubmissionDetailPage', () => {
   it('shows the Features tab by default, without loading uploads', async () => {
     const { findByText, getByRole } = renderPage();
 
-    expect(await findByText('Observation')).toBeVisible();
+    expect(await findByText('Site 10')).toBeVisible();
     expect(getByRole('tab', { name: 'Features' })).toHaveAttribute('aria-selected', 'true');
     expect(mockListSubmissionUploads).not.toHaveBeenCalled();
   });
@@ -309,7 +327,7 @@ describe('PortalSubmissionDetailPage', () => {
   it('shows no secured banner when no features are secured', async () => {
     const { findByText, queryByText } = renderPage();
 
-    await findByText('Observation');
+    await findByText('Site 10');
 
     expect(queryByText('Some features are secured')).not.toBeInTheDocument();
   });

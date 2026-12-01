@@ -3,7 +3,7 @@ import { Operation } from 'express-openapi';
 import { SYSTEM_ROLE } from '../../../../../../constants/roles';
 import { getDBConnection } from '../../../../../../database/db';
 import { defaultErrorResponses } from '../../../../../../openapi/schemas/http-responses';
-import { paginationRequestQueryParamSchema } from '../../../../../../openapi/schemas/pagination';
+import { cursorPaginationRequestQueryParamSchema } from '../../../../../../openapi/schemas/pagination';
 import {
   featureTypeQueryParamSchema,
   SubmissionFeatureListResponseSchema
@@ -11,7 +11,7 @@ import {
 import { authorizeRequestHandler } from '../../../../../../request-handlers/security/authorization';
 import { SubmissionUploadService } from '../../../../../../services/upload/submission-upload-service';
 import { getLogger } from '../../../../../../utils/logger';
-import { makePaginationOptionsFromRequest } from '../../../../../../utils/pagination';
+import { makeCursorPaginationOptionsFromRequest } from '../../../../../../utils/pagination';
 
 const defaultLog = getLogger('paths/submission/{submissionId}/upload/{submissionUploadId}/feature');
 
@@ -53,12 +53,7 @@ GET.apiDoc = {
       required: true
     },
     featureTypeQueryParamSchema,
-    ...paginationRequestQueryParamSchema.filter((parameter) => parameter.name !== 'sort'),
-    {
-      in: 'query',
-      name: 'sort',
-      schema: { type: 'string', enum: ['submission_feature_id', 'feature_type_name'] }
-    }
+    ...cursorPaginationRequestQueryParamSchema
   ],
   responses: {
     200: {
@@ -74,7 +69,7 @@ GET.apiDoc = {
 };
 
 /**
- * Retrieves one page of an upload's features at any lifecycle stage, optionally of one feature type.
+ * Retrieves one page of an upload's features of one feature type at any lifecycle stage.
  *
  * @returns {RequestHandler}
  */
@@ -83,8 +78,8 @@ export function getSubmissionUploadFeatures(): RequestHandler {
     const connection = getDBConnection(req.keycloak_token!);
     const submissionId = Number(req.params.submissionId);
     const submissionUploadId = req.params.submissionUploadId;
-    const featureTypeName = req.query.feature_type as string | undefined;
-    const paginationOptions = makePaginationOptionsFromRequest(req);
+    const featureTypeName = req.query.feature_type as string;
+    const paginationOptions = makeCursorPaginationOptionsFromRequest(req);
 
     try {
       await connection.open();

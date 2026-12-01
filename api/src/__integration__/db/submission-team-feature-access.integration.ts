@@ -3,16 +3,22 @@ import { randomUUID } from 'crypto';
 import sinon from 'sinon';
 import SQL from 'sql-template-strings';
 import { defaultPoolConfig, getAPIUserDBConnection, IDBConnection, initDBPool } from '../../database/db';
+import { SubmissionFeaturePage } from '../../models/submission';
 import { TeamAuthorizationRepository } from '../../repositories/authorization/team-authorization-repository';
 import { SubmissionFeaturePropertyRepository } from '../../repositories/submission-feature-property-repository';
 import { SubmissionFeatureRepository } from '../../repositories/submission-feature-repository';
 import { SecurityScopeService } from '../../services/access-policy/security-scope-service';
+import { SubmissionFeatureClosureService } from '../../services/submission-feature-closure-service';
+import { SubmissionFeatureService } from '../../services/submission-feature-service';
 import { SubmissionService } from '../../services/submission-service';
+import { decodeSearchFeatureCursor } from '../../utils/pagination';
 import {
   createBlueprintFeatureTypeProperty,
   insertSubmissionFeaturePropertyFeature
 } from '../helpers/test-feature-property-helpers';
 import { createTestFeature } from '../helpers/test-submission-helpers';
+
+const PAGINATION = { limit: 25, sort: 'submission_feature_id', order: 'asc' as const };
 
 /**
  * A submission's team reads every feature of the submission by membership, whatever its lifecycle or security. The
@@ -109,28 +115,59 @@ describe('Submission team feature access (integration)', function () {
     const repository = new SubmissionFeatureRepository(connection);
     const ids = (rows: { submission_feature_id: number }[]) => rows.map((row) => row.submission_feature_id);
 
-    expect(ids(await repository.getSubmissionFeatures(submissionId, { lifecycle: 'current' }))).to.eql([
-      current.submissionFeatureId
-    ]);
-    expect(ids(await repository.getSubmissionFeatures(submissionId, { lifecycle: 'superseded' }))).to.eql([
-      superseded.submissionFeatureId
-    ]);
     expect(
-      ids(await repository.getSubmissionFeatures(submissionId, { lifecycle: 'all' })).sort((a, b) => a - b)
+      ids(
+        await repository.getSubmissionFeatures(
+          submissionId,
+          { lifecycle: 'current', featureTypeName: 'survey' },
+          PAGINATION
+        )
+      )
+    ).to.eql([current.submissionFeatureId]);
+    expect(
+      ids(
+        await repository.getSubmissionFeatures(
+          submissionId,
+          { lifecycle: 'superseded', featureTypeName: 'survey' },
+          PAGINATION
+        )
+      )
+    ).to.eql([superseded.submissionFeatureId]);
+    expect(
+      ids(
+        await repository.getSubmissionFeatures(
+          submissionId,
+          { lifecycle: 'all', featureTypeName: 'survey' },
+          PAGINATION
+        )
+      ).sort((a, b) => a - b)
     ).to.eql([current.submissionFeatureId, superseded.submissionFeatureId].sort((a, b) => a - b));
-    expect(await repository.getSubmissionFeaturesCount(submissionId, { lifecycle: 'current' })).to.equal(1);
 
-    expect(ids(await repository.getSubmissionUploadFeatures(submissionId, unreviewed.submissionUploadId, {}))).to.eql([
-      unreviewed.submissionFeatureId
-    ]);
-    expect(ids(await repository.getSubmissionUploadFeatures(submissionId, superseded.submissionUploadId, {}))).to.eql([
-      superseded.submissionFeatureId
-    ]);
+    expect(
+      ids(
+        await repository.getSubmissionUploadFeatures(
+          submissionId,
+          unreviewed.submissionUploadId,
+          { featureTypeName: 'survey' },
+          PAGINATION
+        )
+      )
+    ).to.eql([unreviewed.submissionFeatureId]);
+    expect(
+      ids(
+        await repository.getSubmissionUploadFeatures(
+          submissionId,
+          superseded.submissionUploadId,
+          { featureTypeName: 'survey' },
+          PAGINATION
+        )
+      )
+    ).to.eql([superseded.submissionFeatureId]);
   });
 
   it('filters each list and its count by feature type, and lists the types each list holds', async () => {
     const survey = await createFeature('survey');
-    const observation = await createFeature('observation');
+    const observation = await createFeature('species_observation');
     const unreviewed = await createFeature('animal');
 
     // Secured and without a policy grant: neither may hide a type from the team's lists.
@@ -148,40 +185,33 @@ describe('Submission team feature access (integration)', function () {
 
     const repository = new SubmissionFeatureRepository(connection);
     const ids = (rows: { submission_feature_id: number }[]) => rows.map((row) => row.submission_feature_id);
-    const observations = { lifecycle: 'current' as const, featureTypeName: 'observation' };
+    const observations = { lifecycle: 'current' as const, featureTypeName: 'species_observation' };
 
-    expect(ids(await repository.getSubmissionFeatures(submissionId, observations))).to.eql([
+    expect(ids(await repository.getSubmissionFeatures(submissionId, observations, PAGINATION))).to.eql([
       observation.submissionFeatureId
     ]);
-    expect(await repository.getSubmissionFeaturesCount(submissionId, observations)).to.equal(1);
-    expect(await repository.getSubmissionFeaturesCount(submissionId, { lifecycle: 'current' })).to.equal(2);
-    expect(
-      await repository.getSubmissionFeaturesCount(submissionId, { lifecycle: 'current', featureTypeName: 'animal' })
-    ).to.equal(0);
 
     // Published and current only: the unreviewed animal is not a type of the submission's list.
-    expect(await repository.getSubmissionFeatureTypes(submissionId, { lifecycle: 'current' })).to.eql([
-      { feature_type_name: 'observation' },
-      { feature_type_name: 'survey' }
+    expect(await repository.getSubmissionFeatureTypes(submissionId, 'current')).to.eql([
+      { feature_type_name: 'species_observation', count: 1 },
+      { feature_type_name: 'survey', count: 1 }
     ]);
 
     // Every lifecycle stage: the upload's list holds its published observation and its unreviewed animal.
     const uploadId = observation.submissionUploadId;
     expect(await repository.getSubmissionUploadFeatureTypes(submissionId, uploadId)).to.eql([
-      { feature_type_name: 'animal' },
-      { feature_type_name: 'observation' }
+      { feature_type_name: 'animal', count: 1 },
+      { feature_type_name: 'species_observation', count: 1 }
     ]);
     expect(
-      ids(await repository.getSubmissionUploadFeatures(submissionId, uploadId, { featureTypeName: 'animal' }))
+      ids(
+        await repository.getSubmissionUploadFeatures(submissionId, uploadId, { featureTypeName: 'animal' }, PAGINATION)
+      )
     ).to.eql([unreviewed.submissionFeatureId]);
-    expect(
-      await repository.getSubmissionUploadFeaturesCount(submissionId, uploadId, { featureTypeName: 'animal' })
-    ).to.equal(1);
-    expect(await repository.getSubmissionUploadFeaturesCount(submissionId, uploadId, {})).to.equal(2);
 
     expect(await repository.getSubmissionUploadFeatureTypes(submissionId + 100000, uploadId)).to.eql([]);
     expect(await repository.getSubmissionUploadFeatureTypes(submissionId, survey.submissionUploadId)).to.eql([
-      { feature_type_name: 'survey' }
+      { feature_type_name: 'survey', count: 1 }
     ]);
   });
 
@@ -235,11 +265,151 @@ describe('Submission team feature access (integration)', function () {
     await connection.sql(SQL`DELETE FROM team_security_scope WHERE team_id = ${teamId};`);
 
     const repository = new SubmissionFeatureRepository(connection);
-    const listed = await repository.getSubmissionFeatures(submissionId, { lifecycle: 'all' });
-    const uploadListed = await repository.getSubmissionUploadFeatures(submissionId, current.submissionUploadId, {});
+    const listed = await repository.getSubmissionFeatures(
+      submissionId,
+      { lifecycle: 'all', featureTypeName: 'survey' },
+      PAGINATION
+    );
+    const uploadListed = await repository.getSubmissionUploadFeatures(
+      submissionId,
+      current.submissionUploadId,
+      { featureTypeName: 'survey' },
+      PAGINATION
+    );
 
     expect(listed.map((row) => row.submission_feature_id)).to.eql([current.submissionFeatureId]);
     expect(uploadListed.map((row) => row.submission_feature_id)).to.eql([current.submissionFeatureId]);
+  });
+
+  it('pages features of one type forward and back through their cursors', async () => {
+    const created = [];
+    for (let index = 0; index < 5; index++) {
+      created.push((await createFeature()).submissionFeatureId);
+    }
+    await createFeature('animal');
+
+    const service = new SubmissionFeatureService(connection);
+    const filters = { lifecycle: 'current' as const, featureTypeName: 'survey' };
+    const read = async (order: 'asc' | 'desc', sort: string, cursor?: string | null) => {
+      const boundary = cursor ? decodeSearchFeatureCursor(cursor) : undefined;
+      return service.getSubmissionFeaturePage(submissionId, filters, { limit: 2, sort, order, boundary });
+    };
+    const ids = (page: SubmissionFeaturePage) => page.features.map((feature) => feature.submission_feature_id);
+
+    // Every fixture shares the transaction's creation date, so date sorting also proves the ID tie-breaker.
+    for (const sort of ['submission_feature_id', 'create_date']) {
+      for (const order of ['asc', 'desc'] as const) {
+        const expected = order === 'asc' ? created : [...created].reverse();
+        const first = await read(order, sort);
+        const second = await read(order, sort, first.pagination.next_cursor);
+        const third = await read(order, sort, second.pagination.next_cursor);
+        expect([...ids(first), ...ids(second), ...ids(third)]).to.eql(expected);
+        expect(first.pagination.previous_cursor).to.be.null;
+        expect(third.pagination.next_cursor).to.be.null;
+
+        const back = await read(order, sort, third.pagination.previous_cursor);
+        expect(ids(back)).to.eql(expected.slice(2, 4));
+        const start = await read(order, sort, back.pagination.previous_cursor);
+        expect(ids(start)).to.eql(expected.slice(0, 2));
+        expect(start.pagination.previous_cursor).to.be.null;
+      }
+    }
+  });
+
+  it('returns property values and columns, including references to unreviewed features', async () => {
+    const { blueprintFeatureTypePropertyId } = await createBlueprintFeatureTypeProperty(
+      connection,
+      'sample_period',
+      'sample_site'
+    );
+    const target = await createFeature('sample_site');
+    const source = await createFeature('sample_period');
+    await insertSubmissionFeaturePropertyFeature(
+      connection,
+      source.submissionFeatureId,
+      blueprintFeatureTypePropertyId,
+      target.submissionFeatureId
+    );
+    await connection.sql(SQL`
+      UPDATE submission_feature SET record_effective_date = NULL
+      WHERE submission_feature_id IN (${source.submissionFeatureId}, ${target.submissionFeatureId});
+    `);
+    const urn = await connection.sql<{ urn: string }>(SQL`
+      SELECT urn FROM submission_feature WHERE submission_feature_id = ${target.submissionFeatureId};
+    `);
+
+    const page = await new SubmissionFeatureService(connection).getSubmissionUploadFeaturePage(
+      submissionId,
+      source.submissionUploadId,
+      { featureTypeName: 'sample_period' },
+      PAGINATION
+    );
+
+    const names = page.properties.map((property) => property.name);
+    const values = Object.entries(page.features[0].properties);
+    expect(values).to.have.lengthOf(1);
+    expect(names).to.include(values[0][0]);
+    expect([values[0][1]].flat()).to.eql([{ urn: urn.rows[0].urn, label: urn.rows[0].urn }]);
+  });
+
+  it('reports the same security as the feature page, whatever the lifecycle', async () => {
+    const parent = await createFeature();
+    const unsecured = await createFeature();
+    const child = await createFeature();
+    const superseded = await createFeature();
+    const current = await createFeature();
+    await connection.sql(SQL`
+      UPDATE submission_feature
+      SET parent_submission_feature_id = ${parent.submissionFeatureId},
+          submission_upload_id = ${parent.submissionUploadId}
+      WHERE submission_feature_id = ${child.submissionFeatureId};
+    `);
+    await connection.sql(SQL`
+      UPDATE submission_feature
+      SET submission_upload_id = ${parent.submissionUploadId}
+      WHERE submission_feature_id IN (
+        ${unsecured.submissionFeatureId}, ${superseded.submissionFeatureId}, ${current.submissionFeatureId}
+      );
+    `);
+    await connection.sql(SQL`
+      UPDATE submission_feature
+      SET record_effective_date = NULL
+      WHERE submission_feature_id IN (
+        ${parent.submissionFeatureId}, ${child.submissionFeatureId}, ${unsecured.submissionFeatureId}
+      );
+    `);
+    await connection.sql(SQL`
+      UPDATE submission_feature
+      SET successor_submission_feature_id = ${current.submissionFeatureId}, record_end_date = now()
+      WHERE submission_feature_id = ${superseded.submissionFeatureId};
+    `);
+    await connection.sql(SQL`
+      INSERT INTO submission_feature_security (submission_feature_id, security_rule_id, record_effective_date)
+      SELECT feature_id, (SELECT security_rule_id FROM security_rule WHERE record_end_date IS NULL LIMIT 1), now()
+      FROM unnest(${[parent.submissionFeatureId, superseded.submissionFeatureId]}::integer[]) AS feature_id;
+    `);
+    const closureService = new SubmissionFeatureClosureService(connection);
+    await closureService.computeClosureForUpload(parent.submissionUploadId);
+
+    const repository = new SubmissionFeatureRepository(connection);
+    const rows = await repository.getSubmissionUploadFeatures(
+      submissionId,
+      parent.submissionUploadId,
+      { featureTypeName: 'survey' },
+      PAGINATION
+    );
+
+    expect(rows.map((row) => [row.submission_feature_id, row.is_secured])).to.eql([
+      [parent.submissionFeatureId, true],
+      [unsecured.submissionFeatureId, false],
+      [child.submissionFeatureId, true],
+      [superseded.submissionFeatureId, true],
+      [current.submissionFeatureId, false]
+    ]);
+    for (const row of rows) {
+      const feature = await repository.getSubmissionFeatureBySubmissionId(submissionId, row.submission_feature_id);
+      expect(row.is_secured).to.equal(feature.secured);
+    }
   });
 
   it("does not list another submission's features", async () => {
@@ -247,8 +417,21 @@ describe('Submission team feature access (integration)', function () {
     const repository = new SubmissionFeatureRepository(connection);
     const otherSubmissionId = submissionId + 100000;
 
-    expect(await repository.getSubmissionFeatures(otherSubmissionId, { lifecycle: 'all' })).to.eql([]);
-    expect(await repository.getSubmissionUploadFeatures(otherSubmissionId, current.submissionUploadId, {})).to.eql([]);
+    expect(
+      await repository.getSubmissionFeatures(
+        otherSubmissionId,
+        { lifecycle: 'all', featureTypeName: 'survey' },
+        PAGINATION
+      )
+    ).to.eql([]);
+    expect(
+      await repository.getSubmissionUploadFeatures(
+        otherSubmissionId,
+        current.submissionUploadId,
+        { featureTypeName: 'survey' },
+        PAGINATION
+      )
+    ).to.eql([]);
   });
 
   it("does not read a deleted upload's unreviewed features, and still reads published ones", async () => {

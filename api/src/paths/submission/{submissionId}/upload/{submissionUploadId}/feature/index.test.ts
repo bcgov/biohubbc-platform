@@ -36,15 +36,33 @@ describe('GET /api/submission/{submissionId}/upload/{submissionUploadId}/feature
   it("returns a page of the upload's features of the requested feature type", async () => {
     sinon.stub(db.dbDependencies, 'getDBConnection').returns(getMockDBConnection());
     const page = {
-      features: [{ submission_id: 7, submission_feature_id: 20, feature_type_name: 'observation', feature_type_id: 3 }],
-      pagination: { total: 1, current_page: 1, last_page: 1, per_page: 10, sort: undefined, order: undefined }
+      features: [
+        {
+          submission_id: 7,
+          submission_feature_id: 20,
+          uuid: '33333333-3333-4333-8333-333333333333',
+          feature_type_id: 3,
+          feature_type_name: 'survey',
+          properties: { name: 'North' },
+          is_secured: false,
+          create_date: '2026-01-01T00:00:00.000Z'
+        }
+      ],
+      properties: [],
+      pagination: {
+        limit: 10,
+        sort: 'relevancy_score',
+        order: 'desc' as const,
+        next_cursor: null,
+        previous_cursor: null
+      }
     };
     const pageStub = sinon.stub(SubmissionUploadService.prototype, 'getSubmissionUploadFeaturePage').resolves(page);
 
     const { mockReq, mockRes, mockNext } = getRequestHandlerMocks();
     mockReq.keycloak_token = {};
     mockReq.params = { submissionId: '7', submissionUploadId: 'upload-id' };
-    mockReq.query = { page: '1', limit: '10', feature_type: 'observation' };
+    mockReq.query = { limit: '10', feature_type: 'observation' };
 
     await index.getSubmissionUploadFeatures()(mockReq, mockRes, mockNext);
 
@@ -52,7 +70,7 @@ describe('GET /api/submission/{submissionId}/upload/{submissionUploadId}/feature
       7,
       'upload-id',
       { featureTypeName: 'observation' },
-      sinon.match({ page: 1, limit: 10 })
+      sinon.match({ limit: 10 })
     );
     expect(mockRes.statusValue).to.equal(200);
     expect(mockRes.jsonValue).to.eql(page);
@@ -64,7 +82,7 @@ describe('GET /api/submission/{submissionId}/upload/{submissionUploadId}/feature
     );
 
     expect(sorts.map(({ schema }) => schema)).to.eql([
-      { type: 'string', enum: ['submission_feature_id', 'feature_type_name'] }
+      { type: 'string', enum: ['relevancy_score', 'submission_feature_id', 'create_date'] }
     ]);
   });
 });

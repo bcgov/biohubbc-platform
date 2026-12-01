@@ -12,6 +12,7 @@
 import { expect } from 'chai';
 import SQL from 'sql-template-strings';
 import { defaultPoolConfig, getAPIUserDBConnection, IDBConnection, initDBPool } from '../../database/db';
+import { FeaturePropertyRepository } from '../../repositories/feature-property-repository';
 import { SearchFeatureRepository } from '../../repositories/search-feature-repository';
 import { SubmissionFeaturePropertyRepository } from '../../repositories/submission-feature-property-repository';
 import { BlueprintCompositionService } from '../../services/blueprint-composition-service';
@@ -415,7 +416,7 @@ describe('Indexed property value read paths (integration)', function () {
         featurePropertyId
       });
 
-      const columns = await searchRepository.getFeatureTypeProperties(featureTypeName);
+      const columns = await new FeaturePropertyRepository(connection).getFeatureTypeProperties(featureTypeName);
 
       expect(columns.map((column) => column.name)).to.include(name);
       // The draft copied every existing assignment, so each property is still one column.
@@ -427,7 +428,7 @@ describe('Indexed property value read paths (integration)', function () {
       const featureId = await createTestFeature(connection, submissionId, featureTypeName, {});
       await retireAssignment(await getBlueprintFeatureTypePropertyId(connection, featureId, 'comment'));
 
-      const columns = await searchRepository.getFeatureTypeProperties(featureTypeName);
+      const columns = await new FeaturePropertyRepository(connection).getFeatureTypeProperties(featureTypeName);
 
       expect(columns.map((column) => column.name)).to.include('comment');
     });

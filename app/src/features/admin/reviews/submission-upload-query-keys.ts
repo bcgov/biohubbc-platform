@@ -238,28 +238,28 @@ const featureTypes = (scope: ReconciliationFeatureScope, pagination: ApiPaginati
   [...featureTypesAll(scope), { pagination }] as const;
 
 /**
- * Key prefix of every page of an upload's raw feature data of one feature type for one reconciliation outcome.
+ * Key prefix of every page of an upload's features of one feature type for one reconciliation outcome.
  *
  * @param {ReconciliationFeatureScope} scope The upload and outcome.
  * @param {string} featureTypeName The feature type.
- * @returns The raw feature data key prefix.
+ * @returns The features key prefix.
  */
-const reconciliationFeatureDataAll = (scope: ReconciliationFeatureScope, featureTypeName: string) =>
+const reconciliationFeaturesAll = (scope: ReconciliationFeatureScope, featureTypeName: string) =>
   [...upload(scope), 'feature-data', { reconciliation: scope.reconciliation }, featureTypeName] as const;
 
 /**
- * Key of one page of an upload's raw feature data of one feature type for one reconciliation outcome.
+ * Key of one page of an upload's features of one feature type for one reconciliation outcome.
  *
  * @param {ReconciliationFeatureScope} scope The upload and outcome.
  * @param {string} featureTypeName The feature type.
- * @param {ApiPaginationRequestOptions} pagination The page and sort.
- * @returns The raw feature data key.
+ * @param {ApiCursorPaginationRequestOptions} pagination The page and sort.
+ * @returns The features key.
  */
-const reconciliationFeatureData = (
+const reconciliationFeatures = (
   scope: ReconciliationFeatureScope,
   featureTypeName: string,
-  pagination: ApiPaginationRequestOptions
-) => [...reconciliationFeatureDataAll(scope, featureTypeName), { pagination }] as const;
+  pagination: ApiCursorPaginationRequestOptions
+) => [...reconciliationFeaturesAll(scope, featureTypeName), { pagination }] as const;
 
 /**
  * Key unique feature-type property definitions across the entire upload.
@@ -296,6 +296,6 @@ export const submissionUploadQueryKeys = {
   reconciliationCounts,
   featureTypesAll,
   featureTypes,
-  reconciliationFeatureDataAll,
-  reconciliationFeatureData
+  reconciliationFeaturesAll,
+  reconciliationFeatures
 };

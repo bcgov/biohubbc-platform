@@ -121,38 +121,30 @@ describe('SubmissionService', () => {
   });
 
   describe('submission feature pages', () => {
-    const pagination: ApiPaginationOptions = { page: 2, limit: 10 };
+    it("returns the cursor page of the submission's published features in the lifecycle", async () => {
+      const filters = { lifecycle: 'superseded' as const, featureTypeName: 'survey' };
+      const pagination = { limit: 10, sort: 'submission_feature_id', order: 'asc' as const };
+      const page = {
+        features: [],
+        properties: [],
+        pagination: { ...pagination, next_cursor: null, previous_cursor: null }
+      };
+      const pageStub = sinon.stub(SubmissionFeatureService.prototype, 'getSubmissionFeaturePage').resolves(page);
 
-    it("returns a page of the submission's published features in the lifecycle with its total", async () => {
-      const features = [
-        {
-          submission_id: 7,
-          submission_feature_id: 20,
-          feature_type_name: 'observation',
-          feature_type_id: 3
-        }
-      ];
-      const listStub = sinon.stub(SubmissionFeatureService.prototype, 'getSubmissionFeatures').resolves(features);
-      const countStub = sinon.stub(SubmissionFeatureService.prototype, 'getSubmissionFeaturesCount').resolves(11);
+      const service = new SubmissionService(getMockDBConnection());
 
-      const filters = { lifecycle: 'superseded' as const, featureTypeName: 'observation' };
-
-      const page = await new SubmissionService(getMockDBConnection()).getSubmissionFeaturePage(7, filters, pagination);
-
-      expect(listStub).to.have.been.calledOnceWithExactly(7, filters, pagination);
-      expect(countStub).to.have.been.calledOnceWithExactly(7, filters);
-      expect(page.features).to.eql(features);
-      expect(page.pagination.total).to.equal(11);
+      expect(await service.getSubmissionFeaturePage(7, filters, pagination)).to.equal(page);
+      expect(pageStub).to.have.been.calledOnceWithExactly(7, filters, pagination);
     });
 
     it("returns the feature types of the submission's published current features", async () => {
-      const featureTypes = [{ feature_type_name: 'observation' }];
+      const featureTypes = [{ feature_type_name: 'survey', count: 2 }];
       const typesStub = sinon
         .stub(SubmissionFeatureService.prototype, 'getSubmissionFeatureTypes')
         .resolves(featureTypes);
 
       expect(await new SubmissionService(getMockDBConnection()).getSubmissionFeatureTypes(7)).to.eql(featureTypes);
-      expect(typesStub).to.have.been.calledOnceWithExactly(7, { lifecycle: 'current' });
+      expect(typesStub).to.have.been.calledOnceWithExactly(7, 'current');
     });
   });
 

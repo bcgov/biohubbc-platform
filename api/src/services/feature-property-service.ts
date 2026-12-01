@@ -1,5 +1,10 @@
 import { IDBConnection } from '../database/db';
-import { CreateFeatureProperty, FeatureProperty, UpdateFeatureProperty } from '../models/feature-property';
+import {
+  CreateFeatureProperty,
+  FeatureProperty,
+  SearchFeatureProperty,
+  UpdateFeatureProperty
+} from '../models/feature-property';
 import { FeaturePropertyRepository } from '../repositories/feature-property-repository';
 import { FeaturePropertyTypeRepository } from '../repositories/feature-property-type-repository';
 import { normalizeCase } from '../utils/normalize';
@@ -159,5 +164,22 @@ export class FeaturePropertyService extends DBService {
    */
   getAdminFeatureProperty(featurePropertyId: number): Promise<FeatureProperty> {
     return this.featurePropertyRepository.getAdminFeatureProperty(featurePropertyId);
+  }
+
+  /**
+   * Gets the property columns of the anchor feature type.
+   *
+   * Property definitions are type metadata, not search-result data. Keeping this query independent
+   * of the expression prevents the full expression from being evaluated once per typed value table.
+   * One column is returned per property ever assigned to the feature type, under any Blueprint at
+   * any lifecycle, so every value hydrated below has a column whatever Blueprint it was stored
+   * under. Retired definitions remain readable for previously indexed data. `allow_multiple` is true
+   * when any assignment of the property allows several values; the order is the earliest assignment sort, then display name.
+   *
+   * @param {string} anchorFeatureType - Target feature type returned by the search
+   * @return {Promise<SearchFeatureProperty[]>} Property columns of the anchor feature type.
+   */
+  async getFeatureTypeProperties(anchorFeatureType: string): Promise<SearchFeatureProperty[]> {
+    return this.featurePropertyRepository.getFeatureTypeProperties(anchorFeatureType);
   }
 }

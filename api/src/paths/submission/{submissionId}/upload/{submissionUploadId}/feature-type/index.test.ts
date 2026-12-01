@@ -36,7 +36,7 @@ describe('GET /api/submission/{submissionId}/upload/{submissionUploadId}/feature
 
   it("returns the upload's feature types", async () => {
     sinon.stub(db.dbDependencies, 'getDBConnection').returns(getMockDBConnection());
-    const featureTypes = [{ feature_type_name: 'observation' }];
+    const featureTypes = [{ feature_type_name: 'observation', count: 2 }];
     const typesStub = sinon
       .stub(SubmissionUploadService.prototype, 'getSubmissionUploadFeatureTypes')
       .resolves(featureTypes);

@@ -1,15 +1,6 @@
-import { Knex } from 'knex';
 import SQL from 'sql-template-strings';
-import { getKnex } from '../../database/db';
 import { CountResult } from '../../models/count';
-import {
-  ReconciliationCountRow,
-  ReconciliationCounts,
-  ReconciliationFeatureData,
-  ReconciliationFeatureDataFilters,
-  ReconciliationFeatureScope
-} from '../../models/reconciliation';
-import { ApiPaginationOptions } from '../../zod-schema/pagination';
+import { ReconciliationCountRow, ReconciliationCounts } from '../../models/reconciliation';
 import { BaseRepository } from '../base-repository';
 import { resolveSubmissionFeatureParentId } from '../sql-fragments';
 
@@ -257,82 +248,6 @@ export class SubmissionFeatureReconciliationRepository extends BaseRepository {
       counts[row.reconciliation] = row.count;
     }
     return counts;
-  }
-
-  /**
-   * Build the query for an upload's features with one reconciliation outcome, across the complete feature lifecycle.
-   *
-   * @param {Knex} knex Knex instance used to construct the query.
-   * @param {ReconciliationFeatureScope} scope Submission, upload, and outcome boundary.
-   * @param {ReconciliationFeatureDataFilters} filters Feature type of the features returned.
-   * @returns {Knex.QueryBuilder} Query over `submission_feature`, with nothing selected.
-   * @memberof SubmissionFeatureReconciliationRepository
-   */
-  private _getReconciliationFeaturesBaseQuery(
-    knex: Knex,
-    scope: ReconciliationFeatureScope,
-    filters: ReconciliationFeatureDataFilters
-  ) {
-    const baseQuery = knex('submission_feature')
-      .where('submission_id', scope.submissionId)
-      .where('submission_upload_id', scope.submissionUploadId)
-      .where('reconciliation', scope.reconciliation);
-
-    if (filters.featureTypeName !== undefined) {
-      baseQuery.whereIn(
-        'feature_type_id',
-        knex('feature_type').select('feature_type_id').where('name', filters.featureTypeName)
-      );
-    }
-
-    return baseQuery;
-  }
-
-  /**
-   * List one page of an upload's features with one reconciliation outcome and their raw submitted data, across the
-   * complete feature lifecycle.
-   *
-   * @param {ReconciliationFeatureScope} scope Submission, upload, and outcome boundary.
-   * @param {ReconciliationFeatureDataFilters} filters Feature type of the features returned.
-   * @param {ApiPaginationOptions} pagination Page size, offset and sort order.
-   * @returns {Promise<ReconciliationFeatureData[]>} One page of feature identifiers and raw jsonb data.
-   * @memberof SubmissionFeatureReconciliationRepository
-   */
-  async getReconciliationFeatureData(
-    scope: ReconciliationFeatureScope,
-    filters: ReconciliationFeatureDataFilters,
-    pagination: ApiPaginationOptions
-  ): Promise<ReconciliationFeatureData[]> {
-    const knex = getKnex();
-    const query = this._getReconciliationFeaturesBaseQuery(knex, scope, filters)
-      .select('submission_feature_id', 'data')
-      .orderBy('submission_feature_id', pagination.order ?? 'asc')
-      .limit(pagination.limit)
-      .offset((pagination.page - 1) * pagination.limit);
-
-    const response = await this.connection.knex(query, ReconciliationFeatureData);
-    return response.rows;
-  }
-
-  /**
-   * Count an upload's features with one reconciliation outcome, across the complete feature lifecycle.
-   *
-   * @param {ReconciliationFeatureScope} scope Submission, upload, and outcome boundary.
-   * @param {ReconciliationFeatureDataFilters} filters Feature type of the features counted.
-   * @returns {Promise<number>} Number of matching features.
-   * @memberof SubmissionFeatureReconciliationRepository
-   */
-  async getReconciliationFeatureDataCount(
-    scope: ReconciliationFeatureScope,
-    filters: ReconciliationFeatureDataFilters
-  ): Promise<number> {
-    const knex = getKnex();
-    const query = this._getReconciliationFeaturesBaseQuery(knex, scope, filters).select(
-      knex.raw('count(*)::integer as count')
-    );
-
-    const response = await this.connection.knex(query, CountResult);
-    return response.rows[0].count;
   }
 
   /**

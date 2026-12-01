@@ -2,23 +2,19 @@ import { RequestHandler } from 'express';
 import { Operation } from 'express-openapi';
 import { SYSTEM_ROLE } from '../../../../../../../../../constants/roles';
 import { getDBConnection } from '../../../../../../../../../database/db';
-import {
-  RECONCILIATION_FEATURE_DATA_SORT_COLUMNS,
-  ReconciliationFeatureDataFilters,
-  ReconciliationFeatureScope,
-  ReconciliationType
-} from '../../../../../../../../../models/reconciliation';
+import { ReconciliationType } from '../../../../../../../../../models/reconciliation';
+import { SubmissionUploadFeatureListFilters } from '../../../../../../../../../models/submission';
 import { defaultErrorResponses } from '../../../../../../../../../openapi/schemas/http-responses';
-import {
-  paginationRequestQueryParamSchema,
-  paginationResponseSchema
-} from '../../../../../../../../../openapi/schemas/pagination';
+import { cursorPaginationRequestQueryParamSchema } from '../../../../../../../../../openapi/schemas/pagination';
 import { reconciliationFeatureParameters } from '../../../../../../../../../openapi/schemas/reconciliation';
-import { featureTypeQueryParamSchema } from '../../../../../../../../../openapi/schemas/submission';
+import {
+  featureTypeQueryParamSchema,
+  SubmissionFeatureListResponseSchema
+} from '../../../../../../../../../openapi/schemas/submission';
 import { authorizeRequestHandler } from '../../../../../../../../../request-handlers/security/authorization';
-import { SubmissionUploadReconciliationService } from '../../../../../../../../../services/reconciliation/submission-upload-reconciliation-service';
+import { SubmissionUploadService } from '../../../../../../../../../services/upload/submission-upload-service';
 import { getLogger } from '../../../../../../../../../utils/logger';
-import { makePaginationOptionsFromRequest } from '../../../../../../../../../utils/pagination';
+import { makeCursorPaginationOptionsFromRequest } from '../../../../../../../../../utils/pagination';
 
 const defaultLog = getLogger(
   'paths/administrative/submission/{submissionId}/upload/{submissionUploadId}/reconciliation/{reconciliation}/features'
@@ -28,49 +24,25 @@ export const GET: Operation = [
   authorizeRequestHandler(() => ({
     and: [{ validSystemRoles: [SYSTEM_ROLE.SYSTEM_ADMIN], discriminator: 'SystemRole' }]
   })),
-  getReconciliationFeatureData()
+  getReconciliationFeatures()
 ];
 
 GET.apiDoc = {
   description:
-    'List the raw submitted jsonb data of the features with one stored reconciliation outcome in a submission upload, across the complete upload lifecycle, optionally of one feature type.',
+    'List the features of one feature type with one stored reconciliation outcome in a submission upload, with their indexed property values, across the complete upload lifecycle.',
   tags: ['admin'],
   security: [{ Bearer: [] }],
   parameters: [
     ...reconciliationFeatureParameters,
     featureTypeQueryParamSchema,
-    ...paginationRequestQueryParamSchema.filter((parameter) => parameter.name !== 'sort'),
-    {
-      in: 'query',
-      name: 'sort',
-      schema: { type: 'string', enum: RECONCILIATION_FEATURE_DATA_SORT_COLUMNS, default: 'submission_feature_id' }
-    }
+    ...cursorPaginationRequestQueryParamSchema
   ],
   responses: {
     200: {
-      description: 'A page of raw reconciliation feature data.',
+      description: 'A cursor page of reconciliation features.',
       content: {
         'application/json': {
-          schema: {
-            type: 'object',
-            required: ['features', 'pagination'],
-            additionalProperties: false,
-            properties: {
-              features: {
-                type: 'array',
-                items: {
-                  type: 'object',
-                  additionalProperties: false,
-                  required: ['submission_feature_id', 'data'],
-                  properties: {
-                    submission_feature_id: { type: 'integer', minimum: 1 },
-                    data: { type: 'object', description: 'Raw submitted feature jsonb.' }
-                  }
-                }
-              },
-              pagination: paginationResponseSchema
-            }
-          }
+          schema: SubmissionFeatureListResponseSchema
         }
       }
     },
@@ -79,31 +51,32 @@ GET.apiDoc = {
 };
 
 /**
- * List raw reconciliation feature data for system administrators.
+ * List reconciliation features for system administrators.
  *
  * @returns {RequestHandler} Handler with the standard transaction and connection lifecycle.
  */
-export function getReconciliationFeatureData(): RequestHandler {
+export function getReconciliationFeatures(): RequestHandler {
   return async (req, res) => {
     const connection = getDBConnection(req.keycloak_token);
 
     try {
       await connection.open();
-      const scope: ReconciliationFeatureScope = {
-        submissionId: Number(req.params.submissionId),
-        submissionUploadId: req.params.submissionUploadId,
+      const filters: SubmissionUploadFeatureListFilters = {
+        featureTypeName: req.query.feature_type as string,
         reconciliation: req.params.reconciliation as ReconciliationType
       };
-      const filters: ReconciliationFeatureDataFilters = {
-        featureTypeName: req.query.feature_type as string | undefined
-      };
-      const pagination = makePaginationOptionsFromRequest(req);
-      const service = new SubmissionUploadReconciliationService(connection);
-      const result = await service.getReconciliationFeatureData(scope, filters, pagination);
+      const pagination = makeCursorPaginationOptionsFromRequest(req);
+      const submissionUploadService = new SubmissionUploadService(connection);
+      const result = await submissionUploadService.getSubmissionUploadFeaturePage(
+        Number(req.params.submissionId),
+        req.params.submissionUploadId,
+        filters,
+        pagination
+      );
       await connection.commit();
       return res.status(200).json(result);
     } catch (error) {
-      defaultLog.error({ label: 'getReconciliationFeatureData', message: 'error', error });
+      defaultLog.error({ label: 'getReconciliationFeatures', message: 'error', error });
       await connection.rollback();
       throw error;
     } finally {

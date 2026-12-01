@@ -2,23 +2,24 @@ import Breadcrumbs from '@mui/material/Breadcrumbs';
 import Container from '@mui/material/Container';
 import Link from '@mui/material/Link';
 import Typography from '@mui/material/Typography';
-import { GridRowParams } from '@mui/x-data-grid';
 import { skipToken, useQuery } from '@tanstack/react-query';
 import { QueryErrorDialog } from 'components/dialog/QueryErrorDialog';
 import { PageHeader } from 'components/header/PageHeader';
-import { FeatureTypeFilterTabs } from 'components/tabs/FeatureTypeFilterTabs';
 import { TabGroup } from 'components/tabs/TabGroup';
 import { URL_PARAMS } from 'constants/query-params';
+import { useSearchPagination } from 'features/search/result/hooks/useSearchPagination';
+import { useSearchResultPagingSort } from 'features/search/result/hooks/useSearchResultPagingSort';
 import { SubmissionFeatureTable } from 'features/submissions/components/SubmissionFeatureTable';
-import { SubmissionFeatureRow } from 'features/submissions/components/SubmissionFeatureTable.interface';
 import { APIError } from 'hooks/api/useAxios';
 import { useApi } from 'hooks/useApi';
 import { useFeatureTypeTabs } from 'hooks/useFeatureTypeTabs';
-import { useServerPaginatedGridState } from 'hooks/useServerPaginatedGridState';
+import { FeatureTableRow } from 'interfaces/useSearchApi.interface';
+import { useMemo } from 'react';
 import { Link as RouterLink, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { toCursorPagination } from 'utils/pagination';
 import { keepPreviousDataWithin } from 'utils/query-client';
 import { submissionQueryKeys } from 'utils/query-keys/submission-query-keys';
-import { buildSubmissionFeaturePath, parseRouteId } from 'utils/routes';
+import { buildSubmissionPropertyValuePathResolvers, parseRouteId } from 'utils/routes';
 import { PortalSubmissionUploadAbout } from './content/PortalSubmissionUploadAbout';
 
 type PortalSubmissionUploadTab = 'features' | 'about';
@@ -63,7 +64,7 @@ export const PortalSubmissionUploadPage = () => {
         : ({ signal }) => api.submissions.getSubmissionUpload(submissionUuid, submissionUploadId, { signal })
   });
 
-  const featureGrid = useServerPaginatedGridState({ defaultSort: { field: 'submission_feature_id', sort: 'asc' } });
+  const { cursorPagination, setSearchParams: setPaginationParams } = useSearchPagination();
   const featureTypesQuery = useQuery({
     queryKey: submissionQueryKeys.uploadFeatureTypes(submissionId ?? 0, submissionUploadId ?? ''),
     queryFn:
@@ -71,7 +72,7 @@ export const PortalSubmissionUploadPage = () => {
         ? skipToken
         : ({ signal }) => api.submissions.getSubmissionUploadFeatureTypes(submissionId, submissionUploadId, { signal })
   });
-  const featureTypeTabs = useFeatureTypeTabs(featureTypesQuery.data?.feature_types, featureGrid);
+  const featureTypeTabs = useFeatureTypeTabs(featureTypesQuery.data?.feature_types);
   const activeFeatureType = featureTypeTabs.activeFeatureType;
   // Features are requested once the feature type is known, and each type keeps its own previous page while paging.
   const featuresQuery = useQuery({
@@ -79,7 +80,7 @@ export const PortalSubmissionUploadPage = () => {
       submissionId ?? 0,
       submissionUploadId ?? '',
       activeFeatureType ?? '',
-      featureGrid.apiPagination
+      cursorPagination
     ),
     queryFn:
       submissionId === null || !submissionUploadId || !activeFeatureType
@@ -89,13 +90,25 @@ export const PortalSubmissionUploadPage = () => {
               submissionId,
               submissionUploadId,
               { feature_type: activeFeatureType },
-              featureGrid.apiPagination,
+              cursorPagination,
               { signal }
             ),
     placeholderData: keepPreviousDataWithin(
       submissionQueryKeys.uploadFeaturesOfType(submissionId ?? 0, submissionUploadId ?? '', activeFeatureType ?? '')
     )
   });
+
+  const cursor = toCursorPagination(cursorPagination, featuresQuery.data?.pagination);
+  const { handlePageChange, handlePageSizeChange } = useSearchResultPagingSort({
+    cursor,
+    setSearchParams: setPaginationParams
+  });
+  // The feature page links back to the upload it was opened from.
+  const featureSearch = `?${new URLSearchParams({ [URL_PARAMS.UPLOAD]: submissionUploadId ?? '' })}`;
+  const pathResolvers = useMemo(
+    () => buildSubmissionPropertyValuePathResolvers('/portal/submission', featureSearch),
+    [featureSearch]
+  );
 
   const submissionErrorStatus = (submissionQuery.error as APIError | null)?.status;
   const featureTypesErrorStatus = (featureTypesQuery.error as APIError | null)?.status;
@@ -110,12 +123,8 @@ export const PortalSubmissionUploadPage = () => {
     return <Navigate to="/page-not-found" replace />;
   }
 
-  const handleRowClick = (params: GridRowParams<SubmissionFeatureRow>) => {
-    // The feature page links back to the upload it was opened from.
-    const search = new URLSearchParams({ [URL_PARAMS.UPLOAD]: submissionUploadId });
-    navigate(
-      buildSubmissionFeaturePath('/portal/submission', submissionId, params.row.submission_feature_id, `?${search}`)
-    );
+  const handleRowClick = (feature: FeatureTableRow) => {
+    navigate(pathResolvers.getSubmissionFeaturePath(submissionId, feature.submission_feature_id));
   };
 
   return (
@@ -165,15 +174,15 @@ export const PortalSubmissionUploadPage = () => {
       <Container maxWidth="lg" sx={{ py: 4 }}>
         {activeTab === 'features' && (
           <SubmissionFeatureTable
-            featureTypeTabs={<FeatureTypeFilterTabs {...featureTypeTabs} />}
-            rows={featuresQuery.data?.features ?? []}
-            rowCount={featuresQuery.data?.pagination.total ?? 0}
-            isLoading={featureTypesQuery.isLoading || (featuresQuery.isFetching && !featuresQuery.data)}
+            featureTypeTabs={featureTypeTabs}
+            page={featuresQuery.data}
+            isLoading={featureTypesQuery.isLoading || featuresQuery.isLoading}
+            cursor={cursor}
+            pathResolvers={pathResolvers}
+            noRowsMessage="No features found for this submission."
+            onPageChange={handlePageChange}
+            onPageSizeChange={handlePageSizeChange}
             onRowClick={handleRowClick}
-            paginationModel={featureGrid.paginationModel}
-            onPaginationModelChange={featureGrid.handlePaginationChange}
-            sortModel={featureGrid.sortModel}
-            onSortModelChange={featureGrid.handleSortChange}
           />
         )}
         {activeTab === 'about' && uploadQuery.data && <PortalSubmissionUploadAbout upload={uploadQuery.data} />}

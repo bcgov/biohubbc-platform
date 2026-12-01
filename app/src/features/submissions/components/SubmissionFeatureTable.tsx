@@ -1,53 +1,94 @@
-import { GridColDef } from '@mui/x-data-grid';
-import CustomDataGrid from 'components/data-grid/CustomDataGrid';
+import Box from '@mui/material/Box';
+import Divider from '@mui/material/Divider';
+import Typography from '@mui/material/Typography';
+import { LoadingGuard } from 'components/loading/LoadingGuard';
+import { SkeletonTable } from 'components/loading/SkeletonLoaders';
+import { CustomPagination } from 'components/pagination/CustomPagination';
 import { PageSection } from 'components/section/PageSection';
-import { SubmissionFeatureTableProps } from './SubmissionFeatureTable.interface';
+import { FeatureTypeFilterTabs } from 'components/tabs/FeatureTypeFilterTabs';
+import { SearchResultTableLayout } from 'features/search/result/layout/table/SearchResultTableLayout';
+import { IFeatureTypeTabsState } from 'hooks/useFeatureTypeTabs';
+import { FeatureTableRow } from 'interfaces/useSearchApi.interface';
+import { SubmissionFeaturesResponse } from 'interfaces/useSubmissionsApi.interface';
+import { ReactNode } from 'react';
+import { CursorPagination } from 'types/pagination';
+import { SubmissionPropertyValuePathResolvers } from 'utils/routes.interface';
+
+interface SubmissionFeatureTableProps {
+  /** Feature types the table holds and the selected one. */
+  featureTypeTabs: IFeatureTypeTabsState;
+  /** Page of features of the selected type, or undefined until one has loaded. */
+  page: SubmissionFeaturesResponse | undefined;
+  /** Whether there is no page to show yet. */
+  isLoading: boolean;
+  /** Cursor pagination state of the page. */
+  cursor: CursorPagination;
+  /** Link targets of property values. */
+  pathResolvers: SubmissionPropertyValuePathResolvers;
+  /** Message shown when there are no features. */
+  noRowsMessage: string;
+  /** Navigates to the supplied cursor position. */
+  onPageChange: (cursor: string) => void;
+  /** Applies a new row count per page. */
+  onPageSizeChange: (pageSize: number) => void;
+  /** Opens the selected feature. */
+  onRowClick?: (feature: FeatureTableRow) => void;
+  /** Actions shown beside the Features heading. */
+  headerContent?: ReactNode;
+}
 
 /**
- * Render paginated submission features of the selected feature type, beneath a tab for each feature type.
- * @param props Feature type tabs, feature rows, navigation, and server pagination controls.
- * @returns Feature table within its standard Features section.
+ * Renders one cursor page of features of the selected feature type in a Features section, with a tab for each feature
+ * type and a column for each of the selected type's properties, as search results show them.
+ *
+ * @param {SubmissionFeatureTableProps} props Feature type tabs, the page of features, and pagination controls.
+ * @returns {JSX.Element} Feature table within its Features section.
  */
-export const SubmissionFeatureTable = (props: SubmissionFeatureTableProps) => {
-  const {
-    featureTypeTabs,
-    rows,
-    rowCount,
-    isLoading,
-    onRowClick,
-    paginationModel,
-    onPaginationModelChange,
-    sortModel,
-    onSortModelChange,
-    headerContent
-  } = props;
-
-  const columns: GridColDef[] = [
-    { field: 'submission_feature_id', headerName: 'ID', width: 120, sortable: true },
-    { field: 'feature_type_name', headerName: 'Feature Type', flex: 1, sortable: true }
-  ];
+export const SubmissionFeatureTable = ({
+  featureTypeTabs,
+  page,
+  isLoading,
+  cursor,
+  pathResolvers,
+  noRowsMessage,
+  onPageChange,
+  onPageSizeChange,
+  onRowClick,
+  headerContent
+}: SubmissionFeatureTableProps) => {
+  const features = page?.features ?? [];
 
   return (
     <PageSection id="submission-features" headerContent={headerContent} label="Features">
-      {featureTypeTabs}
-      <CustomDataGrid
-        autoHeight
-        rows={rows}
-        rowCount={rowCount}
-        onRowClick={onRowClick}
-        disableRowSelectionOnClick
-        columns={columns}
-        getRowId={(row) => row.submission_feature_id}
-        loading={isLoading}
-        pageSizeOptions={[10, 25, 50]}
-        noRowsMessage="No features found for this submission."
-        paginationMode="server"
-        paginationModel={paginationModel}
-        onPaginationModelChange={onPaginationModelChange}
-        sortingMode="server"
-        sortModel={sortModel}
-        onSortModelChange={onSortModelChange}
-      />
+      <FeatureTypeFilterTabs {...featureTypeTabs} />
+      <LoadingGuard
+        isLoading={isLoading}
+        isLoadingFallback={<SkeletonTable />}
+        hasNoData={features.length === 0}
+        hasNoDataFallback={
+          <Box display="flex" justifyContent="center" alignItems="center" minHeight={300} p={2}>
+            <Typography variant="body2" color="text.secondary">
+              {noRowsMessage}
+            </Typography>
+          </Box>
+        }>
+        <SearchResultTableLayout
+          results={features}
+          featureTypeProperties={page?.properties ?? []}
+          pathResolvers={pathResolvers}
+          onClick={onRowClick}
+        />
+      </LoadingGuard>
+      <Divider />
+      <Box sx={{ px: 2, py: 1 }}>
+        <CustomPagination
+          cursor={cursor}
+          rowCount={features.length}
+          totalCount={featureTypeTabs.totalCount}
+          onPageChange={onPageChange}
+          onPageSizeChange={onPageSizeChange}
+        />
+      </Box>
     </PageSection>
   );
 };

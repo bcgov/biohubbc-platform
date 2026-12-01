@@ -109,44 +109,4 @@ describe('SubmissionFeatureReconciliationRepository', () => {
     expect(text).to.not.include('record_effective_date');
     expect(text).to.not.include('record_end_date');
   });
-
-  it('pages one outcome of an upload by feature id with its raw data, across the complete feature lifecycle', async () => {
-    const rows = [{ submission_feature_id: 5, data: { id: 'A', type: 'survey', properties: {} } }];
-    const knex = sinon.stub().resolves(mockQueryResult(rows, 1));
-    const repository = new SubmissionFeatureReconciliationRepository(getMockDBConnection({ knex }));
-
-    expect(
-      await repository.getReconciliationFeatureData(
-        { submissionId: 9, submissionUploadId: 'upload-id', reconciliation: 'modified' },
-        {},
-        { page: 3, limit: 10, order: 'desc' }
-      )
-    ).to.eql(rows);
-    const { sql, bindings } = knex.firstCall.args[0].toSQL();
-    expect(sql).to.include('"submission_feature_id", "data"');
-    expect(sql).to.include('order by "submission_feature_id" desc');
-    expect(sql).to.not.include('record_effective_date');
-    expect(sql).to.not.include('record_end_date');
-    expect(sql).to.not.include('feature_type');
-    expect(bindings).to.eql([9, 'upload-id', 'modified', 10, 20]);
-  });
-
-  it('limits both the page and its count to one feature type within the same upload and outcome', async () => {
-    const knex = sinon.stub().resolves(mockQueryResult([{ count: 3 }], 1));
-    const repository = new SubmissionFeatureReconciliationRepository(getMockDBConnection({ knex }));
-    const scope = { submissionId: 9, submissionUploadId: 'upload-id', reconciliation: 'modified' as const };
-    const filters = { featureTypeName: 'observation' };
-
-    await repository.getReconciliationFeatureData(scope, filters, { page: 1, limit: 10 });
-    expect(await repository.getReconciliationFeatureDataCount(scope, filters)).to.equal(3);
-
-    const page = knex.firstCall.args[0].toSQL();
-    const count = knex.secondCall.args[0].toSQL();
-    for (const { sql } of [page, count]) {
-      expect(sql).to.include('"feature_type_id" in (select "feature_type_id" from "feature_type" where "name" = ?)');
-      expect(sql).to.not.include('record_effective_date');
-    }
-    expect(page.bindings).to.eql([9, 'upload-id', 'modified', 'observation', 10]);
-    expect(count.bindings).to.eql([9, 'upload-id', 'modified', 'observation']);
-  });
 });

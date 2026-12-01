@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import type { SECURITY_APPLIED_STATUS } from '../repositories/security-repository';
-import { ApiPaginationResults } from '../zod-schema/pagination';
+import { ApiCursorPaginationResults, ApiPaginationResults } from '../zod-schema/pagination';
+import type { SearchFeatureProperty } from './feature-property';
+import type { ReconciliationType } from './reconciliation';
 
 export interface SubmissionFilters {
   search?: string;
@@ -50,37 +52,45 @@ export type SubmissionFeatureLifecycle = 'current' | 'superseded' | 'all';
 export interface SubmissionFeatureListFilters {
   /** `current` (not ended or superseded), `superseded` (ended or superseded), or `all` published features. */
   lifecycle: SubmissionFeatureLifecycle;
-  /** Name of the only feature type returned; every type when omitted. */
-  featureTypeName?: string;
+  /** Name of the feature type returned. */
+  featureTypeName: string;
 }
 
 /** Filters of an upload's feature list. */
 export interface SubmissionUploadFeatureListFilters {
-  /** Name of the only feature type returned; every type when omitted. */
-  featureTypeName?: string;
+  /** Name of the feature type returned. */
+  featureTypeName: string;
+  /** Reconciliation outcome of the features returned; every outcome when omitted. */
+  reconciliation?: ReconciliationType;
 }
 
-/** A feature type present in a submission's or an upload's feature list. */
-export const SubmissionFeatureTypeName = z.object({
-  feature_type_name: z.string()
+/** A feature type present in a submission's or an upload's feature list, and the number of its features there. */
+export const SubmissionFeatureTypeCount = z.object({
+  feature_type_name: z.string(),
+  count: z.number().int()
 });
 
-export type SubmissionFeatureTypeName = z.infer<typeof SubmissionFeatureTypeName>;
+export type SubmissionFeatureTypeCount = z.infer<typeof SubmissionFeatureTypeCount>;
 
-/** One of a submission's features, identified by id and type, as its team's feature lists show it. */
-export const SubmissionFeatureForReview = z.object({
+/** One of a submission's features with its indexed property values, as feature tables show it. */
+export const SubmissionFeatureTableRow = z.object({
   submission_id: z.number().int(),
   submission_feature_id: z.number().int(),
+  uuid: z.string(),
+  feature_type_id: z.number().int(),
   feature_type_name: z.string(),
-  feature_type_id: z.number().int()
+  properties: z.record(z.string(), z.unknown()),
+  is_secured: z.boolean(),
+  create_date: z.string()
 });
 
-export type SubmissionFeatureForReview = z.infer<typeof SubmissionFeatureForReview>;
+export type SubmissionFeatureTableRow = z.infer<typeof SubmissionFeatureTableRow>;
 
-/** One page of a submission's features, with its pagination totals. */
+/** One page of a submission's features of one type, with the type's property columns and adjacent-page cursors. */
 export interface SubmissionFeaturePage {
-  features: SubmissionFeatureForReview[];
-  pagination: ApiPaginationResults;
+  features: SubmissionFeatureTableRow[];
+  properties: SearchFeatureProperty[];
+  pagination: ApiCursorPaginationResults;
 }
 
 /** Submission owner and the requesting user's active contributor membership. */

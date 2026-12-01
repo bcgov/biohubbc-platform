@@ -4,7 +4,7 @@ import { SYSTEM_ROLE } from '../../../../constants/roles';
 import { getDBConnection } from '../../../../database/db';
 import { SubmissionFeatureLifecycle } from '../../../../models/submission';
 import { defaultErrorResponses } from '../../../../openapi/schemas/http-responses';
-import { paginationRequestQueryParamSchema } from '../../../../openapi/schemas/pagination';
+import { cursorPaginationRequestQueryParamSchema } from '../../../../openapi/schemas/pagination';
 import {
   featureTypeQueryParamSchema,
   SubmissionFeatureListResponseSchema
@@ -12,7 +12,7 @@ import {
 import { authorizeRequestHandler } from '../../../../request-handlers/security/authorization';
 import { SubmissionService } from '../../../../services/submission-service';
 import { getLogger } from '../../../../utils/logger';
-import { makePaginationOptionsFromRequest } from '../../../../utils/pagination';
+import { makeCursorPaginationOptionsFromRequest } from '../../../../utils/pagination';
 
 const defaultLog = getLogger('paths/submission/{submissionId}/feature');
 
@@ -55,12 +55,7 @@ GET.apiDoc = {
       schema: { type: 'string', enum: ['current', 'superseded', 'all'], default: 'current' }
     },
     featureTypeQueryParamSchema,
-    ...paginationRequestQueryParamSchema.filter((parameter) => parameter.name !== 'sort'),
-    {
-      in: 'query',
-      name: 'sort',
-      schema: { type: 'string', enum: ['submission_feature_id', 'feature_type_name'] }
-    }
+    ...cursorPaginationRequestQueryParamSchema
   ],
   responses: {
     200: {
@@ -76,7 +71,7 @@ GET.apiDoc = {
 };
 
 /**
- * Retrieves one page of the submission's published features in the requested lifecycle, optionally of one feature type.
+ * Retrieves one page of the submission's published features of one feature type in the requested lifecycle.
  *
  * @returns {RequestHandler}
  */
@@ -85,8 +80,8 @@ export function getSubmissionFeatures(): RequestHandler {
     const connection = getDBConnection(req.keycloak_token!);
     const submissionId = Number(req.params.submissionId);
     const lifecycle = (req.query.lifecycle ?? 'current') as SubmissionFeatureLifecycle;
-    const featureTypeName = req.query.feature_type as string | undefined;
-    const paginationOptions = makePaginationOptionsFromRequest(req);
+    const featureTypeName = req.query.feature_type as string;
+    const paginationOptions = makeCursorPaginationOptionsFromRequest(req);
 
     try {
       await connection.open();

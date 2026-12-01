@@ -8,6 +8,7 @@ import {
   CreateFeatureProperty,
   ExpressionPredicatePropertyMetadata,
   FeatureProperty,
+  SearchFeatureProperty,
   UpdateFeatureProperty
 } from '../models/feature-property';
 import { FeaturePropertyFilters } from '../services/feature-property-service.interface';
@@ -514,5 +515,57 @@ export class FeaturePropertyRepository extends BaseRepository {
     }
 
     return response.rows[0];
+  }
+
+  /**
+   * Gets the property columns of the anchor feature type.
+   *
+   * Property definitions are type metadata, not search-result data. Keeping this query independent
+   * of the expression prevents the full expression from being evaluated once per typed value table.
+   * One column is returned per property ever assigned to the feature type, under any Blueprint at
+   * any lifecycle, so every value hydrated below has a column whatever Blueprint it was stored
+   * under. Retired definitions remain readable for previously indexed data. `allow_multiple` is true
+   * when any assignment of the property allows several values; the order is the earliest assignment sort, then display name.
+   *
+   * @param {string} anchorFeatureType - Target feature type returned by the search
+   * @return {Promise<SearchFeatureProperty[]>} Property columns of the anchor feature type.
+   */
+  async getFeatureTypeProperties(anchorFeatureType: string): Promise<SearchFeatureProperty[]> {
+    const knex = getKnex();
+
+    const query = knex('feature_type as ft')
+      .select(
+        'fp.feature_property_id',
+        'fpt.feature_property_type_id',
+        'fp.name',
+        'fp.display_name',
+        'fp.description',
+        'fpt.name as type_name',
+        'fp.calculated_value',
+        knex.raw('BOOL_OR(bftp.allow_multiple) AS allow_multiple')
+      )
+      .join('blueprint_feature_type as bft', 'bft.feature_type_id', 'ft.feature_type_id')
+      .join(
+        'blueprint_feature_type_property as bftp',
+        'bftp.blueprint_feature_type_id',
+        'bft.blueprint_feature_type_id'
+      )
+      .join('feature_property as fp', 'fp.feature_property_id', 'bftp.feature_property_id')
+      .join('feature_property_type as fpt', 'fpt.feature_property_type_id', 'fp.feature_property_type_id')
+      .where('ft.name', anchorFeatureType)
+      .groupBy(
+        'fp.feature_property_id',
+        'fpt.feature_property_type_id',
+        'fp.name',
+        'fp.display_name',
+        'fp.description',
+        'fpt.name',
+        'fp.calculated_value'
+      )
+      .orderByRaw('MIN(bftp.sort) ASC NULLS LAST')
+      .orderBy('fp.display_name', 'asc');
+    const response = await this.connection.knex(query, SearchFeatureProperty);
+
+    return response.rows;
   }
 }
