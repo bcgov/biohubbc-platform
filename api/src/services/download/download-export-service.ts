@@ -177,6 +177,60 @@ export class DownloadExportService extends DBService {
   }
 
   /**
+   * Create the first export of a version as it materializes: one CSV per materialized feature type, at the default
+   * part size.
+   *
+   * Runs before anyone requests an export, so the client's Export action can download this export without waiting for
+   * a build. Does nothing for a version that materialized no feature types, which has nothing to export, or whose
+   * artifacts already exist.
+   *
+   * @param {string} downloadId - The parent download ID.
+   * @param {string} downloadVersionId - The version whose standard export is built.
+   * @return {Promise<void>} Resolves once the export is created and its build queued.
+   * @memberof DownloadExportService
+   */
+  async ensureFirstDownloadVersionExport(downloadId: string, downloadVersionId: string): Promise<void> {
+    const featureTypes = await this.listMaterializedFeatureTypes(downloadId, downloadVersionId);
+
+    if (featureTypes.size === 0) {
+      return;
+    }
+
+    const normalized = canonicalizeExportConfig({
+      version: 1,
+      export_type: 'csv',
+      mode: 'per_feature_type',
+      feature_types: [...featureTypes],
+      merge_steps: []
+    });
+    const configHash = computeConfigHash(normalized);
+
+    const { group, shouldEnqueue } = await this.resolveOrCreateActiveExportArtifactGroup(
+      downloadVersionId,
+      normalized,
+      configHash,
+      DEFAULT_MAX_PART_SIZE_BYTES,
+      EXPORTER_VERSION
+    );
+
+    if (!shouldEnqueue) {
+      return;
+    }
+
+    await this.downloadVersionExportRepository.createDownloadVersionExport({
+      download_version_id: downloadVersionId,
+      format: 'csv',
+      mode: normalized.mode,
+      max_part_size_bytes: DEFAULT_MAX_PART_SIZE_BYTES,
+      download_version_export_artifact_group_id: group.download_version_export_artifact_group_id
+    });
+
+    await DownloadExportService.dependencies.publishProcessDownloadVersionExportJob(this.connection, {
+      downloadVersionExportArtifactGroupId: group.download_version_export_artifact_group_id
+    });
+  }
+
+  /**
    * Resolve the active artifact group for an export recipe, materializing one when none is usable.
    *
    * Groups are keyed on the canonical `configHash` (with version, max_part_size_bytes,
