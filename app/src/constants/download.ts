@@ -8,6 +8,12 @@ export const DOWNLOAD_BASE_PATH = '/download';
 /** Base route of the Portal download pages, for downloads shared with the user's teams. */
 export const PORTAL_DOWNLOAD_BASE_PATH = '/portal/download';
 
+/** Time between checks of a download version or export that is still being built. */
+export const DOWNLOAD_BUILD_POLL_INTERVAL_MS = 5000;
+
+/** How long a download version or export that is still being built keeps being checked before the checks stop. */
+export const DOWNLOAD_BUILD_POLL_TIMEOUT_MS = 30000;
+
 type DownloadStatusChipProps = { color: ChipProps['color']; label: string };
 
 export const DOWNLOAD_STATUS_CHIP_PROPS: Record<DownloadRecord['download_status'], DownloadStatusChipProps> = {

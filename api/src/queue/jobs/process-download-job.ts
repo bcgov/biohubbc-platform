@@ -4,6 +4,7 @@ import { getAPIUserDBConnection } from '../../database/db';
 import { DownloadStatusEnum } from '../../models/download-status';
 import { DownloadRepository } from '../../repositories/download/download-repository';
 import { DownloadVersionRepository } from '../../repositories/download/download-version-repository';
+import { DownloadExportService } from '../../services/download/download-export-service';
 import { DownloadPipelineService } from '../../services/download/download-pipeline-service';
 import { getLogger } from '../../utils/logger';
 import { withConnection } from '../with-connection';
@@ -27,7 +28,7 @@ export interface IProcessDownloadJobData {
  * Parquet files on S3.
  *
  * Shape: terminal guard → start-status guard → transition-to-processing →
- * per-type Parquet write → transition-to-ready.
+ * per-type Parquet write → transition-to-ready, which also creates the version's first CSV export.
  *
  * The upfront status guard keeps spurious retries quiet (pg-boss re-firing a
  * completed job hits the terminal branch and exits silently, no throw, no
@@ -141,6 +142,9 @@ export const processDownloadJobHandler: PgBoss.WorkHandler<IProcessDownloadJobDa
           [DownloadStatusEnum.PROCESSING],
           { featureCount: totalFeatureCount }
         );
+
+        // Queued with the READY transition, so a ready version always has its first CSV export built or on the way.
+        await new DownloadExportService(connection).ensureFirstDownloadVersionExport(downloadId, downloadVersionId);
       });
 
       defaultLog.info({
