@@ -11,12 +11,18 @@ import { DownloadDeadEndCard } from './components/DownloadDeadEndCard';
 import { DownloadPageHeader } from './components/header/DownloadPageHeader';
 import { DownloadVersionsTable } from './components/table/DownloadVersionsTable';
 
+interface DownloadPageProps {
+  /** Base route the page is served under, either the open or the Portal download route. */
+  basePath: string;
+}
+
 /**
  * Download page with the download's version table.
  *
+ * @param {DownloadPageProps} props - Base route used for the page's links and breadcrumbs.
  * @return {JSX.Element} The download page, loading state, or unavailable state.
  */
-export const DownloadPage = () => {
+export const DownloadPage = ({ basePath }: DownloadPageProps) => {
   const { downloadId } = useParams<{ downloadId: string }>();
   const api = useApi();
   const downloadQuery = useQuery({
@@ -34,12 +40,14 @@ export const DownloadPage = () => {
   return (
     <>
       <QueryErrorDialog error={downloadQuery.error} label="download" />
-      <LoadingGuard isLoading={downloadQuery.isFetching && !download} isLoadingFallback={<SkeletonPage />}>
+      <LoadingGuard
+        isLoading={downloadQuery.isFetching && !download}
+        isLoadingFallback={<SkeletonPage maxWidth="lg" />}>
         {download ? (
           <>
-            <DownloadPageHeader download={download} />
-            <Container maxWidth="xl" sx={{ py: 4, px: 3 }}>
-              <DownloadVersionsTable downloadId={download.download_id} />
+            <DownloadPageHeader download={download} basePath={basePath} />
+            <Container maxWidth="lg" sx={{ py: 4, px: 3 }}>
+              <DownloadVersionsTable downloadId={download.download_id} basePath={basePath} />
             </Container>
           </>
         ) : null}

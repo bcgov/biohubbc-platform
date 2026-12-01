@@ -4,11 +4,17 @@ import { ApiConflictError, ApiGeneralError, ApiNotFoundError } from '../../error
 import { HTTP400, HTTP409 } from '../../errors/http-error';
 import { Blueprint } from '../../models/blueprint';
 import {
+  SubmissionFeaturePage,
+  SubmissionFeatureTypeName,
+  SubmissionUploadFeatureListFilters
+} from '../../models/submission';
+import {
   AdminSubmissionUpload,
   AdminSubmissionUploadListFilters,
   AdminSubmissionUploadListResponse,
   AdminSubmissionUploadsResponse,
   CreateSubmissionUpload,
+  SubmissionTeamUploadsResponse,
   SubmissionUpload,
   SubmissionUploadFilters,
   SubmissionUploadScope,
@@ -106,6 +112,35 @@ export class SubmissionUploadService extends DBService {
     const total = await this.submissionUploadRepository.countAdminSubmissionUploads(submissionId);
 
     return { uploads, pagination: makePaginationResponse(total, pagination) };
+  }
+
+  /**
+   * Retrieve a bounded page of a submission's active uploads for members of the submission's team.
+   *
+   * Each upload carries only its identifier, status, decision and creation date; the reviewer comment, ticket and
+   * uploader details of the administrative list are left out.
+   *
+   * @param {string} submissionUuid Submission whose uploads are listed.
+   * @param {ApiPaginationOptions} pagination Validated pagination and sorting options.
+   * @returns {Promise<SubmissionTeamUploadsResponse>} Uploads and pagination totals, including empty pages.
+   * @throws {ApiNotFoundError} If no submission has the UUID.
+   * @memberof SubmissionUploadService
+   */
+  async listSubmissionUploadsBySubmissionUuid(
+    submissionUuid: string,
+    pagination: ApiPaginationOptions
+  ): Promise<SubmissionTeamUploadsResponse> {
+    const { submission_id: submissionId } = await this.submissionService.getSubmissionIdByUUID(submissionUuid);
+    const page = await this.listAdminSubmissionUploads(submissionId, pagination);
+
+    const uploads = page.uploads.map((upload) => ({
+      submission_upload_id: upload.submission_upload_id,
+      status: upload.status,
+      decision: upload.decision,
+      create_date: upload.create_date
+    }));
+
+    return { uploads, pagination: page.pagination };
   }
 
   /**
@@ -315,6 +350,62 @@ export class SubmissionUploadService extends DBService {
    */
   async getSubmissionUploadBySubmissionId(submissionId: number, submissionUploadId: string): Promise<SubmissionUpload> {
     return this.submissionUploadRepository.getSubmissionUploadBySubmissionId(submissionId, submissionUploadId);
+  }
+
+  /**
+   * Get one page of an upload's features at any lifecycle stage (unreviewed, current or superseded), with the total.
+   *
+   * Security does not filter the list: the route authorizes the caller for the whole submission.
+   *
+   * @param {number} submissionId Submission the upload belongs to.
+   * @param {string} submissionUploadId Upload whose features are returned.
+   * @param {SubmissionUploadFeatureListFilters} filters Feature type of the features returned.
+   * @param {ApiPaginationOptions} pagination Page, page size and sort.
+   * @returns {Promise<SubmissionFeaturePage>} The page of the upload's features and its pagination totals.
+   * @throws {ApiNotFoundError} If the submission has no active upload with the ID.
+   * @memberof SubmissionUploadService
+   */
+  async getSubmissionUploadFeaturePage(
+    submissionId: number,
+    submissionUploadId: string,
+    filters: SubmissionUploadFeatureListFilters,
+    pagination: ApiPaginationOptions
+  ): Promise<SubmissionFeaturePage> {
+    await this.getSubmissionUploadBySubmissionId(submissionId, submissionUploadId);
+
+    const features = await this.submissionFeatureService.getSubmissionUploadFeatures(
+      submissionId,
+      submissionUploadId,
+      filters,
+      pagination
+    );
+    const total = await this.submissionFeatureService.getSubmissionUploadFeaturesCount(
+      submissionId,
+      submissionUploadId,
+      filters
+    );
+
+    return { features, pagination: makePaginationResponse(total, pagination) };
+  }
+
+  /**
+   * Get the feature types of an upload's features at any lifecycle stage (unreviewed, current or superseded).
+   *
+   * Security does not filter the list: the route authorizes the caller for the whole submission.
+   *
+   * @param {number} submissionId Submission the upload belongs to.
+   * @param {string} submissionUploadId Upload whose feature types are returned.
+   * @returns {Promise<SubmissionFeatureTypeName[]>} The feature types, ordered by name.
+   * @throws {ApiNotFoundError} If the submission has no active upload with the ID.
+   * @memberof SubmissionUploadService
+   */
+  async getSubmissionUploadFeatureTypes(
+    submissionId: number,
+    submissionUploadId: string
+  ): Promise<SubmissionFeatureTypeName[]> {
+    await this.getSubmissionUploadBySubmissionId(submissionId, submissionUploadId);
+
+    return this.submissionFeatureService.getSubmissionUploadFeatureTypes(submissionId, submissionUploadId);
   }
 
   /**

@@ -1,3 +1,4 @@
+import Box from '@mui/material/Box';
 import { LoadingGuard } from 'components/loading/LoadingGuard';
 import { URL_PARAMS } from 'constants/query-params';
 import { SEARCH_RESULT_VIEW, SEARCH_RESULT_VIEW_OPTIONS } from 'constants/search';
@@ -7,8 +8,12 @@ import { useCodesQuery } from 'hooks/useCodesQuery';
 import { useMemo, useState } from 'react';
 import { Navigate, useLocation, useParams } from 'react-router';
 import { PageTitle } from 'utils/RouteWithMeta';
-import { buildSubmissionPropertyValuePathResolvers, getSearchFeatureTypeRouteConfig } from 'utils/routes';
-import { buildSearchFeatureTypeLinks } from '../utils/search-feature-type-links';
+import {
+  buildFeatureSearchString,
+  buildPublicPropertyValuePathResolvers,
+  getSearchFeatureTypeRouteConfig
+} from 'utils/routes';
+import { buildAllSearchFeatureTypeLinks } from '../utils/search-feature-type-links';
 import { SearchResultPanel } from './content/SearchResultPanel';
 import { SearchResultMapContainer } from './layout/map/SearchResultMapContainer';
 import { SearchResultSecuredAlert } from './content/SearchResultSecuredAlert';
@@ -19,9 +24,7 @@ import { useSearchResultExpression } from './hooks/useSearchResultExpression';
 import { useSearchResultNavigation } from './hooks/useSearchResultNavigation';
 import { useSearchResultPagingSort } from './hooks/useSearchResultPagingSort';
 import { useSearchResults } from './hooks/useSearchResults';
-import { ResultPageContainer } from './layout/ResultPageContainer';
-import { CreateDownloadDialog } from './sidebar/download/CreateDownloadDialog';
-import { DownloadSidebar } from './sidebar/download/DownloadSidebar';
+import { CreateDownloadDialog } from './dialog/CreateDownloadDialog';
 
 /**
  * Route-level coordinator for `/search/:featureType` result pages.
@@ -40,13 +43,11 @@ export const SearchResultPage = () => {
 
   const routeConfig = getSearchFeatureTypeRouteConfig(featureType, codesQuery.data?.feature_type_with_properties);
   const featureTypeLinks = useMemo(
-    () => buildSearchFeatureTypeLinks(codesQuery.data?.feature_type_with_properties),
+    () => buildAllSearchFeatureTypeLinks(codesQuery.data?.feature_type_with_properties),
     [codesQuery.data?.feature_type_with_properties]
   );
-  const pathResolvers = useMemo(
-    () => buildSubmissionPropertyValuePathResolvers('/submission', location.search),
-    [location.search]
-  );
+  const featureSearch = buildFeatureSearchString(location.search, routeConfig?.featureTypeName);
+  const pathResolvers = useMemo(() => buildPublicPropertyValuePathResolvers(featureSearch), [featureSearch]);
   const { expressionTree, handleExpressionApply } = useSearchResultExpression();
   const {
     rows,
@@ -61,9 +62,8 @@ export const SearchResultPage = () => {
   } = useSearchResults(routeConfig?.featureTypeName, Boolean(routeConfig), expressionTree);
   const { activeSort, sortOptions, handleSortChange, handlePageChange, handlePageSizeChange } =
     useSearchResultPagingSort({ cursor, setSearchParams });
-  const { handleResultClick, handleFeatureTypeTabChange } = useSearchResultNavigation(featureTypeLinks);
+  const { handleResultClick, handleFeatureTypeTabChange } = useSearchResultNavigation(featureTypeLinks, featureSearch);
   const {
-    downloadView,
     isCreateDownloadDialogOpen,
     isSubmittingDownload,
     handleOpenCreateDownload,
@@ -85,7 +85,7 @@ export const SearchResultPage = () => {
   if (routeConfig) {
     return (
       <LoadingGuard>
-        <ResultPageContainer rightSidebarTitle={downloadView} rightSidebar={<DownloadSidebar />}>
+        <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
           <SearchResultPageHeader
             activeFeatureType={routeConfig.featureTypeName}
             featureTypeLinks={featureTypeLinks}
@@ -112,7 +112,6 @@ export const SearchResultPage = () => {
             activeSort={activeSort}
             view={view}
             viewOptions={SEARCH_RESULT_VIEW_OPTIONS}
-            isCreateDownloadDisabled={isSubmittingDownload || isLoading || totalCount === undefined}
             onCreateDownloadClick={handleOpenCreateDownload}
             onSortChange={handleSortChange}
             onViewChange={setView}
@@ -145,7 +144,7 @@ export const SearchResultPage = () => {
             onCancel={handleCancelCreateDataRequest}
             onSave={handleCreateDataRequest}
           />
-        </ResultPageContainer>
+        </Box>
       </LoadingGuard>
     );
   }

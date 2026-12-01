@@ -17,6 +17,7 @@ import { DownloadArtifactInfo } from '../../models/download';
 import { DownloadStatusEnum } from '../../models/download-status';
 import { CreateDownloadVersionExportRequest } from '../../models/download-version-export';
 import { DownloadVersionExportArtifactWithFile } from '../../models/download-version-export-artifact';
+import { DownloadVersionExportArtifactGroupRecord } from '../../models/download-version-export-artifact-group';
 import { DownloadVersionExportRepository } from '../../repositories/download/download-version-export-repository';
 import { DownloadVersionRepository } from '../../repositories/download/download-version-repository';
 import { CsvPropertyDefinition } from '../../utils/csv-utils';
@@ -80,12 +81,108 @@ const validPerTypeRequest = (): CreateDownloadVersionExportRequest => ({
   version: 1,
   export_type: 'csv',
   mode: 'per_feature_type',
-  feature_types: ['observation']
+  feature_types: ['observation'],
+  merge_steps: []
 });
 
 describe('DownloadExportService', () => {
   afterEach(() => {
     sinon.restore();
+  });
+
+  describe('ensureFirstDownloadVersionExport', () => {
+    const stubGroups = (...groups: (DownloadVersionExportArtifactGroupRecord | null)[]) => {
+      const find = sinon.stub(DownloadVersionExportRepository.prototype, 'findActiveExportArtifactGroup');
+      groups.forEach((group, index) => find.onCall(index).resolves(group));
+      return {
+        find,
+        create: sinon.stub(DownloadVersionExportRepository.prototype, 'createExportArtifactGroup').resolves(true),
+        createExport: sinon.stub(DownloadVersionExportRepository.prototype, 'createDownloadVersionExport'),
+        publish: sinon
+          .stub(DownloadExportService.dependencies, 'publishProcessDownloadVersionExportJob')
+          .resolves({ status: 'published', jobId: 'job-id' })
+      };
+    };
+    const pendingGroup = () =>
+      createMockExportArtifactGroup({
+        download_version_export_artifact_group_id: GROUP_ID,
+        status: DownloadStatusEnum.PENDING
+      });
+    const stubArtifacts = (...featureTypes: string[]) =>
+      sinon
+        .stub(DownloadVersionRepository.prototype, 'listDownloadVersionArtifacts')
+        .resolves(featureTypes.map(parquetArtifact));
+
+    it('creates the first export and queues its one build on its own connection', async () => {
+      stubArtifacts('sample', 'observation');
+      const { create, createExport, publish } = stubGroups(null, pendingGroup());
+      const connection = getMockDBConnection();
+
+      await new DownloadExportService(connection).ensureFirstDownloadVersionExport(DOWNLOAD_ID, VERSION_ID);
+
+      expect(create.firstCall.args[0]).to.deep.include({
+        downloadVersionId: VERSION_ID,
+        maxPartSizeBytes: DEFAULT_MAX_PART_SIZE_BYTES
+      });
+      expect(create.firstCall.args[0].config.feature_types).to.eql(['observation', 'sample']);
+      expect(publish).to.have.been.calledOnceWithExactly(connection, {
+        downloadVersionExportArtifactGroupId: GROUP_ID
+      });
+      expect(createExport).to.have.been.calledOnceWithExactly({
+        download_version_id: VERSION_ID,
+        format: 'csv',
+        mode: 'per_feature_type',
+        max_part_size_bytes: DEFAULT_MAX_PART_SIZE_BYTES,
+        download_version_export_artifact_group_id: GROUP_ID
+      });
+    });
+
+    it('builds the same artifacts the Export action requests', async () => {
+      stubArtifacts('sample', 'observation');
+      stubReadyVersion();
+      sinon.stub(DownloadService.prototype, 'getAuthorizedDownload').resolves(readyDownload());
+      sinon.stub(DownloadExportPipelineService.prototype, 'readSchemaLookup').resolves(
+        new Map<string, CsvPropertyDefinition[]>([
+          ['observation', []],
+          ['sample', []]
+        ])
+      );
+      const { find, createExport, publish } = stubGroups(null, pendingGroup(), pendingGroup());
+      createExport.resolves(createMockDownloadVersionExport());
+      const service = new DownloadExportService(getMockDBConnection());
+
+      await service.ensureFirstDownloadVersionExport(DOWNLOAD_ID, VERSION_ID);
+      // The client lists types in whatever order the API returned them.
+      const request = { ...validPerTypeRequest(), feature_types: ['sample', 'observation'] };
+      await service.createDownloadVersionExport(DOWNLOAD_ID, SYSTEM_USER_ID, request, getMockDBConnection());
+
+      expect(find.thirdCall.args).to.eql(find.firstCall.args);
+      expect(publish).to.have.been.calledOnce;
+    });
+
+    it('queues nothing when the export is already built or being built', async () => {
+      stubArtifacts('observation');
+      const { create, createExport, publish } = stubGroups(pendingGroup());
+
+      const service = new DownloadExportService(getMockDBConnection());
+      await service.ensureFirstDownloadVersionExport(DOWNLOAD_ID, VERSION_ID);
+
+      expect(createExport).not.to.have.been.called;
+      expect(create).not.to.have.been.called;
+      expect(publish).not.to.have.been.called;
+    });
+
+    it('queues nothing for a version with no feature types', async () => {
+      stubArtifacts();
+      const { find, create, publish } = stubGroups();
+
+      const service = new DownloadExportService(getMockDBConnection());
+      await service.ensureFirstDownloadVersionExport(DOWNLOAD_ID, VERSION_ID);
+
+      expect(find).not.to.have.been.called;
+      expect(create).not.to.have.been.called;
+      expect(publish).not.to.have.been.called;
+    });
   });
 
   describe('createDownloadVersionExport', () => {
@@ -532,6 +629,7 @@ describe('DownloadExportService', () => {
             DOWNLOAD_ID,
             SYSTEM_USER_ID,
             {
+              download_version_id: VERSION_ID,
               version: 1,
               export_type: 'csv',
               mode: 'denormalized',

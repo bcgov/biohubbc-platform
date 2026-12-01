@@ -10,14 +10,15 @@ import { ISubmissionFeature } from 'interfaces/useFeaturesApi.interface';
 import { PropsWithChildren } from 'react';
 import { Link as RouterLink } from 'react-router-dom';
 import { SubmissionFeatureMap } from './map/SubmissionFeatureMap';
+import { CreateSubmissionFeatureTileSession } from './map/useSubmissionFeatureTileSession';
 
 interface SubmissionFeatureDetailContentProps {
   /** Submission feature displayed by the page. */
   feature: ISubmissionFeature;
-  /** Base route used to link to the feature's submission and its features. */
-  submissionDetailBasePath: string;
-  /** Query string preserved when navigating to the current feature. */
-  queryString?: string;
+  /** Builds the detail page path of another feature, used to link to the current version of this one. */
+  getFeaturePath: (submissionFeatureId: number) => string;
+  /** Requests the feature's map tile session from the endpoint that serves the page. */
+  createTileSession: CreateSubmissionFeatureTileSession;
 }
 
 /**
@@ -32,15 +33,15 @@ interface SubmissionFeatureDetailContentProps {
  */
 export const SubmissionFeatureDetailContent = ({
   feature,
-  submissionDetailBasePath,
-  queryString = '',
+  getFeaturePath,
+  createTileSession,
   children
 }: PropsWithChildren<SubmissionFeatureDetailContentProps>) => {
   const terminalFeatureId = feature.terminal_submission_feature_id;
   const hasTerminalFeature = terminalFeatureId !== null && terminalFeatureId !== feature.submission_feature_id;
 
   return (
-    <Container maxWidth="xl">
+    <Container maxWidth="lg">
       {feature.successor_submission_feature_id && (
         <AlertBanner severity="warning" variant="standard" sx={{ mt: 4 }}>
           <AlertTitle sx={{ mb: 0 }}>This feature has been superseded</AlertTitle>
@@ -49,9 +50,7 @@ export const SubmissionFeatureDetailContent = ({
             {hasTerminalFeature && (
               <>
                 {' '}
-                <Link
-                  component={RouterLink}
-                  to={`${submissionDetailBasePath}/${feature.submission_id}/feature/${terminalFeatureId}${queryString}`}>
+                <Link component={RouterLink} to={getFeaturePath(terminalFeatureId)}>
                   View the current version
                 </Link>
               </>
@@ -63,8 +62,8 @@ export const SubmissionFeatureDetailContent = ({
         {children}
         <PageSection id="submission-feature-map" label="Map">
           <SubmissionFeatureMap
-            submissionId={feature.submission_id}
             submissionFeatureId={feature.submission_feature_id}
+            createTileSession={createTileSession}
           />
         </PageSection>
         <SubmissionFeatureAbout feature={feature} />

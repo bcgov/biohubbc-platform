@@ -77,13 +77,25 @@ describe('Reconciliation feature browsing (integration)', function () {
       order: 'desc'
     });
     expect(secondPage.feature_types).to.deep.equal([{ feature_type_name: 'survey', count: 1 }]);
-    const page = await new SubmissionUploadReconciliationService(connection).getReconciliationFeatureData(scope, {
-      page: 1,
-      limit: 10
-    });
+    const reconciliationService = new SubmissionUploadReconciliationService(connection);
+    const page = await reconciliationService.getReconciliationFeatureData(scope, {}, { page: 1, limit: 10 });
     expect(page.features.map((row) => row.submission_feature_id)).to.deep.equal([first, second, survey]);
     expect(page.features[0].data).to.be.an('object');
     expect(page.pagination.total).to.equal(3);
+    const animalPage = await reconciliationService.getReconciliationFeatureData(
+      scope,
+      { featureTypeName: 'animal' },
+      { page: 2, limit: 1 }
+    );
+    expect(animalPage.features.map((row) => row.submission_feature_id)).to.deep.equal([second]);
+    expect(animalPage.pagination.total).to.equal(2);
+    const unknownTypePage = await reconciliationService.getReconciliationFeatureData(
+      scope,
+      { featureTypeName: 'not-a-feature-type' },
+      { page: 1, limit: 10 }
+    );
+    expect(unknownTypePage.features).to.deep.equal([]);
+    expect(unknownTypePage.pagination.total).to.equal(0);
     expect(
       await new SearchFeatureRepository(connection).listSubmissionUploadFeatureTypes(
         { ...scope, submissionId: -1 },
@@ -101,10 +113,11 @@ describe('Reconciliation feature browsing (integration)', function () {
     );
     expect(featureTypes.feature_types).to.deep.equal([]);
     expect(featureTypes.pagination.total).to.equal(0);
-    const page = await new SubmissionUploadReconciliationService(connection).getReconciliationFeatureData(scope, {
-      page: 1,
-      limit: 10
-    });
+    const page = await new SubmissionUploadReconciliationService(connection).getReconciliationFeatureData(
+      scope,
+      {},
+      { page: 1, limit: 10 }
+    );
     expect(page.features).to.deep.equal([]);
     expect(page.pagination.total).to.equal(0);
   });

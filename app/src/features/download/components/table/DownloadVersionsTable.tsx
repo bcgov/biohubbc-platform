@@ -7,29 +7,39 @@ import { useQuery } from '@tanstack/react-query';
 import { ServerPaginatedDataGrid } from 'components/data-grid/ServerPaginatedDataGrid';
 import { PageSection } from 'components/section/PageSection';
 import { DATE_FORMAT } from 'constants/dateTimeFormats';
-import { DOWNLOAD_TABLE_STATUS_CHIP_COLORS } from 'constants/download';
+import {
+  DOWNLOAD_BUILD_POLL_INTERVAL_MS,
+  DOWNLOAD_BUILD_POLL_TIMEOUT_MS,
+  DOWNLOAD_TABLE_STATUS_CHIP_COLORS
+} from 'constants/download';
 import dayjs from 'dayjs';
 import { useApi } from 'hooks/useApi';
 import { useServerPaginatedGridState } from 'hooks/useServerPaginatedGridState';
 import { DownloadStatus, DownloadVersion } from 'interfaces/useDownloadApi.interface';
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { downloadQueryKeys } from 'utils/query-keys/download-query-keys';
 import { DownloadVersionExportButton } from '../DownloadVersionExportButton';
 
 interface DownloadVersionsTableProps {
   downloadId: string;
+  /** Base route of the download pages, used to link each version. */
+  basePath: string;
 }
 
 /**
  * Renders the paginated version collection and its per-version export actions.
  *
- * @param {DownloadVersionsTableProps} props - Parent download used to load and navigate versions.
+ * Versions are checked again while any of them is still being built, until the checks time out, so a new version's
+ * Export action becomes available without a reload.
+ *
+ * @param {DownloadVersionsTableProps} props - Parent download and base route used to load and navigate versions.
  * @return {JSX.Element} The paginated download versions table.
  */
-export const DownloadVersionsTable = ({ downloadId }: DownloadVersionsTableProps) => {
+export const DownloadVersionsTable = ({ downloadId, basePath }: DownloadVersionsTableProps) => {
   const api = useApi();
   const navigate = useNavigate();
+  const [pollUntil] = useState(() => Date.now() + DOWNLOAD_BUILD_POLL_TIMEOUT_MS);
   const versionsGrid = useServerPaginatedGridState({ defaultSort: { field: 'create_date', sort: 'desc' } });
   const versionsPagination = {
     ...versionsGrid.apiPagination,
@@ -39,6 +49,13 @@ export const DownloadVersionsTable = ({ downloadId }: DownloadVersionsTableProps
   const versionsQuery = useQuery({
     queryKey: downloadQueryKeys.versions(downloadId, versionsPagination),
     queryFn: ({ signal }) => api.download.listDownloadVersions(downloadId, versionsPagination, { signal }),
+    refetchInterval: (query) => {
+      const isVersionBuilding = query.state.data?.versions.some(
+        (version) => version.status === 'pending' || version.status === 'processing'
+      );
+
+      return isVersionBuilding && Date.now() < pollUntil ? DOWNLOAD_BUILD_POLL_INTERVAL_MS : false;
+    },
     placeholderData: keepPreviousDataWithin(downloadQueryKeys.download(downloadId))
   });
   const columns = useMemo<GridColDef<DownloadVersion>[]>(
@@ -116,7 +133,7 @@ export const DownloadVersionsTable = ({ downloadId }: DownloadVersionsTableProps
         setPaginationModel={versionsGrid.handlePaginationChange}
         sortModel={versionsGrid.sortModel}
         setSortModel={versionsGrid.handleSortChange}
-        onRowClick={(version) => navigate(`/download/${downloadId}/version/${version.download_version_id}`)}
+        onRowClick={(version) => navigate(`${basePath}/${downloadId}/version/${version.download_version_id}`)}
       />
     </PageSection>
   );

@@ -4,6 +4,7 @@ import { SYSTEM_ROLE } from '../../../../../../../../../constants/roles';
 import { getDBConnection } from '../../../../../../../../../database/db';
 import {
   RECONCILIATION_FEATURE_DATA_SORT_COLUMNS,
+  ReconciliationFeatureDataFilters,
   ReconciliationFeatureScope,
   ReconciliationType
 } from '../../../../../../../../../models/reconciliation';
@@ -13,6 +14,7 @@ import {
   paginationResponseSchema
 } from '../../../../../../../../../openapi/schemas/pagination';
 import { reconciliationFeatureParameters } from '../../../../../../../../../openapi/schemas/reconciliation';
+import { featureTypeQueryParamSchema } from '../../../../../../../../../openapi/schemas/submission';
 import { authorizeRequestHandler } from '../../../../../../../../../request-handlers/security/authorization';
 import { SubmissionUploadReconciliationService } from '../../../../../../../../../services/reconciliation/submission-upload-reconciliation-service';
 import { getLogger } from '../../../../../../../../../utils/logger';
@@ -31,11 +33,12 @@ export const GET: Operation = [
 
 GET.apiDoc = {
   description:
-    'List the raw submitted jsonb data of the features with one stored reconciliation outcome in a submission upload, across the complete upload lifecycle.',
+    'List the raw submitted jsonb data of the features with one stored reconciliation outcome in a submission upload, across the complete upload lifecycle, optionally of one feature type.',
   tags: ['admin'],
   security: [{ Bearer: [] }],
   parameters: [
     ...reconciliationFeatureParameters,
+    featureTypeQueryParamSchema,
     ...paginationRequestQueryParamSchema.filter((parameter) => parameter.name !== 'sort'),
     {
       in: 'query',
@@ -91,9 +94,12 @@ export function getReconciliationFeatureData(): RequestHandler {
         submissionUploadId: req.params.submissionUploadId,
         reconciliation: req.params.reconciliation as ReconciliationType
       };
+      const filters: ReconciliationFeatureDataFilters = {
+        featureTypeName: req.query.feature_type as string | undefined
+      };
       const pagination = makePaginationOptionsFromRequest(req);
       const service = new SubmissionUploadReconciliationService(connection);
-      const result = await service.getReconciliationFeatureData(scope, pagination);
+      const result = await service.getReconciliationFeatureData(scope, filters, pagination);
       await connection.commit();
       return res.status(200).json(result);
     } catch (error) {
