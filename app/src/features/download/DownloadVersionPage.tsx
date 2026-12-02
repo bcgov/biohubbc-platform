@@ -72,7 +72,14 @@ export const DownloadVersionPage = ({ basePath }: DownloadVersionPageProps) => {
               <ComponentSwitch<DownloadVersionTab>
                 switch={activeTab}
                 components={{
-                  features: <DownloadVersionFeaturesSection />,
+                  features: (
+                    <DownloadVersionFeaturesSection
+                      downloadId={download.download_id}
+                      downloadVersionId={version.download_version_id}
+                      status={version.status}
+                      featureCount={version.feature_count}
+                    />
+                  ),
                   exports: (
                     <DownloadVersionExportTable
                       downloadId={download.download_id}

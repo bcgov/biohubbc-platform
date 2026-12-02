@@ -1,6 +1,10 @@
 import { DownloadVersionExportTable } from './components/table/DownloadVersionExportTable';
 import { cleanup, fireEvent, waitFor, within } from '@testing-library/react';
-import { DownloadDetail, DownloadVersion } from 'interfaces/useDownloadApi.interface';
+import {
+  DownloadDetail,
+  DownloadVersion,
+  DownloadVersionFeatureListResponse
+} from 'interfaces/useDownloadApi.interface';
 import { DownloadExportDetail, DownloadExportListResponse } from 'interfaces/useDownloadExportApi.interface';
 import { DOWNLOAD_BASE_PATH, PORTAL_DOWNLOAD_BASE_PATH } from 'constants/download';
 import { MemoryRouter, Route, Routes } from 'react-router';
@@ -10,6 +14,7 @@ import { DownloadVersionPage } from './DownloadVersionPage';
 
 const mockGetDownload = vi.fn();
 const mockGetDownloadVersion = vi.fn();
+const mockListDownloadVersionFeatures = vi.fn();
 const mockGetDownloadVersionFeatureTypes = vi.fn();
 const mockCreateExport = vi.fn();
 const mockListDownloadVersionExports = vi.fn();
@@ -20,7 +25,8 @@ vi.mock('hooks/useApi', () => ({
   useApi: () => ({
     download: {
       getDownload: mockGetDownload,
-      getDownloadVersion: mockGetDownloadVersion
+      getDownloadVersion: mockGetDownloadVersion,
+      listDownloadVersionFeatures: mockListDownloadVersionFeatures
     },
     downloadExport: {
       getDownloadVersionFeatureTypes: mockGetDownloadVersionFeatureTypes,
@@ -61,6 +67,18 @@ const version: DownloadVersion = {
   create_date: '2026-03-01T12:00:00Z'
 };
 
+const featuresResponse: DownloadVersionFeatureListResponse = {
+  features: [
+    {
+      submission_feature_id: 7,
+      uuid: '44444444-5555-6666-7777-888888888888',
+      submission_id: 3,
+      feature_type_name: 'observation'
+    }
+  ],
+  pagination: { total: 1, per_page: 10, current_page: 1, last_page: 1 }
+};
+
 /**
  * Render the download-version page at the open route, or at the Portal route when requested.
  *
@@ -88,6 +106,7 @@ describe('DownloadVersionPage', () => {
     vi.clearAllMocks();
     mockGetDownload.mockResolvedValue(download);
     mockGetDownloadVersion.mockResolvedValue(version);
+    mockListDownloadVersionFeatures.mockResolvedValue(featuresResponse);
     mockGetDownloadVersionFeatureTypes.mockResolvedValue([{ feature_type: 'observation', columns: ['uuid'] }]);
     mockCreateExport.mockResolvedValue({});
     const exportsResponse: DownloadExportListResponse = {
@@ -146,7 +165,7 @@ describe('DownloadVersionPage', () => {
   });
 
   it('renders the download header with Features and Exports tabs', async () => {
-    const { findByRole, getByRole, getByText } = renderPage();
+    const { findByRole, getByRole } = renderPage();
 
     expect(await findByRole('heading', { name: 'Bears in BC' })).toBeVisible();
     expect(getByRole('link', { name: 'Bears in BC' })).toHaveAttribute('href', `/download/${DOWNLOAD_ID}`);
@@ -158,11 +177,45 @@ describe('DownloadVersionPage', () => {
     expect(breadcrumb).toHaveTextContent('March 1, 2026');
     expect(within(breadcrumb).queryByRole('link', { name: 'March 1, 2026' })).not.toBeInTheDocument();
     expect(getByRole('button', { name: 'Export' })).toBeVisible();
-    expect(getByRole('heading', { name: 'Features' })).toBeVisible();
-    expect(getByText('Failed to load rows')).toBeVisible();
+    expect(getByRole('heading', { name: /^Features/ })).toBeVisible();
     expect(getByRole('tab', { name: 'Features' })).toBeVisible();
     expect(getByRole('tab', { name: 'Exports' })).toBeVisible();
     expect(mockGetDownloadVersion).toHaveBeenCalledWith(DOWNLOAD_ID, VERSION_ID, { signal: expect.any(AbortSignal) });
+  });
+
+  it('lists the version features on the Features tab, asking for the first page only', async () => {
+    const { findByText, getByRole } = renderPage();
+
+    expect(await findByText('44444444-5555-6666-7777-888888888888')).toBeVisible();
+    expect(getByRole('heading', { name: 'Features (1)' })).toBeVisible();
+    expect(mockListDownloadVersionFeatures).toHaveBeenCalledWith(
+      DOWNLOAD_ID,
+      VERSION_ID,
+      { page: 1, limit: expect.any(Number) },
+      { signal: expect.any(AbortSignal) }
+    );
+  });
+
+  it('explains, without an error dialog, that a version built before feature lists has none', async () => {
+    mockListDownloadVersionFeatures.mockRejectedValue(Object.assign(new Error('conflict'), { status: 409 }));
+    const { findByText, queryByRole } = renderPage();
+
+    expect(
+      await findByText('This version was built before feature lists were recorded. Its exports are still available.')
+    ).toBeVisible();
+    expect(queryByRole('dialog')).not.toBeInTheDocument();
+    // The header still counts the version's features, from the version record.
+    expect(queryByRole('heading', { name: 'Features (42)' })).toBeVisible();
+  });
+
+  it('does not request features for a version that is not ready', async () => {
+    mockGetDownloadVersion.mockResolvedValue({ ...version, status: 'processing', feature_count: null });
+    const { findByText, getByRole } = renderPage();
+
+    expect(await findByText('Features are listed when the version has been built.')).toBeVisible();
+    // No count yet, rather than a false "(0)".
+    expect(getByRole('heading', { name: 'Features' })).toBeVisible();
+    expect(mockListDownloadVersionFeatures).not.toHaveBeenCalled();
   });
 
   it('lists only this version exports on the Exports tab', async () => {
