@@ -429,7 +429,8 @@ describe('Download version feature set (integration)', function () {
       return pipelineService.storeDownloadVersionFeatureSet({
         downloadVersionId: fixture.downloadVersionId,
         source: fixture.source,
-        statements: fixture.statements
+        statements: fixture.statements,
+        applyRequesterFilter: true
       });
     }
 

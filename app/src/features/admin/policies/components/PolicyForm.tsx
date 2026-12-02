@@ -6,12 +6,19 @@ import { PolicyStatus } from 'interfaces/usePoliciesApi.interface';
 import { useMemo } from 'react';
 import { IPolicyFormValues } from './PolicyForm.interface';
 
+interface IPolicyFormProps {
+  /** Locks the Status field, for a policy whose status is changed from its data request. The form still submits it. */
+  isStatusDisabled?: boolean;
+}
+
 /**
  * Metadata-only policy form used by policy table create/edit dialogs.
  *
+ * @param {IPolicyFormProps} props
  * @returns {JSX.Element}
  */
-export const PolicyForm = () => {
+export const PolicyForm = (props: IPolicyFormProps) => {
+  const { isStatusDisabled = false } = props;
   const { values, handleChange, handleSubmit, errors, touched, setFieldValue, setFieldTouched } =
     useFormikContext<IPolicyFormValues>();
   const policyStatusOptions = useMemo<ICustomAutocompleteOption<PolicyStatus>[]>(
@@ -57,6 +64,7 @@ export const PolicyForm = () => {
           label="Status"
           options={policyStatusOptions}
           value={selectedStatus}
+          disabled={isStatusDisabled}
           onChange={(_event, option) => setFieldValue('status', option?.value ?? '')}
           onBlur={() => setFieldTouched('status', true)}
           isOptionEqualToValue={(option, value) => option.value === value.value}

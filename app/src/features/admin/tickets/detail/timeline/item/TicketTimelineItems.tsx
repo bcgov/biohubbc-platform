@@ -2,6 +2,7 @@ import Icon from '@mdi/react';
 import { CustomTimeline, ICustomTimelineItem } from 'components/timeline/CustomTimeline';
 import { DATE_FORMAT } from 'constants/dateTimeFormats';
 import { TICKET_TIMELINE_ICONS } from 'constants/icon';
+import { UpdateDataRequestStatusRequest } from 'interfaces/useDataRequestApi.interface';
 import { PolicyStatus } from 'interfaces/usePoliciesApi.interface';
 import { ITicketTagEvent } from 'interfaces/useTagsApi.interface';
 import {
@@ -38,8 +39,11 @@ interface ITicketTimelineItemsProps {
   onEditComment: (ticketCommentId: string) => void;
   onDeleteComment: (ticketCommentId: string) => void;
   onViewRequest: (dataRequestId: string) => void;
-  onConfirmDataRequestStatusUpdate: (dataRequestId: string, policyId: string, policyStatus: PolicyStatus) => void;
-  onConfirmResetToReviewed: (dataRequestId: string, policyId: string, currentStatus: PolicyStatus) => void;
+  onConfirmDataRequestStatusUpdate: (
+    dataRequestId: string,
+    policyStatus: UpdateDataRequestStatusRequest['status']
+  ) => void;
+  onConfirmResetToReviewed: (dataRequestId: string, currentStatus: PolicyStatus) => void;
   canViewSubmissionUploadStatusHistory: boolean;
   onCreateSubmissionUploadReview: (
     upload: TicketSubmissionUploadResponse,
@@ -148,7 +152,14 @@ export const TicketTimelineItems = (props: ITicketTimelineItemsProps) => {
 
   const timelineItems: ICustomTimelineItem[] = timelineEvents.map((item, index) => {
     switch (item.kind) {
-      case 'data_request':
+      case 'data_request': {
+        // The request's release is the newest version of its download (the server sends versions oldest first). The
+        // server sends releases to system administrators only, so every viewer who has one can open it.
+        const release =
+          ticket.download_versions.findLast(
+            (downloadVersion) => downloadVersion.download_id === item.data_request.download_id
+          ) ?? null;
+
         return {
           id: item.id,
           icon: <Icon path={TICKET_TIMELINE_ICONS.data_request} size={0.75} />,
@@ -162,19 +173,15 @@ export const TicketTimelineItems = (props: ITicketTimelineItemsProps) => {
                 }) ?? ''
               }
               isUpdating={updatingDataRequestId === item.data_request.data_request_id}
+              release={release}
               onViewRequest={onViewRequest}
-              onApprove={(dataRequestId) =>
-                onConfirmDataRequestStatusUpdate(dataRequestId, item.data_request.policy_id, PolicyStatus.APPROVED)
-              }
-              onDeny={(dataRequestId) =>
-                onConfirmDataRequestStatusUpdate(dataRequestId, item.data_request.policy_id, PolicyStatus.DENIED)
-              }
-              onResetToReviewed={(dataRequestId) =>
-                onConfirmResetToReviewed(dataRequestId, item.data_request.policy_id, item.data_request.status)
-              }
+              onApprove={(dataRequestId) => onConfirmDataRequestStatusUpdate(dataRequestId, PolicyStatus.APPROVED)}
+              onDeny={(dataRequestId) => onConfirmDataRequestStatusUpdate(dataRequestId, PolicyStatus.DENIED)}
+              onResetToReviewed={(dataRequestId) => onConfirmResetToReviewed(dataRequestId, item.data_request.status)}
             />
           )
         };
+      }
 
       case 'upload':
         return {

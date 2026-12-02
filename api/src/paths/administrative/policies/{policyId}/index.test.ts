@@ -8,7 +8,7 @@ import * as db from '../../../../database/db';
 import { HTTPError } from '../../../../errors/http-error';
 import { PolicyEffect } from '../../../../models/policy-statement';
 import { PolicyService } from '../../../../services/access-policy/policy-service';
-import { PolicyWithStatements } from '../../../../services/access-policy/policy-service.interface';
+import { PolicyDetail } from '../../../../services/access-policy/policy-service.interface';
 
 chai.use(sinonChai);
 
@@ -48,11 +48,12 @@ describe('paths/administrative/policies/{policyId}/index', () => {
 
       sinon.stub(db.dbDependencies, 'getDBConnection').returns(dbConnectionObj);
 
-      const mockPolicy: PolicyWithStatements = {
+      const mockPolicy: PolicyDetail = {
         policy_id: '123',
         name: 'Test Policy',
         description: 'Test description',
         status: 'approved',
+        data_request_id: null,
         expressions: [],
         statements: [
           {

@@ -44,7 +44,8 @@ export type DownloadVersionStatusRecord = z.infer<typeof DownloadVersionStatusRe
 /**
  * A version's review state: its decision and the ticket it is reviewed on (`ticket_id`, null for a
  * self-serve version). Read by the scheduler to decide the next scheduled version's ticket and
- * decision.
+ * decision, and by the download build to tell a data release (a version with a ticket) from every
+ * other version.
  */
 export const DownloadVersionReviewRecord = z.object({
   download_version_id: z.guid(),

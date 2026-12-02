@@ -1,7 +1,7 @@
 import chai, { expect } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
-import { parseFeatureUrn } from './urn-utils';
+import { isUrnNarrowedToSubmissionOrFeature, parseFeatureUrn } from './urn-utils';
 
 chai.use(sinonChai);
 
@@ -57,5 +57,30 @@ describe('parseFeatureUrn', () => {
         expect((error as Error).message).to.equal(`Invalid URN format: ${urn}`);
       }
     });
+  });
+});
+
+describe('isUrnNarrowedToSubmissionOrFeature', () => {
+  for (const urn of ['urn:42:survey:*', 'urn:*:survey:7', 'urn:42:survey:7', 'urn:42:*:*', 'urn:*:*:7']) {
+    it(`returns true for ${urn}`, () => {
+      expect(isUrnNarrowedToSubmissionOrFeature(urn)).to.equal(true);
+    });
+  }
+
+  for (const urn of ['urn:*:survey:*', 'urn:*:*:*']) {
+    it(`returns false for ${urn}`, () => {
+      expect(isUrnNarrowedToSubmissionOrFeature(urn)).to.equal(false);
+    });
+  }
+
+  it('throws an error if the URN is not in the urn format', () => {
+    const urn = 'urn:42:survey';
+
+    try {
+      isUrnNarrowedToSubmissionOrFeature(urn);
+      expect.fail('Expected function to throw');
+    } catch (error) {
+      expect((error as Error).message).to.equal(`Invalid URN format: ${urn}`);
+    }
   });
 });

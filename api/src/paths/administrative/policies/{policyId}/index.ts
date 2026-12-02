@@ -4,11 +4,7 @@ import { SYSTEM_ROLE } from '../../../../constants/roles';
 import { getDBConnection } from '../../../../database/db';
 import { UpdatePolicy } from '../../../../models/policy';
 import { defaultErrorResponses } from '../../../../openapi/schemas/http-responses';
-import {
-  PolicySchema,
-  PolicyWithStatementsSchema,
-  UpdatePolicyRequestSchema
-} from '../../../../openapi/schemas/policy';
+import { PolicyDetailSchema, PolicySchema, UpdatePolicyRequestSchema } from '../../../../openapi/schemas/policy';
 import { authorizeRequestHandler } from '../../../../request-handlers/security/authorization';
 import { PolicyService } from '../../../../services/access-policy/policy-service';
 import { getLogger } from '../../../../utils/logger';
@@ -54,7 +50,7 @@ GET.apiDoc = {
       description: 'The policy with statements.',
       content: {
         'application/json': {
-          schema: PolicyWithStatementsSchema
+          schema: PolicyDetailSchema
         }
       }
     },

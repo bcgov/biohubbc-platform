@@ -38,12 +38,15 @@ export class DataRequestRepository extends BaseRepository {
         'dr.reason',
         'dr.requested_by',
         'dr.ticket_id',
-        'dr.policy_id',
+        'dr.download_id',
+        'd.policy_id as policy_id',
         'p.status as status',
         'dr.create_date as create_date'
       )
-      .join('policy as p', 'p.policy_id', 'dr.policy_id')
+      .join('download as d', 'd.download_id', 'dr.download_id')
+      .join('policy as p', 'p.policy_id', 'd.policy_id')
       .whereNull('dr.record_end_date')
+      .whereNull('d.record_end_date')
       .whereNull('p.record_end_date');
 
     this.applyFilters(queryBuilder, filters);
@@ -75,11 +78,22 @@ export class DataRequestRepository extends BaseRepository {
         'dr.requested_by',
         knex.raw('COALESCE(su.display_name, su.user_identifier) AS requested_by_name'),
         'dr.ticket_id',
-        'dr.policy_id'
+        'dr.download_id',
+        'd.policy_id as policy_id',
+        knex.raw(`(
+          SELECT dv.download_version_id
+          FROM download_version dv
+          WHERE dv.download_id = dr.download_id
+            AND dv.record_end_date IS NULL
+          ORDER BY dv.create_date DESC, dv.download_version_id DESC
+          LIMIT 1
+        ) AS latest_download_version_id`)
       )
-      .join('policy as p', 'p.policy_id', 'dr.policy_id')
+      .join('download as d', 'd.download_id', 'dr.download_id')
+      .join('policy as p', 'p.policy_id', 'd.policy_id')
       .leftJoin('system_user as su', 'su.system_user_id', 'dr.requested_by')
       .whereNull('dr.record_end_date')
+      .whereNull('d.record_end_date')
       .whereNull('p.record_end_date');
 
     if (filters.keyword) {
@@ -114,12 +128,23 @@ export class DataRequestRepository extends BaseRepository {
         'dr.requested_by',
         knex.raw('COALESCE(su.display_name, su.user_identifier) AS requested_by_name'),
         'dr.ticket_id',
-        'dr.policy_id'
+        'dr.download_id',
+        'd.policy_id as policy_id',
+        knex.raw(`(
+          SELECT dv.download_version_id
+          FROM download_version dv
+          WHERE dv.download_id = dr.download_id
+            AND dv.record_end_date IS NULL
+          ORDER BY dv.create_date DESC, dv.download_version_id DESC
+          LIMIT 1
+        ) AS latest_download_version_id`)
       )
-      .join('policy as p', 'p.policy_id', 'dr.policy_id')
+      .join('download as d', 'd.download_id', 'dr.download_id')
+      .join('policy as p', 'p.policy_id', 'd.policy_id')
       .leftJoin('system_user as su', 'su.system_user_id', 'dr.requested_by')
       .where('dr.data_request_id', dataRequestId)
       .whereNull('dr.record_end_date')
+      .whereNull('d.record_end_date')
       .whereNull('p.record_end_date');
 
     const response = await this.connection.knex(query, DataRequestListItem);
@@ -147,8 +172,10 @@ export class DataRequestRepository extends BaseRepository {
 
     const query = knex('data_request as dr')
       .select(knex.raw('count(*)::integer as count'))
-      .join('policy as p', 'p.policy_id', 'dr.policy_id')
+      .join('download as d', 'd.download_id', 'dr.download_id')
+      .join('policy as p', 'p.policy_id', 'd.policy_id')
       .whereNull('dr.record_end_date')
+      .whereNull('d.record_end_date')
       .whereNull('p.record_end_date');
 
     if (filters.keyword) {
@@ -190,15 +217,18 @@ export class DataRequestRepository extends BaseRepository {
         'dr.reason',
         'dr.requested_by',
         'dr.ticket_id',
-        'dr.policy_id',
+        'dr.download_id',
+        'd.policy_id as policy_id',
         'p.status as status',
         'dr.create_date as create_date'
       )
-      .join('policy as p', 'p.policy_id', 'dr.policy_id')
+      .join('download as d', 'd.download_id', 'dr.download_id')
+      .join('policy as p', 'p.policy_id', 'd.policy_id')
       .join('team as t', 't.team_id', 'dr.team_id')
       .join('team_member as tm', 'tm.team_id', 'dr.team_id')
       .whereIn('tm.system_user_id', systemUserIds)
       .whereNull('dr.record_end_date')
+      .whereNull('d.record_end_date')
       .whereNull('p.record_end_date')
       .whereNull('t.record_end_date')
       .whereNull('tm.record_end_date');
@@ -228,11 +258,13 @@ export class DataRequestRepository extends BaseRepository {
     const knex = getKnex();
     const queryBuilder = knex('data_request as dr')
       .select(knex.raw('count(*)::integer as count'))
-      .join('policy as p', 'p.policy_id', 'dr.policy_id')
+      .join('download as d', 'd.download_id', 'dr.download_id')
+      .join('policy as p', 'p.policy_id', 'd.policy_id')
       .join('team as t', 't.team_id', 'dr.team_id')
       .join('team_member as tm', 'tm.team_id', 'dr.team_id')
       .whereIn('tm.system_user_id', systemUserIds)
       .whereNull('dr.record_end_date')
+      .whereNull('d.record_end_date')
       .whereNull('p.record_end_date')
       .whereNull('t.record_end_date')
       .whereNull('tm.record_end_date');
@@ -297,13 +329,16 @@ export class DataRequestRepository extends BaseRepository {
         'dr.reason',
         'dr.requested_by',
         'dr.ticket_id',
-        'dr.policy_id',
+        'dr.download_id',
+        'd.policy_id as policy_id',
         'p.status as status',
         'dr.create_date as create_date'
       )
-      .join('policy as p', 'p.policy_id', 'dr.policy_id')
+      .join('download as d', 'd.download_id', 'dr.download_id')
+      .join('policy as p', 'p.policy_id', 'd.policy_id')
       .where('dr.data_request_id', dataRequestId)
       .whereNull('dr.record_end_date')
+      .whereNull('d.record_end_date')
       .whereNull('p.record_end_date');
 
     const response = await this.connection.knex(query, DataRequest);
@@ -341,42 +376,16 @@ export class DataRequestRepository extends BaseRepository {
         'dr.reason',
         'dr.requested_by',
         'dr.ticket_id',
-        'dr.policy_id',
+        'dr.download_id',
+        'd.policy_id as policy_id',
         'p.status as status',
         'dr.create_date as create_date'
       )
-      .join('policy as p', 'p.policy_id', 'dr.policy_id')
+      .join('download as d', 'd.download_id', 'dr.download_id')
+      .join('policy as p', 'p.policy_id', 'd.policy_id')
       .where('dr.data_request_id', dataRequestId)
       .whereNull('dr.record_end_date')
-      .whereNull('p.record_end_date');
-
-    const response = await this.connection.knex(query, DataRequest);
-    return response.rows[0] ?? null;
-  }
-
-  /**
-   * Find a data request by linked policy ID and return null when not found.
-   *
-   * @param {string} policyId - Policy UUID.
-   * @return {Promise<(DataRequest | null)>} Matching data request or null.
-   * @memberof DataRequestRepository
-   */
-  async findDataRequestByPolicy(policyId: string): Promise<DataRequest | null> {
-    const knex = getKnex();
-    const query = knex('data_request as dr')
-      .select(
-        'dr.data_request_id',
-        'dr.team_id',
-        'dr.reason',
-        'dr.requested_by',
-        'dr.ticket_id',
-        'dr.policy_id',
-        'p.status as status',
-        'dr.create_date as create_date'
-      )
-      .join('policy as p', 'p.policy_id', 'dr.policy_id')
-      .where('dr.policy_id', policyId)
-      .whereNull('dr.record_end_date')
+      .whereNull('d.record_end_date')
       .whereNull('p.record_end_date');
 
     const response = await this.connection.knex(query, DataRequest);
@@ -393,9 +402,9 @@ export class DataRequestRepository extends BaseRepository {
   async createDataRequest(payload: CreateDataRequest): Promise<DataRequest> {
     const query = SQL`
       WITH inserted_data_request AS (
-        INSERT INTO data_request (requested_by, team_id, reason, ticket_id, policy_id)
-        VALUES (${payload.requested_by}, ${payload.team_id}, ${payload.reason}, ${payload.ticket_id}, ${payload.policy_id})
-        RETURNING requested_by, team_id, data_request_id, reason, ticket_id, policy_id, create_date
+        INSERT INTO data_request (requested_by, team_id, reason, ticket_id, download_id)
+        VALUES (${payload.requested_by}, ${payload.team_id}, ${payload.reason}, ${payload.ticket_id}, ${payload.download_id})
+        RETURNING requested_by, team_id, data_request_id, reason, ticket_id, download_id, create_date
       )
       SELECT
         dr.requested_by,
@@ -403,12 +412,15 @@ export class DataRequestRepository extends BaseRepository {
         dr.data_request_id,
         dr.reason,
         dr.ticket_id,
-        dr.policy_id,
+        dr.download_id,
+        d.policy_id AS policy_id,
         p.status AS status,
         dr.create_date AS create_date
       FROM inserted_data_request dr
-      JOIN policy p ON p.policy_id = dr.policy_id
-      WHERE p.record_end_date IS NULL;
+      JOIN download d ON d.download_id = dr.download_id
+      JOIN policy p ON p.policy_id = d.policy_id
+      WHERE d.record_end_date IS NULL
+        AND p.record_end_date IS NULL;
     `;
 
     const response = await this.connection.sql(query, DataRequest);
@@ -488,13 +500,16 @@ export class DataRequestRepository extends BaseRepository {
         'dr.reason',
         'dr.requested_by',
         'dr.ticket_id',
-        'dr.policy_id',
+        'dr.download_id',
+        'd.policy_id as policy_id',
         'p.status as status',
         'dr.create_date as create_date'
       )
-      .join('policy as p', 'p.policy_id', 'dr.policy_id')
+      .join('download as d', 'd.download_id', 'dr.download_id')
+      .join('policy as p', 'p.policy_id', 'd.policy_id')
       .where('dr.ticket_id', ticketId)
       .whereNull('dr.record_end_date')
+      .whereNull('d.record_end_date')
       .whereNull('p.record_end_date')
       .orderBy('dr.create_date', 'asc');
 

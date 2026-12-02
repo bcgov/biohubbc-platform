@@ -89,6 +89,15 @@ describe('process-download-job', () => {
     return { storeStub, listFeatureIdsByTypeStub, listFileFeatureSetsSpy };
   };
 
+  /**
+   * Stubs the read of the version's review state as a version with no ticket, which is built with
+   * the requester's access filter.
+   */
+  const stubDownloadVersionReview = () =>
+    sinon
+      .stub(DownloadVersionRepository.prototype, 'getDownloadVersionReview')
+      .resolves({ download_version_id: DOWNLOAD_VERSION_ID, decision: 'approved', ticket_id: null });
+
   describe('processDownloadJobHandler', () => {
     it('transitions pending → processing → ready for a version with 3 feature types', async () => {
       setupMockConnection();
@@ -110,6 +119,7 @@ describe('process-download-job', () => {
 
       const statements = [createMockStatement('a'), createMockStatement('b'), createMockStatement('c')];
       stubFeatureSet();
+      stubDownloadVersionReview();
       sinon.stub(DownloadPipelineService.prototype, 'resolveParquetSchema').resolves({
         schemaLookup,
         featureTypes: ['a', 'b', 'c'],
@@ -167,6 +177,7 @@ describe('process-download-job', () => {
 
       const statements = [createMockStatement('a'), createMockStatement('b', 'expr-b'), createMockStatement('c')];
       const { storeStub, listFileFeatureSetsSpy } = stubFeatureSet(3, ['a', 'b']);
+      stubDownloadVersionReview();
       sinon.stub(DownloadPipelineService.prototype, 'resolveParquetSchema').resolves({
         schemaLookup: new Map<string, CsvPropertyDefinition[]>(),
         featureTypes: ['a', 'b', 'c'],
@@ -177,11 +188,13 @@ describe('process-download-job', () => {
       // Step 2: Run the handler
       await processDownloadJobHandler([createMockJob(DOWNLOAD_VERSION_ID)]);
 
-      // Step 3: One store call, carrying the version, the source and every statement
+      // Step 3: One store call, carrying the version, the source and every statement, filtered for
+      // the requester because the version has no ticket
       expect(storeStub).to.have.been.calledOnceWithExactly({
         downloadVersionId: DOWNLOAD_VERSION_ID,
         source,
-        statements
+        statements,
+        applyRequesterFilter: true
       });
 
       // Step 4: The files are asked for once, after the store, with the statements' feature types
@@ -222,6 +235,7 @@ describe('process-download-job', () => {
       schemaLookup.set('c', []);
 
       const { listFeatureIdsByTypeStub } = stubFeatureSet(4, ['a', 'b']);
+      stubDownloadVersionReview();
       sinon.stub(DownloadPipelineService.prototype, 'resolveParquetSchema').resolves({
         schemaLookup,
         featureTypes: ['c', 'a'],
@@ -273,6 +287,7 @@ describe('process-download-job', () => {
         .resolves({ policy_id: '11111111-1111-1111-1111-111111111111', requested_by: 1 });
 
       const { storeStub } = stubFeatureSet();
+      stubDownloadVersionReview();
       const testError = new Error('feature set store failed');
       storeStub.rejects(testError);
       sinon.stub(DownloadPipelineService.prototype, 'resolveParquetSchema').resolves({
@@ -314,6 +329,7 @@ describe('process-download-job', () => {
       const schemaLookup = new Map<string, CsvPropertyDefinition[]>();
       schemaLookup.set('a', []);
       stubFeatureSet();
+      stubDownloadVersionReview();
       sinon.stub(DownloadPipelineService.prototype, 'resolveParquetSchema').resolves({
         schemaLookup,
         featureTypes: ['a'],
@@ -352,6 +368,7 @@ describe('process-download-job', () => {
       schemaLookup.set('survey', surveyProps);
 
       stubFeatureSet();
+      stubDownloadVersionReview();
       sinon.stub(DownloadPipelineService.prototype, 'resolveParquetSchema').resolves({
         schemaLookup,
         featureTypes: ['observation', 'survey'],
@@ -382,6 +399,7 @@ describe('process-download-job', () => {
         .stub(DownloadRepository.prototype, 'getDownloadSource')
         .resolves({ policy_id: '11111111-1111-1111-1111-111111111111', requested_by: 1 });
       stubFeatureSet();
+      stubDownloadVersionReview();
       sinon.stub(DownloadPipelineService.prototype, 'resolveParquetSchema').resolves({
         schemaLookup: new Map<string, CsvPropertyDefinition[]>(),
         featureTypes: [],
@@ -420,6 +438,7 @@ describe('process-download-job', () => {
       schemaLookup.set('c', []);
       // The stored set holds 10 features.
       stubFeatureSet(10, ['a', 'b', 'c']);
+      stubDownloadVersionReview();
       sinon.stub(DownloadPipelineService.prototype, 'resolveParquetSchema').resolves({
         schemaLookup,
         featureTypes: ['a', 'b', 'c'],
@@ -451,6 +470,7 @@ describe('process-download-job', () => {
         .stub(DownloadRepository.prototype, 'getDownloadSource')
         .resolves({ policy_id: '11111111-1111-1111-1111-111111111111', requested_by: 1 });
       stubFeatureSet();
+      stubDownloadVersionReview();
       sinon.stub(DownloadPipelineService.prototype, 'resolveParquetSchema').resolves({
         schemaLookup: new Map<string, CsvPropertyDefinition[]>(),
         featureTypes: [],
@@ -482,6 +502,7 @@ describe('process-download-job', () => {
         .stub(DownloadRepository.prototype, 'getDownloadSource')
         .resolves({ policy_id: '11111111-1111-1111-1111-111111111111', requested_by: 1 });
       stubFeatureSet();
+      stubDownloadVersionReview();
       sinon.stub(DownloadPipelineService.prototype, 'resolveParquetSchema').resolves({
         schemaLookup: new Map<string, CsvPropertyDefinition[]>(),
         featureTypes: [],
@@ -557,6 +578,7 @@ describe('process-download-job', () => {
       schemaLookup.set('a', []);
 
       stubFeatureSet();
+      stubDownloadVersionReview();
       sinon.stub(DownloadPipelineService.prototype, 'resolveParquetSchema').resolves({
         schemaLookup,
         featureTypes: ['a'],
@@ -597,6 +619,7 @@ describe('process-download-job', () => {
         .stub(DownloadRepository.prototype, 'getDownloadSource')
         .resolves({ policy_id: '11111111-1111-1111-1111-111111111111', requested_by: null });
       stubFeatureSet();
+      stubDownloadVersionReview();
       sinon.stub(DownloadPipelineService.prototype, 'resolveParquetSchema').resolves({
         schemaLookup: new Map<string, CsvPropertyDefinition[]>(),
         featureTypes: [],
@@ -620,6 +643,7 @@ describe('process-download-job', () => {
         .stub(DownloadRepository.prototype, 'getDownloadSource')
         .resolves({ policy_id: '11111111-1111-1111-1111-111111111111', requested_by: 42 });
       stubFeatureSet();
+      stubDownloadVersionReview();
       sinon.stub(DownloadPipelineService.prototype, 'resolveParquetSchema').resolves({
         schemaLookup: new Map<string, CsvPropertyDefinition[]>(),
         featureTypes: [],
@@ -629,6 +653,51 @@ describe('process-download-job', () => {
       await processDownloadJobHandler([createMockJob(DOWNLOAD_VERSION_ID)]);
 
       expect(sendStub).to.not.have.been.called;
+    });
+
+    it('AC5 — the job treats a ticketed version as a release: applyRequesterFilter is true with no ticket and false with one', async () => {
+      // Verifies: the handler decides whether the requester's access filter applies from the
+      // version's ticket — a version with no ticket keeps it, a data release is built without it
+
+      // Step 1: Stub the version, the source and an empty schema
+      setupMockConnection();
+      sinon
+        .stub(DownloadVersionRepository.prototype, 'getDownloadVersion')
+        .resolves(createMockDownloadVersionStatusRecord());
+      sinon.stub(DownloadPipelineService.prototype, 'transitionDownloadVersionStatus').resolves();
+      sinon
+        .stub(DownloadRepository.prototype, 'getDownloadSource')
+        .resolves({ policy_id: '11111111-1111-1111-1111-111111111111', requested_by: 1 });
+      const { storeStub } = stubFeatureSet();
+      sinon.stub(DownloadPipelineService.prototype, 'resolveParquetSchema').resolves({
+        schemaLookup: new Map<string, CsvPropertyDefinition[]>(),
+        featureTypes: [],
+        statements: []
+      });
+
+      // Step 2: The version's review has no ticket on the first run and a ticket on the second
+      const reviewStub = sinon.stub(DownloadVersionRepository.prototype, 'getDownloadVersionReview');
+      reviewStub
+        .onFirstCall()
+        .resolves({ download_version_id: DOWNLOAD_VERSION_ID, decision: 'approved', ticket_id: null });
+      reviewStub.onSecondCall().resolves({
+        download_version_id: DOWNLOAD_VERSION_ID,
+        decision: 'pending',
+        ticket_id: 'cccc0000-0000-0000-0000-000000000007'
+      });
+
+      // Step 3: Run the handler twice
+      await processDownloadJobHandler([createMockJob(DOWNLOAD_VERSION_ID)]);
+      await processDownloadJobHandler([createMockJob(DOWNLOAD_VERSION_ID)]);
+
+      // Step 4: The review was read for the job's version on each run
+      expect(reviewStub).to.have.been.calledTwice;
+      expect(reviewStub).to.have.always.been.calledWithExactly(DOWNLOAD_VERSION_ID);
+
+      // Step 5: The store keeps the requester's filter for the unticketed version and drops it for the release
+      expect(storeStub).to.have.been.calledTwice;
+      expect(storeStub.firstCall.args[0]).to.include({ applyRequesterFilter: true });
+      expect(storeStub.secondCall.args[0]).to.include({ applyRequesterFilter: false });
     });
   });
 

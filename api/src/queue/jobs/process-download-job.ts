@@ -114,10 +114,14 @@ export const processDownloadJobHandler: PgBoss.WorkHandler<IProcessDownloadJobDa
       );
 
       // Resolve the version's feature set once and store it on the version, before any file is
-      // written. The policy expression, the current and closure rules and the security filter for
-      // `requested_by` are evaluated here and nowhere else. The set is stored only while the
-      // version has none: a mid-job retry (or a second worker on the same version) stores nothing
-      // and reads back the set of the first attempt, so `featureCount` is the same on every attempt.
+      // written. The policy expression, the current and closure rules and the access filter are
+      // evaluated here and nowhere else. The set is stored only while the version has none: a
+      // mid-job retry (or a second worker on the same version) stores nothing and reads back the
+      // set of the first attempt, so `featureCount` is the same on every attempt.
+      //
+      // A data release (a version with a ticket) is built over everything its policy selects, with
+      // no access filter for `requested_by`: a system admin reviews it on the ticket before anyone
+      // can download it. Every other version is filtered to what `requested_by` may access.
       //
       // The files the version gets are read in the same transaction: one per feature type, for the
       // statements' feature types plus every feature type present in the stored set, each with its
@@ -128,10 +132,12 @@ export const processDownloadJobHandler: PgBoss.WorkHandler<IProcessDownloadJobDa
       // with a statement and no features gets its empty file.
       const { featureCount, fileFeatureSets } = await withConnection(async (connection) => {
         const pipelineService = new DownloadPipelineService(connection);
+        const review = await new DownloadVersionRepository(connection).getDownloadVersionReview(downloadVersionId);
         const featureCount = await pipelineService.storeDownloadVersionFeatureSet({
           downloadVersionId,
           source,
-          statements
+          statements,
+          applyRequesterFilter: review.ticket_id === null
         });
         const fileFeatureSets = await pipelineService.listDownloadVersionFileFeatureSets(
           downloadVersionId,

@@ -1043,7 +1043,8 @@ describe('Download Parquet pipeline (integration)', function () {
       await pipelineService.storeDownloadVersionFeatureSet({
         downloadVersionId,
         source,
-        statements: [broadStatement('survey')]
+        statements: [broadStatement('survey')],
+        applyRequesterFilter: true
       });
       await pipelineService.writeFeatureTypeParquet({
         downloadId,
@@ -1103,7 +1104,8 @@ describe('Download Parquet pipeline (integration)', function () {
       await pipelineService.storeDownloadVersionFeatureSet({
         downloadVersionId,
         source,
-        statements: [broadStatement('survey')]
+        statements: [broadStatement('survey')],
+        applyRequesterFilter: true
       });
 
       // Call 1
@@ -1164,7 +1166,8 @@ describe('Download Parquet pipeline (integration)', function () {
       await pipelineService.storeDownloadVersionFeatureSet({
         downloadVersionId,
         source,
-        statements: [broadStatement('survey'), broadStatement('capture')]
+        statements: [broadStatement('survey'), broadStatement('capture')],
+        applyRequesterFilter: true
       });
       await pipelineService.writeFeatureTypeParquet({
         downloadId,
@@ -1229,7 +1232,12 @@ describe('Download Parquet pipeline (integration)', function () {
       // Build the version's files as the job does: store the set, split it once, write each file
       // with the count the split gave it.
       const statements = [broadStatement('survey'), broadStatement('capture'), broadStatement(emptyFeatureType)];
-      await pipelineService.storeDownloadVersionFeatureSet({ downloadVersionId, source, statements });
+      await pipelineService.storeDownloadVersionFeatureSet({
+        downloadVersionId,
+        source,
+        statements,
+        applyRequesterFilter: true
+      });
       const fileFeatureSets = await pipelineService.listDownloadVersionFileFeatureSets(
         downloadVersionId,
         statements.map((statement) => statement.urn_feature_type)
@@ -1351,6 +1359,87 @@ describe('Download Parquet pipeline (integration)', function () {
       const ids = await selectedFeatureIds('survey', source.requested_by);
       expect(ids.has(unsecuredId)).to.equal(true);
       expect(ids.has(securedId)).to.equal(false);
+    });
+
+    it('AC5 — a release holds what the requester cannot see: the stored set keeps the secured feature only when applyRequesterFilter is false', async () => {
+      // Same fixture as the anonymous case above: two same-type features under a shared upload, one
+      // secured, the closure rebuilt after securing, and a source whose requested_by has no grant.
+      const submissionId = await createTestSubmission(connection);
+      const uploadId = await createTestUpload(connection, submissionId);
+      const unsecuredId = await insertFeatureRow({
+        submissionId,
+        submissionUploadId: uploadId,
+        featureTypeName: 'survey'
+      });
+      const securedId = await insertFeatureRow({
+        submissionId,
+        submissionUploadId: uploadId,
+        featureTypeName: 'survey'
+      });
+      await secureFeature(connection, securedId);
+
+      await new SubmissionFeatureClosureService(connection).computeClosureForUpload(uploadId);
+
+      const { policy_id } = await policyService.createDownloadPolicy({
+        name: `pq-sec-release-${Date.now()}-${randomUUID().slice(0, 8)}`,
+        description: null,
+        expressionId: null
+      });
+      const { download_id } = await downloadService.createDownload({
+        policyId: policy_id,
+        format: 'parquet',
+        requestedBy: null
+      });
+      const source = await downloadRepo.getDownloadSource(download_id);
+      expect(source.requested_by).to.be.null;
+
+      // Broad path: every survey, subject only to the access filter.
+      const statements: ActivePolicyStatementWithExpression[] = [
+        {
+          policy_statement_id: '00000000-0000-0000-0000-000000000001',
+          effect: PolicyEffect.ALLOW,
+          urn_feature_type: 'survey',
+          expression_id: null
+        }
+      ];
+
+      // Two versions of the same download, one stored with the requester's filter and one without.
+      const filteredVersionId = await createDownloadVersionFor(download_id);
+      const unfilteredVersionId = await createDownloadVersionFor(download_id);
+
+      await pipelineService.storeDownloadVersionFeatureSet({
+        downloadVersionId: filteredVersionId,
+        source,
+        statements,
+        applyRequesterFilter: true
+      });
+      await pipelineService.storeDownloadVersionFeatureSet({
+        downloadVersionId: unfilteredVersionId,
+        source,
+        statements,
+        applyRequesterFilter: false
+      });
+
+      // Membership of the two fixture features in each version's stored set.
+      const storedMembership = async (downloadVersionId: string) => {
+        const result = await connection.sql(SQL`
+          SELECT
+            rb_contains(feature_ids, ${unsecuredId}::integer) AS has_unsecured,
+            rb_contains(feature_ids, ${securedId}::integer) AS has_secured
+          FROM download_version
+          WHERE download_version_id = ${downloadVersionId};
+        `);
+        return result.rows[0];
+      };
+
+      expect(await storedMembership(filteredVersionId), 'applyRequesterFilter: true').to.deep.equal({
+        has_unsecured: true,
+        has_secured: false
+      });
+      expect(await storedMembership(unfilteredVersionId), 'applyRequesterFilter: false').to.deep.equal({
+        has_unsecured: true,
+        has_secured: true
+      });
     });
 
     it('authenticated export with grants includes the secured feature (authenticated path unchanged)', async () => {

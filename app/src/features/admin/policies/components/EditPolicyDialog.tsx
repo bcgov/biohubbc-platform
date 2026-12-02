@@ -9,6 +9,8 @@ interface IEditPolicyDialogProps {
   isLoading: boolean;
   policy: IPolicy;
   initialValues?: Partial<IPolicyFormValues>;
+  /** Locks the Status field, for a policy whose status is changed from its data request. */
+  isStatusDisabled?: boolean;
   onCancel: () => void;
   onSave: (values: IPolicyFormValues) => void;
 }
@@ -26,7 +28,7 @@ const policyFormYupSchema = yup.object().shape({
  * @return {*}
  */
 export const EditPolicyDialog = (props: IEditPolicyDialogProps) => {
-  const { open, isLoading, policy, initialValues, onCancel, onSave } = props;
+  const { open, isLoading, policy, initialValues, isStatusDisabled = false, onCancel, onSave } = props;
 
   const mergedInitialValues: IPolicyFormValues = {
     name: policy.name,
@@ -43,7 +45,7 @@ export const EditPolicyDialog = (props: IEditPolicyDialogProps) => {
       open={open}
       maxWidth="md"
       component={{
-        element: <PolicyForm />,
+        element: <PolicyForm isStatusDisabled={isStatusDisabled} />,
         initialValues: mergedInitialValues,
         validationSchema: policyFormYupSchema
       }}

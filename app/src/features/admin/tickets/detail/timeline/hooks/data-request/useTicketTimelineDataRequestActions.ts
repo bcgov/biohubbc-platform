@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { APIError } from 'hooks/api/useAxios';
 import { useApi } from 'hooks/useApi';
 import { useDialogContext, useTicketContext } from 'hooks/useContext';
+import { UpdateDataRequestStatusRequest } from 'interfaces/useDataRequestApi.interface';
 import { PolicyStatus } from 'interfaces/usePoliciesApi.interface';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -25,23 +26,24 @@ export const useTicketTimelineDataRequestActions = () => {
   const [updatingDataRequestId, setUpdatingDataRequestId] = useState<string | null>(null);
 
   /**
-   * Persist a data-request policy status transition and refresh the ticket.
+   * Persist a data-request status transition through the data request's own status route and refresh the ticket.
+   * Approving a reviewed request stages a data release, which the refreshed ticket then shows.
    *
    * Confirmation handlers call this after the user approves the status change. The active data request id is stored so
    * the matching timeline item can disable its action buttons while the API call is running.
    *
    * @param {string} dataRequestId Identifier of the data request being updated.
-   * @param {string} policyId Identifier of the policy tied to the data request.
-   * @param {PolicyStatus} policyStatus Next status to persist.
+   * @param {UpdateDataRequestStatusRequest['status']} status Next status to persist.
    * @returns {Promise<void>} Resolves after the update attempt has completed.
    */
-  const handleDataRequestStatusUpdate = async (dataRequestId: string, policyId: string, policyStatus: PolicyStatus) => {
+  const handleDataRequestStatusUpdate = async (
+    dataRequestId: string,
+    status: UpdateDataRequestStatusRequest['status']
+  ) => {
     try {
       setUpdatingDataRequestId(dataRequestId);
 
-      await api.policies.updatePolicyStatus(policyId, {
-        status: policyStatus
-      });
+      await api.dataRequest.updateDataRequestStatus(dataRequestId, { status });
 
       await queryClient.cancelQueries({ queryKey: ticketQueryKey, exact: true });
       await reconcileAfterMutations(queryClient, ticketQueryKey, ticketQueryKey);
@@ -60,17 +62,15 @@ export const useTicketTimelineDataRequestActions = () => {
   /**
    * Open the confirmation dialog for approve or deny status changes.
    *
-   * Timeline data-request items call this before mutating policy status so users explicitly confirm approval or denial.
+   * Timeline data-request items call this before changing the status so users explicitly confirm approval or denial.
    *
    * @param {string} dataRequestId Identifier of the data request whose status will change.
-   * @param {string} policyId Identifier of the policy tied to the data request.
-   * @param {PolicyStatus} policyStatus Status to apply after confirmation.
+   * @param {UpdateDataRequestStatusRequest['status']} policyStatus Status to apply after confirmation.
    * @returns {void}
    */
   const handleConfirmDataRequestStatusUpdate = (
     dataRequestId: string,
-    policyId: string,
-    policyStatus: PolicyStatus
+    policyStatus: UpdateDataRequestStatusRequest['status']
   ) => {
     let dialogTitle = '';
     let dialogText = '';
@@ -99,23 +99,22 @@ export const useTicketTimelineDataRequestActions = () => {
       dialogText,
       yesButtonLabel,
       onConfirm: async () => {
-        await handleDataRequestStatusUpdate(dataRequestId, policyId, policyStatus);
+        await handleDataRequestStatusUpdate(dataRequestId, policyStatus);
       }
     });
   };
 
   /**
-   * Open the confirmation dialog for moving a finalized policy back to reviewed.
+   * Open the confirmation dialog for moving a finalized data request back to reviewed.
    *
-   * Finalized timeline items call this when the user clicks the approved or denied status button, allowing the policy
+   * Finalized timeline items call this when the user clicks the approved or denied status button, allowing the request
    * to be reopened for review after explicit confirmation.
    *
    * @param {string} dataRequestId Identifier of the data request being reset.
-   * @param {string} policyId Identifier of the policy tied to the data request.
-   * @param {PolicyStatus} currentStatus Current finalized policy status.
+   * @param {PolicyStatus} currentStatus Current finalized status of the data request.
    * @returns {void}
    */
-  const handleConfirmResetToReviewed = (dataRequestId: string, policyId: string, currentStatus: PolicyStatus) => {
+  const handleConfirmResetToReviewed = (dataRequestId: string, currentStatus: PolicyStatus) => {
     const currentStatusLabel = `${currentStatus.charAt(0).toUpperCase()}${currentStatus.slice(1)}`;
 
     openConfirmationDialog({
@@ -123,7 +122,7 @@ export const useTicketTimelineDataRequestActions = () => {
       dialogText: `Are you sure you want to change this status from ${currentStatusLabel} back to Reviewed?`,
       yesButtonLabel: 'Yes',
       onConfirm: async () => {
-        await handleDataRequestStatusUpdate(dataRequestId, policyId, PolicyStatus.REVIEWED);
+        await handleDataRequestStatusUpdate(dataRequestId, PolicyStatus.REVIEWED);
       }
     });
   };

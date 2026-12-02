@@ -33,6 +33,12 @@ export interface PolicyWithStatements extends Policy {
   expressions: PolicyExpressionWithExpression[];
 }
 
+/**
+ * One policy read by ID: the policy with its statements, and the data request it belongs to, or null when it belongs
+ * to none.
+ */
+export type PolicyDetail = PolicyWithStatements & { data_request_id: string | null };
+
 export type CacheFanOutTransition = {
   policyId: string;
   from: PolicyStatus;

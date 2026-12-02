@@ -26,6 +26,14 @@ export interface IPolicy extends IPolicySummary {
   expressions: IPolicyExpression[];
 }
 
+/**
+ * One policy as the single policy read returns it: the policy, and the data request it belongs to.
+ */
+export interface IPolicyDetail extends IPolicy {
+  /** The data request that owns the policy, or null when the policy belongs to no data request. */
+  data_request_id: string | null;
+}
+
 export interface IPolicyStatement {
   policy_statement_id: string;
   policy_id: string;

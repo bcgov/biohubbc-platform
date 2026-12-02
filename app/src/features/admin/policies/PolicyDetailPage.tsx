@@ -113,6 +113,7 @@ export const PolicyDetailPage = () => {
             open={isCreateStatementDialogOpen}
             isLoading={isSavingStatement}
             policyExpressions={policy.expressions}
+            isDenyEffectHidden={policy.data_request_id !== null}
             onCancel={handleCloseStatementDialog}
             onSave={handleCreateStatement}
           />
@@ -121,6 +122,7 @@ export const PolicyDetailPage = () => {
             open={Boolean(editingStatement)}
             isLoading={isSavingStatement}
             policyExpressions={policy.expressions}
+            isDenyEffectHidden={policy.data_request_id !== null}
             mode="edit"
             initialValues={
               editingStatement
@@ -139,6 +141,7 @@ export const PolicyDetailPage = () => {
             open={isEditPolicyDialogOpen}
             isLoading={isSavingPolicyDetails}
             policy={policy}
+            isStatusDisabled={policy.data_request_id !== null}
             onCancel={handleClosePolicyDialog}
             onSave={handleSavePolicyDetails}
           />

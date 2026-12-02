@@ -29,6 +29,7 @@ describe('useDataRequestApi', () => {
             team_id: 'team-1',
             requested_by: 42,
             ticket_id: 'ticket-1',
+            download_id: 'download-1',
             policy_id: 'policy-1',
             status: PolicyStatus.REQUESTED,
             create_date: '2026-01-02'
@@ -60,6 +61,8 @@ describe('useDataRequestApi', () => {
             requested_by: 42,
             requested_by_name: 'Test User',
             ticket_id: 'ticket-1',
+            download_id: 'download-1',
+            latest_download_version_id: null,
             policy_id: 'policy-1'
           }
         ],
@@ -88,6 +91,8 @@ describe('useDataRequestApi', () => {
         requested_by: 42,
         requested_by_name: 'Test User',
         ticket_id: 'ticket-1',
+        download_id: 'download-1',
+        latest_download_version_id: null,
         policy_id: 'policy-1'
       };
 
@@ -125,6 +130,31 @@ describe('useDataRequestApi', () => {
     });
   });
 
+  describe('updateDataRequestStatus', () => {
+    it('should PATCH the status to the data request status route and resolve with the request', async () => {
+      const mockResponse: DataRequestResponse = {
+        data_request_id: 'request-1',
+        reason: 'Need this data',
+        team_id: 'team-1',
+        requested_by: 42,
+        ticket_id: 'ticket-1',
+        download_id: 'download-1',
+        policy_id: 'policy-1',
+        status: PolicyStatus.APPROVED,
+        create_date: '2026-01-02'
+      };
+
+      mock.onPatch('/api/administrative/data-requests/request-1/status').reply(200, mockResponse);
+
+      const result = await useDataRequestApi(axios).updateDataRequestStatus('request-1', {
+        status: PolicyStatus.APPROVED
+      });
+
+      expect(result).toEqual(mockResponse);
+      expect(JSON.parse(mock.history.patch[0].data)).toEqual({ status: 'approved' });
+    });
+  });
+
   describe('deleteDataRequestRecipient', () => {
     it('should DELETE the recipient from the data request', async () => {
       mock.onDelete('/api/administrative/data-requests/request-1/recipients/42').reply(204);
@@ -153,6 +183,7 @@ describe('useDataRequestApi', () => {
         team_id: '550e8400-e29b-41d4-a716-446655440001',
         requested_by: 42,
         ticket_id: '550e8400-e29b-41d4-a716-446655440002',
+        download_id: 'download-1',
         policy_id: '550e8400-e29b-41d4-a716-446655440003',
         status: PolicyStatus.REQUESTED,
         create_date: '2026-05-14T00:00:00Z'
@@ -183,6 +214,7 @@ describe('useDataRequestApi', () => {
         team_id: '550e8400-e29b-41d4-a716-446655440001',
         requested_by: 42,
         ticket_id: '550e8400-e29b-41d4-a716-446655440002',
+        download_id: 'download-1',
         policy_id: '550e8400-e29b-41d4-a716-446655440003',
         status: PolicyStatus.REQUESTED,
         create_date: '2026-05-14T00:00:00Z'
