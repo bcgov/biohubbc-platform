@@ -199,9 +199,13 @@ export class DownloadPipelineService extends DBService {
    * Per statement: when `expression_id` is set, the expression tree drives the feature-id
    * subquery (several expressions for one feature type are UNIONed); when null, a broad
    * subquery over the whole feature type is used. In both branches a feature is kept only
-   * when it is current, has a closure self-loop, and passes the security filter for
-   * `source.requested_by` — visibility is judged against the requesting user's
-   * authorization scope, not the audit `create_user` or the worker's own connection grants.
+   * when it is current and has a closure self-loop.
+   *
+   * With `applyRequesterFilter` true, a feature must also pass the security filter for
+   * `source.requested_by` — visibility is judged against the requesting user's authorization
+   * scope, not the audit `create_user` or the worker's own connection grants. With it false
+   * (a data release, a version with a ticket) no access filter is applied for `requested_by`:
+   * the query selects everything the policy selects.
    *
    * There is one effective statement per feature type and a feature has one type, so the
    * per-statement subqueries are disjoint and are combined with UNION ALL.
@@ -213,17 +217,24 @@ export class DownloadPipelineService extends DBService {
    *
    * @param {DownloadSource} source - The download source (policy_id + requested_by).
    * @param {EffectiveDownloadStatement[]} statements - The effective statements, one per feature type.
+   * @param {boolean} applyRequesterFilter - Whether to filter for `source.requested_by`; false for
+   *   a data release.
    * @return {Promise<{ sql: string; bindings: readonly Knex.Value[] } | null>} The feature-id query
    *   with `?` placeholders, or null when there are no statements.
    * @memberof DownloadPipelineService
    */
   async buildDownloadFeatureIdsQuery(
     source: DownloadSource,
-    statements: EffectiveDownloadStatement[]
+    statements: EffectiveDownloadStatement[],
+    applyRequesterFilter: boolean
   ): Promise<{ sql: string; bindings: readonly Knex.Value[] } | null> {
     if (statements.length === 0) {
       return null;
     }
+
+    // An undefined user means no access filter: the feature subqueries then select every current
+    // feature the statement selects.
+    const securityFilterUserId = applyRequesterFilter ? source.requested_by : undefined;
 
     const statementSubqueries: Knex.QueryBuilder[] = [];
     for (const statement of statements) {
@@ -231,7 +242,7 @@ export class DownloadPipelineService extends DBService {
 
       if (statement.expression_id === null) {
         statementSubqueries.push(
-          expressionEvaluation.buildBroadFeatureTypeSubquery(featureTypeName, source.requested_by)
+          expressionEvaluation.buildBroadFeatureTypeSubquery(featureTypeName, securityFilterUserId)
         );
         continue;
       }
@@ -249,7 +260,7 @@ export class DownloadPipelineService extends DBService {
           expressionEvaluation.buildExpressionTreeFeatureIdsSubquery(
             featureTypeName,
             optimizedExpression,
-            source.requested_by
+            securityFilterUserId
           )
         );
       }
@@ -273,18 +284,24 @@ export class DownloadPipelineService extends DBService {
    * worker on the same version) nothing is written and the size of the set stored by the
    * first attempt is returned, so every attempt writes its files from the same set.
    *
+   * A data release (a version with a ticket) is stored with `applyRequesterFilter` false: its set
+   * is everything its policy selects, with no access filter for `source.requested_by`. Every other
+   * version is stored with it true and holds only what `source.requested_by` may access.
+   *
    * @param {StoreDownloadVersionFeatureSetPayload} payload
    * @param {string} payload.downloadVersionId - The download version to store the set on.
    * @param {DownloadSource} payload.source - The download source (policy_id + requested_by).
    * @param {EffectiveDownloadStatement[]} payload.statements - The effective statements, one per feature type.
+   * @param {boolean} payload.applyRequesterFilter - Whether the set is filtered for
+   *   `source.requested_by`; false for a data release.
    * @return {Promise<number>} The number of features in the version's stored set.
    * @throws {ApiGeneralError} if the version has no stored set after the store.
    * @memberof DownloadPipelineService
    */
   async storeDownloadVersionFeatureSet(payload: StoreDownloadVersionFeatureSetPayload): Promise<number> {
-    const { downloadVersionId, source, statements } = payload;
+    const { downloadVersionId, source, statements, applyRequesterFilter } = payload;
 
-    const featureIdsQuery = await this.buildDownloadFeatureIdsQuery(source, statements);
+    const featureIdsQuery = await this.buildDownloadFeatureIdsQuery(source, statements, applyRequesterFilter);
 
     await this.downloadVersionRepository.updateDownloadVersionFeatureIds(
       downloadVersionId,

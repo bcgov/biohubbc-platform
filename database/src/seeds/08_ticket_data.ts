@@ -365,41 +365,37 @@ const ensureDataRequest = async (
 ): Promise<void> => {
   const existing = await knex('data_request').where({ ticket_id: input.ticketId }).whereNull('record_end_date').first();
 
-  let dataRequestId: string;
-  let policyId: string | undefined;
-
   if (existing) {
-    dataRequestId = existing.data_request_id;
-    policyId = existing.policy_id ?? undefined;
-
-    if (!policyId) {
-      policyId = await createSeedDataRequestPolicy(knex, dataRequestId, input.requestedBy, 'approved');
-      await knex('data_request').where({ data_request_id: dataRequestId }).update({ policy_id: policyId });
-    }
-
-    if (policyId) {
-      await ensureTeamPolicy(knex, input.teamId, policyId, input.requestedBy);
-      return;
-    }
-  } else {
-    policyId = await createSeedDataRequestPolicy(knex, input.ticketId, input.requestedBy, 'approved');
-
-    const [inserted] = await knex('data_request')
-      .insert({
-        reason: input.reason,
-        team_id: input.teamId,
-        requested_by: input.requestedBy,
-        ticket_id: input.ticketId,
-        policy_id: policyId,
-        create_user: input.requestedBy
-      })
-      .returning(['data_request_id']);
-    dataRequestId = inserted.data_request_id;
+    return;
   }
 
-  if (policyId) {
-    await ensureTeamPolicy(knex, input.teamId, policyId, input.requestedBy);
-  }
+  // Reviewed, so a tester can approve the request and see a release staged on its ticket.
+  const policyId = await createSeedDataRequestPolicy(knex, input.ticketId, input.requestedBy, 'reviewed');
+
+  // A draft download (no version) owns the request's policy and is linked to the requesting team.
+  const [download] = await knex('download')
+    .insert({
+      policy_id: policyId,
+      format: 'parquet',
+      requested_by: input.requestedBy,
+      create_user: input.requestedBy
+    })
+    .returning(['download_id']);
+
+  await knex('download_team').insert({
+    download_id: download.download_id,
+    team_id: input.teamId,
+    create_user: input.requestedBy
+  });
+
+  await knex('data_request').insert({
+    reason: input.reason,
+    team_id: input.teamId,
+    requested_by: input.requestedBy,
+    ticket_id: input.ticketId,
+    download_id: download.download_id,
+    create_user: input.requestedBy
+  });
 };
 
 const createSeedDataRequestPolicy = async (
@@ -431,21 +427,4 @@ const createSeedDataRequestPolicy = async (
     .returning(['policy_id']);
 
   return created.policy_id;
-};
-
-const ensureTeamPolicy = async (knex: Knex, teamId: string, policyId: string, createUser: number): Promise<void> => {
-  const existing = await knex('team_policy')
-    .where({ team_id: teamId, policy_id: policyId })
-    .whereNull('record_end_date')
-    .first();
-
-  if (existing) {
-    return;
-  }
-
-  await knex('team_policy').insert({
-    team_id: teamId,
-    policy_id: policyId,
-    create_user: createUser
-  });
 };

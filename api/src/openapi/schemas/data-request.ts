@@ -4,7 +4,17 @@ import { featureSearchExpressionTreeSchema } from './search/search-feature';
 
 export const DataRequestResponseSchema: OpenAPIV3.SchemaObject = {
   type: 'object',
-  required: ['requested_by', 'team_id', 'data_request_id', 'reason', 'ticket_id', 'policy_id', 'status', 'create_date'],
+  required: [
+    'requested_by',
+    'team_id',
+    'data_request_id',
+    'reason',
+    'ticket_id',
+    'download_id',
+    'policy_id',
+    'status',
+    'create_date'
+  ],
   additionalProperties: false,
   properties: {
     data_request_id: {
@@ -30,6 +40,11 @@ export const DataRequestResponseSchema: OpenAPIV3.SchemaObject = {
       format: 'uuid',
       description: 'ID of the ticket associated with this data request'
     },
+    download_id: {
+      type: 'string',
+      format: 'uuid',
+      description: 'ID of the download that owns the policy of this data request and holds its releases'
+    },
     policy_id: {
       type: 'string',
       format: 'uuid',
@@ -44,6 +59,20 @@ export const DataRequestResponseSchema: OpenAPIV3.SchemaObject = {
       type: 'string',
       format: 'date-time',
       description: 'Timestamp when the data request was created'
+    }
+  }
+};
+
+export const UpdateDataRequestStatusRequestSchema: OpenAPIV3.SchemaObject = {
+  title: 'UpdateDataRequestStatusRequest',
+  type: 'object',
+  additionalProperties: false,
+  required: ['status'],
+  properties: {
+    status: {
+      type: 'string',
+      enum: ['reviewed', 'approved', 'denied'],
+      description: 'Status to set on the data request'
     }
   }
 };
@@ -71,7 +100,9 @@ export const DataRequestListItemSchema: OpenAPIV3.SchemaObject = {
     'requested_by',
     'requested_by_name',
     'ticket_id',
-    'policy_id'
+    'download_id',
+    'policy_id',
+    'latest_download_version_id'
   ],
   additionalProperties: false,
   properties: {
@@ -106,10 +137,21 @@ export const DataRequestListItemSchema: OpenAPIV3.SchemaObject = {
       format: 'uuid',
       description: 'ID of the ticket associated with this data request'
     },
+    download_id: {
+      type: 'string',
+      format: 'uuid',
+      description: 'ID of the download that owns the policy of this data request and holds its releases'
+    },
     policy_id: {
       type: 'string',
       format: 'uuid',
       description: 'ID of the policy associated with this data request'
+    },
+    latest_download_version_id: {
+      type: 'string',
+      format: 'uuid',
+      nullable: true,
+      description: 'ID of the newest release staged for this data request, or null when none has been staged'
     }
   }
 };

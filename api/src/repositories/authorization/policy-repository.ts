@@ -4,7 +4,7 @@ import { getKnex } from '../../database/db';
 import { FeatureUrn } from '../../database/urn-utils.interface';
 import { ApiExecuteSQLError, ApiNotFoundError } from '../../errors/api-error';
 import { CountResult } from '../../models/count';
-import { CreatePolicy, Policy, UpdatePolicy } from '../../models/policy';
+import { CreatePolicy, Policy, PolicyDataRequest, PolicyDownload, UpdatePolicy } from '../../models/policy';
 import { PolicyEffect } from '../../models/policy-statement';
 import { PolicyFilters } from '../../services/access-policy/policy-service.interface';
 import { ApiPaginationOptions } from '../../zod-schema/pagination';
@@ -75,6 +75,113 @@ export class PolicyRepository extends BaseRepository {
     }
 
     return response[0];
+  }
+
+  /**
+   * Get an active policy by ID and lock its row until the transaction ends.
+   *
+   * A status change takes this lock before it reads the current status, so two concurrent changes
+   * to one policy are applied one after the other and the second reads what the first committed.
+   * Uses `FOR NO KEY UPDATE`, the lock a status write takes anyway: it does not block inserts of
+   * rows that reference the policy (statements, expressions).
+   *
+   * @param {string} policyId - Policy UUID.
+   * @return {Promise<Policy>} The locked policy record.
+   * @throws {ApiNotFoundError} when no active policy matches the given ID.
+   * @memberof PolicyRepository
+   */
+  async getPolicyWithLock(policyId: string): Promise<Policy> {
+    const sql = SQL`
+      SELECT
+        policy_id,
+        name,
+        description,
+        status
+      FROM policy
+      WHERE policy_id = ${policyId}
+        AND record_end_date IS NULL
+      FOR NO KEY UPDATE;
+    `;
+
+    const response = await this.connection.sql(sql, Policy);
+
+    if (response.rowCount === 0) {
+      throw new ApiNotFoundError('Policy not found', ['PolicyRepository->getPolicyWithLock', { policyId }]);
+    }
+
+    return response.rows[0];
+  }
+
+  /**
+   * Find the active data request a policy belongs to. A data request owns its policy through its
+   * download, and `download.policy_id` is unique, so a policy belongs to at most one.
+   *
+   * @param {string} policyId - Policy UUID.
+   * @return {Promise<PolicyDataRequest | null>} The data request's identifier, or null when the
+   *   policy belongs to none.
+   * @memberof PolicyRepository
+   */
+  async findPolicyDataRequest(policyId: string): Promise<PolicyDataRequest | null> {
+    const sql = SQL`
+      SELECT
+        dr.data_request_id
+      FROM data_request dr
+      INNER JOIN download d ON d.download_id = dr.download_id
+      WHERE d.policy_id = ${policyId}
+        AND dr.record_end_date IS NULL
+        AND d.record_end_date IS NULL;
+    `;
+
+    const response = await this.connection.sql(sql, PolicyDataRequest);
+
+    return response.rows[0] ?? null;
+  }
+
+  /**
+   * Find the active data requests that own any of a list of policies, in one read.
+   *
+   * @param {string[]} policyIds - Policy UUIDs.
+   * @return {Promise<PolicyDataRequest[]>} The identifier of each data request that owns one of
+   *   the policies; empty when none does.
+   * @memberof PolicyRepository
+   */
+  async findPolicyDataRequests(policyIds: string[]): Promise<PolicyDataRequest[]> {
+    const sql = SQL`
+      SELECT
+        dr.data_request_id
+      FROM data_request dr
+      INNER JOIN download d ON d.download_id = dr.download_id
+      WHERE d.policy_id = ANY(${policyIds}::uuid[])
+        AND dr.record_end_date IS NULL
+        AND d.record_end_date IS NULL;
+    `;
+
+    const response = await this.connection.sql(sql, PolicyDataRequest);
+
+    return response.rows;
+  }
+
+  /**
+   * Find the active download that owns a policy. `download.policy_id` is unique, so a policy is
+   * owned by at most one download. A data request's policy is owned by the request's download.
+   *
+   * @param {string} policyId - Policy UUID.
+   * @return {Promise<PolicyDownload | null>} The download's identifier, or null when no download
+   *   owns the policy.
+   * @memberof PolicyRepository
+   */
+  async findPolicyDownload(policyId: string): Promise<PolicyDownload | null> {
+    const sql = SQL`
+      SELECT
+        download_id
+      FROM download
+      WHERE policy_id = ${policyId}
+        AND record_end_date IS NULL;
+    `;
+
+    const response = await this.connection.sql(sql, PolicyDownload);
+
+    return response.rows[0] ?? null;
   }
 
   /**

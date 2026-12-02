@@ -201,7 +201,12 @@ describe('Ingest → Download → Export (system integration)', function () {
     const source = await new DownloadRepository(connection).getDownloadSource(downloadId);
     const { schemaLookup, statements } = await pipelineService.resolveParquetSchema(source);
     // Store the version's feature set first, as the job does: every file is written from it.
-    await pipelineService.storeDownloadVersionFeatureSet({ downloadVersionId, source, statements });
+    await pipelineService.storeDownloadVersionFeatureSet({
+      downloadVersionId,
+      source,
+      statements,
+      applyRequesterFilter: true
+    });
     // Split the stored set by feature type once, as the job does: each file is written from its part.
     const fileFeatureSets = await pipelineService.listDownloadVersionFileFeatureSets(
       downloadVersionId,

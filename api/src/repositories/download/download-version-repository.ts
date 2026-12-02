@@ -430,6 +430,40 @@ export class DownloadVersionRepository extends BaseRepository {
   }
 
   /**
+   * Get an active download version's review state: its decision and the ticket it is reviewed on.
+   *
+   * The download build reads it to tell a data release (a version with a ticket) from every other
+   * version. No lock: a version's ticket is set when the version is created and never changes.
+   *
+   * @param {string} downloadVersionId - The download version ID.
+   * @return {Promise<DownloadVersionReviewRecord>} The version's review state.
+   * @throws {ApiNotFoundError} when no active version matches the given ID.
+   * @memberof DownloadVersionRepository
+   */
+  async getDownloadVersionReview(downloadVersionId: string): Promise<DownloadVersionReviewRecord> {
+    const sql = SQL`
+      SELECT
+        download_version_id,
+        decision,
+        ticket_id
+      FROM download_version
+      WHERE download_version_id = ${downloadVersionId}
+        AND record_end_date IS NULL;
+    `;
+
+    const response = await this.connection.sql(sql, DownloadVersionReviewRecord);
+
+    if (response.rowCount !== 1) {
+      throw new ApiNotFoundError('Download version not found', [
+        'DownloadVersionRepository->getDownloadVersionReview',
+        `no download_version with id ${downloadVersionId}`
+      ]);
+    }
+
+    return response.rows[0];
+  }
+
+  /**
    * Find the active download versions linked to a ticket (its data releases), oldest first.
    *
    * Each row carries the name of its download's policy and the per-type feature counts the build
@@ -581,6 +615,30 @@ export class DownloadVersionRepository extends BaseRepository {
     }
 
     return response.rows[0];
+  }
+
+  /**
+   * Deny every active version of a download in one statement. No other column is written.
+   *
+   * Used when a data request is deleted, to withdraw every release it was given. A version that is
+   * already denied is written too: the update then takes every version's row lock, so it waits for
+   * a decision in flight on any version, not only the newest, and denies again a version that
+   * decision approved. A download has a handful of versions, so the write is not batched.
+   *
+   * @param {string} downloadId - The parent download ID.
+   * @return {Promise<void>}
+   * @memberof DownloadVersionRepository
+   */
+  async denyDownloadVersions(downloadId: string): Promise<void> {
+    const sql = SQL`
+      UPDATE download_version
+      SET
+        decision = 'denied'
+      WHERE download_id = ${downloadId}
+        AND record_end_date IS NULL;
+    `;
+
+    await this.connection.sql(sql);
   }
 
   /**

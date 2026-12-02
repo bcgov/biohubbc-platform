@@ -28,6 +28,7 @@ describe('paths/tickets/{ticketId}/data-request', () => {
       team_id: '22222222-2222-2222-2222-222222222222',
       requested_by: 1,
       ticket_id: '33333333-3333-3333-3333-333333333333',
+      download_id: 'e5f6a7b8-c9d0-1234-efab-345678901234',
       policy_id: '44444444-4444-4444-4444-444444444444',
       status: 'requested',
       create_date: '2026-04-17T00:00:00.000Z'

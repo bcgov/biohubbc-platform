@@ -1,18 +1,26 @@
 import { IDBConnection } from '../../database/db';
+import { ApiConflictError } from '../../errors/api-error';
 import { CreateTeamPolicy, TeamPolicy, TeamPolicyDetails, UpdateTeamPolicy } from '../../models/team-policy';
+import { PolicyRepository } from '../../repositories/authorization/policy-repository';
 import { TeamPolicyRepository } from '../../repositories/authorization/team-policy-repository';
 import { ApiPaginationOptions } from '../../zod-schema/pagination';
 import { DBService } from '../db-service';
 import { SecurityScopeService } from './security-scope-service';
 import { TeamPolicyFilters } from './team-policy-service.interface';
 
+/** The refusal given when a team policy is asked for on a policy that belongs to a data request. */
+const DATA_REQUEST_POLICY_REFUSAL_MESSAGE =
+  "This policy belongs to a data request. A data request's team receives data through a release, not through a team policy.";
+
 export class TeamPolicyService extends DBService {
   teamPolicyRepository: TeamPolicyRepository;
+  policyRepository: PolicyRepository;
   securityScopeService: SecurityScopeService;
 
   constructor(connection: IDBConnection) {
     super(connection);
     this.teamPolicyRepository = new TeamPolicyRepository(connection);
+    this.policyRepository = new PolicyRepository(connection);
     this.securityScopeService = new SecurityScopeService(connection);
   }
 
@@ -30,11 +38,16 @@ export class TeamPolicyService extends DBService {
    * If the (team, policy) link already exists, returns the existing record
    * without re-materializing.
    *
+   * A policy that belongs to a data request is refused, before anything is read or written.
+   *
    * @param {CreateTeamPolicy} teamPolicyData - Data required to create a new team policy.
    * @return {Promise<TeamPolicy>} - The created (or pre-existing) team policy record.
+   * @throws {ApiConflictError} When the policy belongs to an active data request.
    * @memberof TeamPolicyService
    */
   async createTeamPolicy(teamPolicyData: CreateTeamPolicy): Promise<TeamPolicy> {
+    await this.assertPolicyNotOwnedByDataRequest(teamPolicyData.policy_id);
+
     const existingPolicies = await this.teamPolicyRepository.getPoliciesByTeamId(teamPolicyData.team_id, {
       policyIds: [teamPolicyData.policy_id]
     });
@@ -65,9 +78,13 @@ export class TeamPolicyService extends DBService {
   /**
    * Create team-policy records in bulk for a single team.
    *
+   * If any policy in the list belongs to a data request, the whole call is refused before anything
+   * is written.
+   *
    * @param {string} teamId - Team ID.
    * @param {string[]} policyIds - Policy IDs to associate with the team.
    * @return {Promise<TeamPolicy[]>}
+   * @throws {ApiConflictError} When a policy in the list belongs to an active data request.
    * @memberof TeamPolicyService
    */
   async createTeamPolicies(teamId: string, policyIds: string[]): Promise<TeamPolicy[]> {
@@ -75,6 +92,15 @@ export class TeamPolicyService extends DBService {
 
     if (!uniquePolicyIds.length) {
       return [];
+    }
+
+    const dataRequests = await this.policyRepository.findPolicyDataRequests(uniquePolicyIds);
+
+    if (dataRequests.length > 0) {
+      throw new ApiConflictError(DATA_REQUEST_POLICY_REFUSAL_MESSAGE, [
+        'TeamPolicyService->createTeamPolicies',
+        { policyIds: uniquePolicyIds, dataRequestId: dataRequests[0].data_request_id }
+      ]);
     }
 
     const existingPolicies = await this.teamPolicyRepository.getPoliciesByTeamId(teamId, {
@@ -229,5 +255,30 @@ export class TeamPolicyService extends DBService {
 
     // Rebuild the team's scope grants from the remaining active policy chain
     await this.securityScopeService.rebuildTeamSecurityScopes(teamPolicy.team_id);
+  }
+
+  /**
+   * Assert that a policy does not belong to an active data request, before a team is linked to it.
+   *
+   * A team linked to a policy is granted search access when the policy is approved. A data
+   * request is fulfilled through a release and never through search, so its policy takes no team.
+   *
+   * @private
+   * @param {string} policyId - Policy UUID the team would be linked to.
+   * @return {Promise<void>}
+   * @throws {ApiConflictError} When the policy belongs to an active data request.
+   * @memberof TeamPolicyService
+   */
+  private async assertPolicyNotOwnedByDataRequest(policyId: string): Promise<void> {
+    const dataRequest = await this.policyRepository.findPolicyDataRequest(policyId);
+
+    if (!dataRequest) {
+      return;
+    }
+
+    throw new ApiConflictError(DATA_REQUEST_POLICY_REFUSAL_MESSAGE, [
+      'TeamPolicyService->assertPolicyNotOwnedByDataRequest',
+      { policyId, dataRequestId: dataRequest.data_request_id }
+    ]);
   }
 }

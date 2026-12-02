@@ -95,14 +95,84 @@ describe('PolicyService', () => {
   });
 
   describe('updatePolicy', () => {
+    const policyDataRequest = { data_request_id: 'a1b2c3d4-e5f6-7890-abcd-ef1234567890' };
+
+    let findPolicyDataRequestStub: sinon.SinonStub;
+
+    beforeEach(() => {
+      // By default the policy belongs to no data request, so a status change is not refused.
+      findPolicyDataRequestStub = sinon.stub(PolicyRepository.prototype, 'findPolicyDataRequest').resolves(null);
+    });
+
+    it('refuses a status change on a policy that belongs to a data request, before any write or cache work', async () => {
+      const lockStub = sinon
+        .stub(PolicyRepository.prototype, 'getPolicyWithLock')
+        .resolves({ policy_id: '1', name: 'P', description: null, status: 'requested' });
+      findPolicyDataRequestStub.resolves(policyDataRequest);
+      const updateStub = sinon.stub(PolicyRepository.prototype, 'updatePolicy');
+      const getTeamPoliciesStub = sinon.stub(TeamPolicyRepository.prototype, 'getTeamPolicies');
+
+      try {
+        await policyService.updatePolicy('1', { name: 'Renamed', status: 'approved' });
+        expect.fail();
+      } catch (error) {
+        expect(error).to.be.instanceOf(ApiConflictError);
+        expect((error as ApiConflictError).message).to.equal(
+          'This policy belongs to a data request. Change its status from the data request.'
+        );
+      }
+
+      expect(lockStub).to.have.been.calledOnceWith('1');
+      expect(findPolicyDataRequestStub).to.have.been.calledOnceWith('1');
+      expect(lockStub).to.have.been.calledBefore(findPolicyDataRequestStub);
+      expect(updateStub).not.to.have.been.called;
+      expect(getTeamPoliciesStub).not.to.have.been.called;
+    });
+
+    it('saves an update that leaves the status of a data request’s policy unchanged, without looking for the request', async () => {
+      const currentPolicy: Policy = { policy_id: '1', name: 'P', description: null, status: 'requested' };
+      const updatedPolicy: Policy = { ...currentPolicy, name: 'Renamed' };
+      sinon.stub(PolicyRepository.prototype, 'getPolicyWithLock').resolves(currentPolicy);
+      findPolicyDataRequestStub.resolves(policyDataRequest);
+      const updateStub = sinon.stub(PolicyRepository.prototype, 'updatePolicy').resolves(updatedPolicy);
+
+      const result = await policyService.updatePolicy('1', { name: 'Renamed', status: 'requested' });
+
+      expect(result).to.eql(updatedPolicy);
+      expect(updateStub).to.have.been.calledOnceWith('1', { name: 'Renamed', status: 'requested' });
+      expect(findPolicyDataRequestStub).not.to.have.been.called;
+    });
+
+    it('saves an update with no status on a data request’s policy, without locking it or looking for the request', async () => {
+      const updatedPolicy: Policy = { policy_id: '1', name: 'Renamed', description: null, status: 'requested' };
+      findPolicyDataRequestStub.resolves(policyDataRequest);
+      const lockStub = sinon.stub(PolicyRepository.prototype, 'getPolicyWithLock');
+      const updateStub = sinon.stub(PolicyRepository.prototype, 'updatePolicy').resolves(updatedPolicy);
+
+      const result = await policyService.updatePolicy('1', { name: 'Renamed' });
+
+      expect(result).to.eql(updatedPolicy);
+      expect(updateStub).to.have.been.calledOnceWith('1', { name: 'Renamed' });
+      expect(lockStub).not.to.have.been.called;
+      expect(findPolicyDataRequestStub).not.to.have.been.called;
+    });
+
+    it('reads the current status under the policy row lock before it writes a status', async () => {
+      const currentPolicy: Policy = { policy_id: '1', name: 'P', description: null, status: 'requested' };
+      const lockStub = sinon.stub(PolicyRepository.prototype, 'getPolicyWithLock').resolves(currentPolicy);
+      const updateStub = sinon
+        .stub(PolicyRepository.prototype, 'updatePolicy')
+        .resolves({ ...currentPolicy, status: 'reviewed' });
+
+      await policyService.updatePolicy('1', { status: 'reviewed' });
+
+      expect(lockStub).to.have.been.calledOnceWith('1');
+      expect(lockStub).to.have.been.calledBefore(updateStub);
+    });
+
     it('does not change the status or access cache of a policy that has ended', async () => {
-      sinon.stub(PolicyRepository.prototype, 'getPolicy').resolves({
-        policy_id: '1',
-        name: 'P',
-        description: null,
-        status: 'reviewed',
-        record_end_date: '2026-01-01T00:00:00.000Z'
-      });
+      // The lock read finds active policies only.
+      sinon.stub(PolicyRepository.prototype, 'getPolicyWithLock').rejects(new ApiNotFoundError('Policy not found'));
       const updateStub = sinon.stub(PolicyRepository.prototype, 'updatePolicy');
       const getTeamPoliciesStub = sinon.stub(TeamPolicyRepository.prototype, 'getTeamPolicies');
 
@@ -140,7 +210,7 @@ describe('PolicyService', () => {
       const currentPolicy: Policy = { policy_id: '1', name: 'P', description: null, status: 'reviewed' };
       const updatedPolicy: Policy = { ...currentPolicy, status: 'approved' };
 
-      sinon.stub(PolicyRepository.prototype, 'getPolicy').resolves(currentPolicy);
+      sinon.stub(PolicyRepository.prototype, 'getPolicyWithLock').resolves(currentPolicy);
       const updateStub = sinon.stub(PolicyRepository.prototype, 'updatePolicy').resolves(updatedPolicy);
       sinon.stub(TeamPolicyRepository.prototype, 'getTeamPolicies').resolves([
         {
@@ -184,7 +254,7 @@ describe('PolicyService', () => {
       const currentPolicy: Policy = { policy_id: '1', name: 'P', description: null, status: 'reviewed' };
       const updatedPolicy: Policy = { ...currentPolicy, status: 'approved' };
 
-      sinon.stub(PolicyRepository.prototype, 'getPolicy').resolves(currentPolicy);
+      sinon.stub(PolicyRepository.prototype, 'getPolicyWithLock').resolves(currentPolicy);
       sinon.stub(PolicyRepository.prototype, 'updatePolicy').resolves(updatedPolicy);
       sinon.stub(TeamPolicyRepository.prototype, 'getTeamPolicies').resolves([
         {
@@ -212,7 +282,7 @@ describe('PolicyService', () => {
       const currentPolicy: Policy = { policy_id: '1', name: 'P', description: null, status: 'approved' };
       const updatedPolicy: Policy = { ...currentPolicy, status: 'reviewed' };
 
-      sinon.stub(PolicyRepository.prototype, 'getPolicy').resolves(currentPolicy);
+      sinon.stub(PolicyRepository.prototype, 'getPolicyWithLock').resolves(currentPolicy);
       sinon.stub(PolicyRepository.prototype, 'updatePolicy').resolves(updatedPolicy);
       sinon.stub(TeamPolicyRepository.prototype, 'getTeamPolicies').resolves([
         {
@@ -250,7 +320,7 @@ describe('PolicyService', () => {
       const currentPolicy: Policy = { policy_id: '1', name: 'P', description: null, status: 'approved' };
       const updatedPolicy: Policy = { ...currentPolicy, status: 'denied' };
 
-      sinon.stub(PolicyRepository.prototype, 'getPolicy').resolves(currentPolicy);
+      sinon.stub(PolicyRepository.prototype, 'getPolicyWithLock').resolves(currentPolicy);
       sinon.stub(PolicyRepository.prototype, 'updatePolicy').resolves(updatedPolicy);
       sinon.stub(TeamPolicyRepository.prototype, 'getTeamPolicies').resolves([
         {
@@ -278,7 +348,7 @@ describe('PolicyService', () => {
       const currentPolicy: Policy = { policy_id: '1', name: 'P', description: null, status: 'requested' };
       const updatedPolicy: Policy = { ...currentPolicy, status: 'reviewed' };
 
-      sinon.stub(PolicyRepository.prototype, 'getPolicy').resolves(currentPolicy);
+      sinon.stub(PolicyRepository.prototype, 'getPolicyWithLock').resolves(currentPolicy);
       sinon.stub(PolicyRepository.prototype, 'updatePolicy').resolves(updatedPolicy);
       const getTeamPoliciesStub = sinon.stub(TeamPolicyRepository.prototype, 'getTeamPolicies').resolves([
         {
@@ -307,7 +377,7 @@ describe('PolicyService', () => {
       const currentPolicy: Policy = { policy_id: '1', name: 'P', description: null, status: 'approved' };
       const updatedPolicy: Policy = { ...currentPolicy, name: 'Renamed' };
 
-      const getPolicyStub = sinon.stub(PolicyRepository.prototype, 'getPolicy').resolves(currentPolicy);
+      const getPolicyStub = sinon.stub(PolicyRepository.prototype, 'getPolicyWithLock').resolves(currentPolicy);
       const updateStub = sinon.stub(PolicyRepository.prototype, 'updatePolicy').resolves(updatedPolicy);
       const getTeamPoliciesStub = sinon.stub(TeamPolicyRepository.prototype, 'getTeamPolicies');
       const materializeStub = sinon.stub(SecurityScopeService.prototype, 'materializeStatementScopesAndTeamAccess');
@@ -330,7 +400,7 @@ describe('PolicyService', () => {
         description: 'desc',
         status: 'requested'
       };
-      const getPolicyStub = sinon.stub(PolicyRepository.prototype, 'getPolicy');
+      const getPolicyStub = sinon.stub(PolicyRepository.prototype, 'getPolicyWithLock');
       const updateStub = sinon.stub(PolicyRepository.prototype, 'updatePolicy').resolves(updatedPolicy);
       const getTeamPoliciesStub = sinon.stub(TeamPolicyRepository.prototype, 'getTeamPolicies');
       const materializeStub = sinon.stub(SecurityScopeService.prototype, 'materializeStatementScopesAndTeamAccess');
@@ -351,7 +421,7 @@ describe('PolicyService', () => {
       const currentPolicy: Policy = { policy_id: '1', name: 'P', description: null, status: 'reviewed' };
       const updatedPolicy: Policy = { ...currentPolicy, status: 'approved' };
 
-      sinon.stub(PolicyRepository.prototype, 'getPolicy').resolves(currentPolicy);
+      sinon.stub(PolicyRepository.prototype, 'getPolicyWithLock').resolves(currentPolicy);
       const updateStub = sinon.stub(PolicyRepository.prototype, 'updatePolicy').resolves(updatedPolicy);
       sinon.stub(TeamPolicyRepository.prototype, 'getTeamPolicies').resolves([]);
       const materializeStub = sinon
@@ -372,7 +442,7 @@ describe('PolicyService', () => {
     it('allows approving directly from requested and materializes linked team access', async () => {
       const currentPolicy: Policy = { policy_id: '1', name: 'P', description: null, status: 'requested' };
       const updatedPolicy: Policy = { ...currentPolicy, status: 'approved' };
-      sinon.stub(PolicyRepository.prototype, 'getPolicy').resolves(currentPolicy);
+      sinon.stub(PolicyRepository.prototype, 'getPolicyWithLock').resolves(currentPolicy);
       const updateStub = sinon.stub(PolicyRepository.prototype, 'updatePolicy').resolves(updatedPolicy);
       const getTeamPoliciesStub = sinon.stub(TeamPolicyRepository.prototype, 'getTeamPolicies').resolves([
         {
@@ -402,7 +472,7 @@ describe('PolicyService', () => {
     it('allows approving from denied and skips materialization when no team policies are linked', async () => {
       const currentPolicy: Policy = { policy_id: '1', name: 'P', description: null, status: 'denied' };
       const updatedPolicy: Policy = { ...currentPolicy, status: 'approved' };
-      sinon.stub(PolicyRepository.prototype, 'getPolicy').resolves(currentPolicy);
+      sinon.stub(PolicyRepository.prototype, 'getPolicyWithLock').resolves(currentPolicy);
       const updateStub = sinon.stub(PolicyRepository.prototype, 'updatePolicy').resolves(updatedPolicy);
       const getTeamPoliciesStub = sinon.stub(TeamPolicyRepository.prototype, 'getTeamPolicies').resolves([]);
       const materializePolicyStub = sinon
@@ -417,6 +487,132 @@ describe('PolicyService', () => {
       expect(materializePolicyStub).to.not.have.been.called;
       expect(grantTeamAccessStub).to.not.have.been.called;
       expect(result).to.eql(updatedPolicy);
+    });
+  });
+
+  describe('getPolicyWithLock', () => {
+    it('returns the policy the repository locked', async () => {
+      const lockedPolicy: Policy = { policy_id: '1', name: 'P', description: null, status: 'reviewed' };
+      const lockStub = sinon.stub(PolicyRepository.prototype, 'getPolicyWithLock').resolves(lockedPolicy);
+
+      const result = await policyService.getPolicyWithLock('1');
+
+      expect(lockStub).to.have.been.calledOnceWith('1');
+      expect(result).to.equal(lockedPolicy);
+    });
+  });
+
+  describe('updatePolicyStatus', () => {
+    const linkedTeamPolicies = [
+      {
+        team_policy_id: 'tp-1',
+        team_id: 'team-1',
+        policy_id: '1',
+        team_name: 'A',
+        policy_name: 'P',
+        record_end_date: null
+      },
+      {
+        team_policy_id: 'tp-2',
+        team_id: 'team-2',
+        policy_id: '1',
+        team_name: 'B',
+        policy_name: 'P',
+        record_end_date: null
+      }
+    ];
+
+    it('locks the policy, writes only the status and returns the updated policy', async () => {
+      const currentPolicy: Policy = { policy_id: '1', name: 'P', description: null, status: 'requested' };
+      const updatedPolicy: Policy = { ...currentPolicy, status: 'reviewed' };
+      const lockStub = sinon.stub(PolicyRepository.prototype, 'getPolicyWithLock').resolves(currentPolicy);
+      const updateStub = sinon.stub(PolicyRepository.prototype, 'updatePolicy').resolves(updatedPolicy);
+      const getTeamPoliciesStub = sinon.stub(TeamPolicyRepository.prototype, 'getTeamPolicies');
+
+      const result = await policyService.updatePolicyStatus('1', 'reviewed');
+
+      expect(result).to.eql(updatedPolicy);
+      expect(lockStub).to.have.been.calledOnceWith('1');
+      expect(updateStub).to.have.been.calledOnceWith('1', { status: 'reviewed' });
+      expect(lockStub).to.have.been.calledBefore(updateStub);
+      // requested → reviewed does not involve `approved`, so the cache is not read or written.
+      expect(getTeamPoliciesStub).not.to.have.been.called;
+    });
+
+    it('returns the locked policy without writing when the status is already the one asked for', async () => {
+      const currentPolicy: Policy = { policy_id: '1', name: 'P', description: null, status: 'approved' };
+      sinon.stub(PolicyRepository.prototype, 'getPolicyWithLock').resolves(currentPolicy);
+      const updateStub = sinon.stub(PolicyRepository.prototype, 'updatePolicy');
+      const getTeamPoliciesStub = sinon.stub(TeamPolicyRepository.prototype, 'getTeamPolicies');
+
+      const result = await policyService.updatePolicyStatus('1', 'approved');
+
+      expect(result).to.equal(currentPolicy);
+      expect(updateStub).not.to.have.been.called;
+      expect(getTeamPoliciesStub).not.to.have.been.called;
+    });
+
+    it('does not refuse a policy that belongs to a data request, and never looks for one', async () => {
+      const currentPolicy: Policy = { policy_id: '1', name: 'P', description: null, status: 'reviewed' };
+      const updatedPolicy: Policy = { ...currentPolicy, status: 'approved' };
+      sinon.stub(PolicyRepository.prototype, 'getPolicyWithLock').resolves(currentPolicy);
+      sinon.stub(PolicyRepository.prototype, 'updatePolicy').resolves(updatedPolicy);
+      sinon.stub(TeamPolicyRepository.prototype, 'getTeamPolicies').resolves([]);
+      const findPolicyDataRequestStub = sinon.stub(PolicyRepository.prototype, 'findPolicyDataRequest');
+
+      const result = await policyService.updatePolicyStatus('1', 'approved');
+
+      expect(result).to.eql(updatedPolicy);
+      expect(findPolicyDataRequestStub).not.to.have.been.called;
+    });
+
+    it('grants each linked team after the status write on a move into approved', async () => {
+      const currentPolicy: Policy = { policy_id: '1', name: 'P', description: null, status: 'reviewed' };
+      sinon.stub(PolicyRepository.prototype, 'getPolicyWithLock').resolves(currentPolicy);
+      const updateStub = sinon
+        .stub(PolicyRepository.prototype, 'updatePolicy')
+        .resolves({ ...currentPolicy, status: 'approved' });
+      sinon.stub(TeamPolicyRepository.prototype, 'getTeamPolicies').resolves(linkedTeamPolicies);
+      const materializePolicyStub = sinon
+        .stub(SecurityScopeService.prototype, 'materializePolicyStatementScopes')
+        .resolves(true);
+      const grantTeamAccessStub = sinon.stub(SecurityScopeService.prototype, 'grantTeamAccessForPolicy').resolves();
+
+      await policyService.updatePolicyStatus('1', 'approved');
+
+      expect(materializePolicyStub).to.have.been.calledOnceWith('1');
+      expect(updateStub).to.have.been.calledBefore(materializePolicyStub);
+      expect(grantTeamAccessStub).to.have.been.calledTwice;
+      expect(grantTeamAccessStub.firstCall).to.have.been.calledWith('team-1', '1');
+      expect(grantTeamAccessStub.secondCall).to.have.been.calledWith('team-2', '1');
+    });
+
+    it('rebuilds each linked team on a move out of approved', async () => {
+      const currentPolicy: Policy = { policy_id: '1', name: 'P', description: null, status: 'approved' };
+      sinon.stub(PolicyRepository.prototype, 'getPolicyWithLock').resolves(currentPolicy);
+      sinon.stub(PolicyRepository.prototype, 'updatePolicy').resolves({ ...currentPolicy, status: 'denied' });
+      sinon.stub(TeamPolicyRepository.prototype, 'getTeamPolicies').resolves(linkedTeamPolicies);
+      const rebuildStub = sinon.stub(SecurityScopeService.prototype, 'rebuildTeamSecurityScopes').resolves();
+
+      await policyService.updatePolicyStatus('1', 'denied');
+
+      expect(rebuildStub).to.have.been.calledTwice;
+      expect(rebuildStub.firstCall).to.have.been.calledWith('team-1');
+      expect(rebuildStub.secondCall).to.have.been.calledWith('team-2');
+    });
+
+    it('writes nothing when the policy does not exist or has ended', async () => {
+      sinon.stub(PolicyRepository.prototype, 'getPolicyWithLock').rejects(new ApiNotFoundError('Policy not found'));
+      const updateStub = sinon.stub(PolicyRepository.prototype, 'updatePolicy');
+
+      try {
+        await policyService.updatePolicyStatus('1', 'approved');
+        expect.fail();
+      } catch (error) {
+        expect(error).to.be.instanceOf(ApiNotFoundError);
+      }
+
+      expect(updateStub).not.to.have.been.called;
     });
   });
 
@@ -552,6 +748,35 @@ describe('PolicyService', () => {
   });
 
   describe('deletePolicy', () => {
+    let findPolicyDataRequestStub: sinon.SinonStub;
+
+    beforeEach(() => {
+      // By default the policy belongs to no data request, so the delete is not refused.
+      findPolicyDataRequestStub = sinon.stub(PolicyRepository.prototype, 'findPolicyDataRequest').resolves(null);
+    });
+
+    it('refuses a policy that belongs to a data request, before any delete or cache work', async () => {
+      findPolicyDataRequestStub.resolves({ data_request_id: 'a1b2c3d4-e5f6-7890-abcd-ef1234567890' });
+      const getTeamPoliciesStub = sinon.stub(TeamPolicyRepository.prototype, 'getTeamPolicies');
+      const deletePolicyStub = sinon.stub(PolicyRepository.prototype, 'deletePolicy');
+      const rebuildStub = sinon.stub(SecurityScopeService.prototype, 'rebuildTeamSecurityScopesForTeams');
+
+      try {
+        await policyService.deletePolicy('1');
+        expect.fail();
+      } catch (error) {
+        expect(error).to.be.instanceOf(ApiConflictError);
+        expect((error as ApiConflictError).message).to.equal(
+          'This policy belongs to a data request. Delete the data request instead.'
+        );
+      }
+
+      expect(findPolicyDataRequestStub).to.have.been.calledOnceWith('1');
+      expect(getTeamPoliciesStub).not.to.have.been.called;
+      expect(deletePolicyStub).not.to.have.been.called;
+      expect(rebuildStub).not.to.have.been.called;
+    });
+
     it('should fetch teams before soft-delete, then rebuild team scope grants', async () => {
       const getTeamPoliciesStub = sinon.stub(TeamPolicyRepository.prototype, 'getTeamPolicies').resolves([
         {
@@ -626,32 +851,48 @@ describe('PolicyService', () => {
   });
 
   describe('getPolicyWithStatements', () => {
-    it('should call repository.getPolicy and return policy with statements', async () => {
-      const mockPolicy: Policy = { policy_id: '1', name: 'Test Policy', description: 'Test', status: 'approved' };
-      const mockStatements: PolicyStatement[] = [
-        {
-          policy_statement_id: 's1',
-          policy_id: '1',
-          effect: PolicyEffect.ALLOW,
-          submission_feature_urn: 'urn:*:telemetry:*',
-          security_scope_id: '55555555-5555-5555-5555-555555555555',
-          policy_expression_id: null
-        }
-      ];
+    const mockPolicy: Policy = { policy_id: '1', name: 'Test Policy', description: 'Test', status: 'approved' };
+    const mockStatements: PolicyStatement[] = [
+      {
+        policy_statement_id: 's1',
+        policy_id: '1',
+        effect: PolicyEffect.ALLOW,
+        submission_feature_urn: 'urn:*:telemetry:*',
+        security_scope_id: '55555555-5555-5555-5555-555555555555',
+        policy_expression_id: null
+      }
+    ];
+
+    it('returns the policy with its statements and a null data_request_id when it belongs to no data request', async () => {
       const getPolicyStub = sinon.stub(PolicyRepository.prototype, 'getPolicy').resolves(mockPolicy);
       const getPolicyStatementsStub = sinon
         .stub(PolicyStatementRepository.prototype, 'getPolicyStatements')
         .resolves(mockStatements);
+      const findPolicyDataRequestStub = sinon.stub(PolicyRepository.prototype, 'findPolicyDataRequest').resolves(null);
 
       const result = await policyService.getPolicyWithStatements('1');
 
       expect(getPolicyStub).to.have.been.calledWith('1');
       expect(getPolicyStatementsStub).to.have.been.calledWith('1');
+      expect(findPolicyDataRequestStub).to.have.been.calledOnceWith('1');
       expect(result).to.eql({
         ...mockPolicy,
         statements: [mockStatements[0]],
-        expressions: []
+        expressions: [],
+        data_request_id: null
       });
+    });
+
+    it('returns the id of the data request the policy belongs to', async () => {
+      const dataRequestId = '11111111-1111-4111-8111-111111111111';
+      sinon.stub(PolicyRepository.prototype, 'getPolicy').resolves(mockPolicy);
+      sinon.stub(PolicyStatementRepository.prototype, 'getPolicyStatements').resolves(mockStatements);
+      sinon.stub(PolicyRepository.prototype, 'findPolicyDataRequest').resolves({ data_request_id: dataRequestId });
+
+      const result = await policyService.getPolicyWithStatements('1');
+
+      expect(result.data_request_id).to.equal(dataRequestId);
+      expect(result.statements).to.eql(mockStatements);
     });
   });
 
@@ -932,6 +1173,8 @@ describe('PolicyService', () => {
         policy_expression_id: null
       };
       const insertPolicyStub = sinon.stub(PolicyRepository.prototype, 'insertPolicy').resolves(mockPolicy);
+      // The second statement names a submission, so the statement service looks for an owning download.
+      sinon.stub(PolicyRepository.prototype, 'findPolicyDownload').resolves(null);
       const insertStatementStub = sinon.stub(PolicyStatementRepository.prototype, 'insertPolicyStatement');
       insertStatementStub.onCall(0).resolves(mockStatement1);
       insertStatementStub.onCall(1).resolves(mockStatement2);

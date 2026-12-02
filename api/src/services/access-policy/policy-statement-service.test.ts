@@ -3,13 +3,14 @@ import { describe } from 'mocha';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import { getMockDBConnection } from '../../__mocks__/db';
-import { ApiValidationError } from '../../errors/api-error';
+import { ApiConflictError, ApiValidationError } from '../../errors/api-error';
 import {
   CreatePolicyStatement,
   PolicyEffect,
   PolicyStatement,
   UpdatePolicyStatement
 } from '../../models/policy-statement';
+import { PolicyRepository } from '../../repositories/authorization/policy-repository';
 import { PolicyStatementRepository } from '../../repositories/authorization/policy-statement-repository';
 import { TeamPolicyRepository } from '../../repositories/authorization/team-policy-repository';
 import { PolicyExpressionRepository } from '../../repositories/policy-expression-repository';
@@ -38,6 +39,263 @@ describe('PolicyStatementService', () => {
     sinon.restore();
   });
 
+  const DENY_REFUSAL =
+    "A download's policy cannot have a deny statement. Narrow it with allow statements and expressions.";
+  const policyDownload = { download_id: '66666666-6666-6666-6666-666666666666' };
+
+  describe('deny statements on a policy a download owns', () => {
+    const policyId = '22222222-2222-2222-2222-222222222222';
+    const statementOf = (effect: PolicyEffect): PolicyStatement => ({
+      policy_statement_id: '11111111-1111-1111-1111-111111111111',
+      policy_id: policyId,
+      effect,
+      submission_feature_urn: 'urn:1:survey:1',
+      security_scope_id: '55555555-5555-5555-5555-555555555555',
+      policy_expression_id: null
+    });
+
+    it('createPolicyStatement refuses a deny statement before anything is written', async () => {
+      const findDownloadStub = sinon.stub(PolicyRepository.prototype, 'findPolicyDownload').resolves(policyDownload);
+      const insertStub = sinon.stub(PolicyStatementRepository.prototype, 'insertPolicyStatement');
+      const refreshStub = sinon.stub(SecurityScopeService.prototype, 'refreshAccessForPolicy');
+
+      try {
+        await service.createPolicyStatement({
+          policy_id: policyId,
+          effect: PolicyEffect.DENY,
+          submission_feature_urn: 'urn:1:survey:1'
+        });
+        expect.fail();
+      } catch (error) {
+        expect(error).to.be.instanceOf(ApiConflictError);
+        expect((error as ApiConflictError).message).to.equal(DENY_REFUSAL);
+      }
+
+      expect(findDownloadStub).to.have.been.calledOnceWithExactly(policyId);
+      expect(insertStub).not.to.have.been.called;
+      expect(refreshStub).not.to.have.been.called;
+    });
+
+    it('createPolicyStatement stores a deny statement on a policy no download owns', async () => {
+      sinon.stub(PolicyRepository.prototype, 'findPolicyDownload').resolves(null);
+      const insertStub = sinon
+        .stub(PolicyStatementRepository.prototype, 'insertPolicyStatement')
+        .resolves(statementOf(PolicyEffect.DENY));
+      sinon.stub(SecurityScopeService.prototype, 'refreshAccessForPolicy').resolves();
+
+      const result = await service.createPolicyStatement({
+        policy_id: policyId,
+        effect: PolicyEffect.DENY,
+        submission_feature_urn: 'urn:1:survey:1'
+      });
+
+      expect(result.effect).to.equal(PolicyEffect.DENY);
+      expect(insertStub).to.have.been.calledOnce;
+    });
+
+    it('createPolicyStatement does not look for a download when the effect is allow', async () => {
+      const findDownloadStub = sinon.stub(PolicyRepository.prototype, 'findPolicyDownload');
+      sinon
+        .stub(PolicyStatementRepository.prototype, 'insertPolicyStatement')
+        .resolves(statementOf(PolicyEffect.ALLOW));
+      sinon.stub(SecurityScopeService.prototype, 'refreshAccessForPolicy').resolves();
+
+      await service.createPolicyStatement({
+        policy_id: policyId,
+        effect: PolicyEffect.ALLOW,
+        submission_feature_urn: 'urn:*:survey:*'
+      });
+
+      expect(findDownloadStub).not.to.have.been.called;
+    });
+
+    for (const storedEffect of [PolicyEffect.ALLOW, PolicyEffect.DENY]) {
+      it(`updatePolicyStatement refuses a payload that sets deny on a stored ${storedEffect} statement, before anything is written`, async () => {
+        sinon.stub(PolicyStatementRepository.prototype, 'getPolicyStatement').resolves(statementOf(storedEffect));
+        const findDownloadStub = sinon.stub(PolicyRepository.prototype, 'findPolicyDownload').resolves(policyDownload);
+        const updateStub = sinon.stub(PolicyStatementRepository.prototype, 'updatePolicyStatement');
+        const refreshStub = sinon.stub(SecurityScopeService.prototype, 'refreshAccessForPolicy');
+
+        try {
+          await service.updatePolicyStatement('11111111-1111-1111-1111-111111111111', { effect: PolicyEffect.DENY });
+          expect.fail();
+        } catch (error) {
+          expect(error).to.be.instanceOf(ApiConflictError);
+          expect((error as ApiConflictError).message).to.equal(DENY_REFUSAL);
+        }
+
+        expect(findDownloadStub).to.have.been.calledOnceWithExactly(policyId);
+        expect(updateStub).not.to.have.been.called;
+        expect(refreshStub).not.to.have.been.called;
+      });
+    }
+
+    it('updatePolicyStatement saves an update that does not include the effect of a stored deny statement, without looking for a download', async () => {
+      const stored = statementOf(PolicyEffect.DENY);
+      sinon.stub(PolicyStatementRepository.prototype, 'getPolicyStatement').resolves(stored);
+      const findDownloadStub = sinon.stub(PolicyRepository.prototype, 'findPolicyDownload').resolves(policyDownload);
+      const updateStub = sinon.stub(PolicyStatementRepository.prototype, 'updatePolicyStatement').resolves(stored);
+
+      const result = await service.updatePolicyStatement(stored.policy_statement_id, { policy_expression_id: null });
+
+      expect(result).to.eql(stored);
+      expect(findDownloadStub).not.to.have.been.called;
+      expect(updateStub).to.have.been.calledOnce;
+    });
+
+    it('updatePolicyStatement does not look for a download when the payload sets allow', async () => {
+      const stored = statementOf(PolicyEffect.DENY);
+      sinon.stub(PolicyStatementRepository.prototype, 'getPolicyStatement').resolves(stored);
+      const findDownloadStub = sinon.stub(PolicyRepository.prototype, 'findPolicyDownload');
+      sinon
+        .stub(PolicyStatementRepository.prototype, 'updatePolicyStatement')
+        .resolves(statementOf(PolicyEffect.ALLOW));
+      sinon.stub(SecurityScopeService.prototype, 'refreshAccessForPolicy').resolves();
+
+      await service.updatePolicyStatement(stored.policy_statement_id, { effect: PolicyEffect.ALLOW });
+
+      expect(findDownloadStub).not.to.have.been.called;
+    });
+  });
+
+  describe('statements narrowed to a submission or a feature on a policy a download owns', () => {
+    const NARROWED_REFUSAL =
+      "A download's policy applies statements by feature type only. Use urn:*:<feature type>:* and narrow it with an expression.";
+    const policyId = '22222222-2222-2222-2222-222222222222';
+    const statementOf = (urn: string): PolicyStatement => ({
+      policy_statement_id: '11111111-1111-1111-1111-111111111111',
+      policy_id: policyId,
+      effect: PolicyEffect.ALLOW,
+      submission_feature_urn: urn,
+      security_scope_id: '55555555-5555-5555-5555-555555555555',
+      policy_expression_id: null
+    });
+    const narrowedUrns = ['urn:42:survey:*', 'urn:*:survey:7', 'urn:42:survey:7'];
+
+    for (const urn of narrowedUrns) {
+      it(`createPolicyStatement refuses an allow statement for ${urn} before anything is written`, async () => {
+        const findDownloadStub = sinon.stub(PolicyRepository.prototype, 'findPolicyDownload').resolves(policyDownload);
+        const insertStub = sinon.stub(PolicyStatementRepository.prototype, 'insertPolicyStatement');
+        const refreshStub = sinon.stub(SecurityScopeService.prototype, 'refreshAccessForPolicy');
+
+        try {
+          await service.createPolicyStatement({
+            policy_id: policyId,
+            effect: PolicyEffect.ALLOW,
+            submission_feature_urn: urn
+          });
+          expect.fail();
+        } catch (error) {
+          expect(error).to.be.instanceOf(ApiConflictError);
+          expect((error as ApiConflictError).message).to.equal(NARROWED_REFUSAL);
+        }
+
+        expect(findDownloadStub).to.have.been.calledOnceWithExactly(policyId);
+        expect(insertStub).not.to.have.been.called;
+        expect(refreshStub).not.to.have.been.called;
+      });
+
+      it(`updatePolicyStatement refuses a payload that sets the URN to ${urn}, before anything is written`, async () => {
+        sinon.stub(PolicyStatementRepository.prototype, 'getPolicyStatement').resolves(statementOf('urn:*:survey:*'));
+        const findDownloadStub = sinon.stub(PolicyRepository.prototype, 'findPolicyDownload').resolves(policyDownload);
+        const updateStub = sinon.stub(PolicyStatementRepository.prototype, 'updatePolicyStatement');
+        const refreshStub = sinon.stub(SecurityScopeService.prototype, 'refreshAccessForPolicy');
+
+        try {
+          await service.updatePolicyStatement('11111111-1111-1111-1111-111111111111', {
+            submission_feature_urn: urn
+          });
+          expect.fail();
+        } catch (error) {
+          expect(error).to.be.instanceOf(ApiConflictError);
+          expect((error as ApiConflictError).message).to.equal(NARROWED_REFUSAL);
+        }
+
+        expect(findDownloadStub).to.have.been.calledOnceWithExactly(policyId);
+        expect(updateStub).not.to.have.been.called;
+        expect(refreshStub).not.to.have.been.called;
+      });
+    }
+
+    it('createPolicyStatement gives the deny refusal when the statement is both deny and narrowed', async () => {
+      sinon.stub(PolicyRepository.prototype, 'findPolicyDownload').resolves(policyDownload);
+
+      try {
+        await service.createPolicyStatement({
+          policy_id: policyId,
+          effect: PolicyEffect.DENY,
+          submission_feature_urn: 'urn:42:survey:7'
+        });
+        expect.fail();
+      } catch (error) {
+        expect(error).to.be.instanceOf(ApiConflictError);
+        expect((error as ApiConflictError).message).to.equal(DENY_REFUSAL);
+      }
+    });
+
+    it('createPolicyStatement stores a narrowed statement on a policy no download owns', async () => {
+      const findDownloadStub = sinon.stub(PolicyRepository.prototype, 'findPolicyDownload').resolves(null);
+      const insertStub = sinon
+        .stub(PolicyStatementRepository.prototype, 'insertPolicyStatement')
+        .resolves(statementOf('urn:42:survey:7'));
+      sinon.stub(SecurityScopeService.prototype, 'refreshAccessForPolicy').resolves();
+
+      const result = await service.createPolicyStatement({
+        policy_id: policyId,
+        effect: PolicyEffect.ALLOW,
+        submission_feature_urn: 'urn:42:survey:7'
+      });
+
+      expect(result.submission_feature_urn).to.equal('urn:42:survey:7');
+      expect(findDownloadStub).to.have.been.calledOnceWithExactly(policyId);
+      expect(insertStub).to.have.been.calledOnce;
+    });
+
+    it('updatePolicyStatement saves a narrowed URN on a policy no download owns', async () => {
+      sinon.stub(PolicyStatementRepository.prototype, 'getPolicyStatement').resolves(statementOf('urn:*:survey:*'));
+      sinon.stub(PolicyRepository.prototype, 'findPolicyDownload').resolves(null);
+      const updateStub = sinon
+        .stub(PolicyStatementRepository.prototype, 'updatePolicyStatement')
+        .resolves(statementOf('urn:42:survey:*'));
+      sinon.stub(SecurityScopeService.prototype, 'refreshAccessForPolicy').resolves();
+
+      const result = await service.updatePolicyStatement('11111111-1111-1111-1111-111111111111', {
+        submission_feature_urn: 'urn:42:survey:*'
+      });
+
+      expect(result.submission_feature_urn).to.equal('urn:42:survey:*');
+      expect(updateStub).to.have.been.calledOnce;
+    });
+
+    it('updatePolicyStatement does not look for a download when the payload sets a URN of a feature type only', async () => {
+      sinon.stub(PolicyStatementRepository.prototype, 'getPolicyStatement').resolves(statementOf('urn:*:survey:*'));
+      const findDownloadStub = sinon.stub(PolicyRepository.prototype, 'findPolicyDownload');
+      sinon
+        .stub(PolicyStatementRepository.prototype, 'updatePolicyStatement')
+        .resolves(statementOf('urn:*:telemetry:*'));
+      sinon.stub(SecurityScopeService.prototype, 'refreshAccessForPolicy').resolves();
+
+      await service.updatePolicyStatement('11111111-1111-1111-1111-111111111111', {
+        submission_feature_urn: 'urn:*:telemetry:*'
+      });
+
+      expect(findDownloadStub).not.to.have.been.called;
+    });
+
+    it('updatePolicyStatement saves an update that does not include the URN of a stored narrowed statement, without looking for a download', async () => {
+      const stored = statementOf('urn:42:survey:7');
+      sinon.stub(PolicyStatementRepository.prototype, 'getPolicyStatement').resolves(stored);
+      const findDownloadStub = sinon.stub(PolicyRepository.prototype, 'findPolicyDownload').resolves(policyDownload);
+      const updateStub = sinon.stub(PolicyStatementRepository.prototype, 'updatePolicyStatement').resolves(stored);
+
+      const result = await service.updatePolicyStatement(stored.policy_statement_id, { policy_expression_id: null });
+
+      expect(result).to.eql(stored);
+      expect(findDownloadStub).not.to.have.been.called;
+      expect(updateStub).to.have.been.calledOnce;
+    });
+  });
+
   describe('createPolicyStatement', () => {
     it('should call repository.insertPolicyStatement and return the created record', async () => {
       const mockStatement: PolicyStatement = {
@@ -48,6 +306,8 @@ describe('PolicyStatementService', () => {
         security_scope_id: '55555555-5555-5555-5555-555555555555',
         policy_expression_id: null
       };
+      // The URN names a submission and a feature, so the service looks for an owning download.
+      sinon.stub(PolicyRepository.prototype, 'findPolicyDownload').resolves(null);
       const stub = sinon.stub(PolicyStatementRepository.prototype, 'insertPolicyStatement').resolves(mockStatement);
       const refreshStub = sinon.stub(SecurityScopeService.prototype, 'refreshAccessForPolicy').resolves();
 
@@ -78,6 +338,8 @@ describe('PolicyStatementService', () => {
         security_scope_id: '55555555-5555-5555-5555-555555555555',
         policy_expression_id: '33333333-3333-3333-3333-333333333333'
       };
+      // The URN names a submission and a feature, so the service looks for an owning download.
+      sinon.stub(PolicyRepository.prototype, 'findPolicyDownload').resolves(null);
       const insertStub = sinon
         .stub(PolicyStatementRepository.prototype, 'insertPolicyStatement')
         .resolves(linkedStatement);
@@ -177,6 +439,8 @@ describe('PolicyStatementService', () => {
       };
       const stub = sinon.stub(PolicyStatementRepository.prototype, 'updatePolicyStatement').resolves(mockStatement);
       sinon.stub(PolicyStatementRepository.prototype, 'getPolicyStatement').resolves(mockStatement);
+      // No download owns the policy, so a deny effect is not refused.
+      sinon.stub(PolicyRepository.prototype, 'findPolicyDownload').resolves(null);
       const refreshStub = sinon.stub(SecurityScopeService.prototype, 'refreshAccessForPolicy').resolves();
 
       const updateData: UpdatePolicyStatement = {
@@ -274,6 +538,8 @@ describe('PolicyStatementService', () => {
         ...existingStatement,
         submission_feature_urn: 'urn:1:survey:2'
       };
+      // The new URN names a submission and a feature, so the service looks for an owning download.
+      sinon.stub(PolicyRepository.prototype, 'findPolicyDownload').resolves(null);
       sinon.stub(PolicyStatementRepository.prototype, 'getPolicyStatement').resolves(existingStatement);
       sinon.stub(PolicyStatementRepository.prototype, 'updatePolicyStatement').resolves(updatedStatement);
       const refreshStub = sinon.stub(SecurityScopeService.prototype, 'refreshAccessForPolicy').resolves();

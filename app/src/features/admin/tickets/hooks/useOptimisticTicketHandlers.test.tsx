@@ -14,6 +14,7 @@ const baseDataRequest: DataRequestResponse = {
   team_id: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
   requested_by: 1,
   ticket_id: '11111111-1111-1111-1111-111111111111',
+  download_id: 'download-1',
   policy_id: 'cccccccc-cccc-cccc-cccc-cccccccccccc',
   status: PolicyStatus.REQUESTED,
   create_date: '2026-03-01T00:00:00.000Z'

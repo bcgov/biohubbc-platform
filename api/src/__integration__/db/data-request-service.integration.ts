@@ -1,7 +1,9 @@
 // Integration test for DataRequestService — verifies that creating a data
 // request writes the expected ticket + team + policy + statement + expression
-// + team_policy rows against a real database for the search-driven flow, and
+// + draft download rows against a real database for the search-driven flow, and
 // preserves the no-statement baseline for the administrative ticket-bound flow.
+// A request creates one team and no team_policy row: it is fulfilled through its
+// download, never through search access.
 //
 // Also verifies:
 //   - The service treats `system_user_ids` as the canonical team membership and
@@ -29,8 +31,8 @@ import SQL from 'sql-template-strings';
 import { defaultPoolConfig, getAPIUserDBConnection, IDBConnection, initDBPool } from '../../database/db';
 import { ExpressionTree } from '../../models/expression-tree';
 import { SecurityScopeService } from '../../services/access-policy/security-scope-service';
-import { TeamPolicyService } from '../../services/access-policy/team-policy-service';
 import { DataRequestService } from '../../services/data-request-service';
+import { DownloadService } from '../../services/download/download-service';
 import { ExpressionTreeService } from '../../services/expression-tree-service';
 import { TagRuleEvaluationService } from '../../services/tag-rule-evaluation-service';
 import { TicketService } from '../../services/ticket-service';
@@ -140,6 +142,16 @@ describe('DataRequestService (integration)', function () {
   }
 
   /**
+   * Helper: count the `team_policy` rows of a policy, ended or not.
+   */
+  async function teamPolicyCount(policyId: string): Promise<number> {
+    const result = await connection.sql(SQL`
+      SELECT count(*)::int AS n FROM team_policy WHERE policy_id = ${policyId};
+    `);
+    return result.rows[0].n;
+  }
+
+  /**
    * Helper: fetch the system_user_id set for a team.
    */
   async function teamMemberIds(teamId: string): Promise<number[]> {
@@ -152,7 +164,7 @@ describe('DataRequestService (integration)', function () {
   }
 
   describe('createDataRequest (search-driven flow)', () => {
-    it('I1: persists DR + ticket + 2 teams + policy(status=requested) + 1 ALLOW + 1 expression + 1 link + 1 team_policy; never grants team scopes', async () => {
+    it('I1: persists DR + ticket + 1 team + policy(status=requested) + 1 ALLOW + 1 expression + 1 link + a draft download linked to the team; no team_policy and no team scopes', async () => {
       const requester = await createUser('I1-req');
       const collaborator = await createUser('I1-coll');
       const expression = buildExpression('I1-tree');
@@ -170,8 +182,10 @@ describe('DataRequestService (integration)', function () {
 
       // Data request row
       const drRows = await connection.sql(SQL`
-        SELECT data_request_id, requested_by, ticket_id, team_id, policy_id
-        FROM data_request WHERE data_request_id = ${dataRequest.data_request_id};
+        SELECT dr.data_request_id, dr.requested_by, dr.ticket_id, dr.team_id, dr.download_id, d.policy_id
+        FROM data_request dr
+        JOIN download d ON d.download_id = dr.download_id
+        WHERE dr.data_request_id = ${dataRequest.data_request_id};
       `);
       expect(drRows.rowCount).to.equal(1);
       expect(drRows.rows[0].requested_by).to.equal(requester);
@@ -188,6 +202,8 @@ describe('DataRequestService (integration)', function () {
       `);
       expect(policyRows.rowCount).to.equal(1);
       expect(policyRows.rows[0].status).to.equal('requested');
+      expect(dataRequest.policy_id).to.equal(drRows.rows[0].policy_id);
+      expect(dataRequest.download_id).to.equal(drRows.rows[0].download_id);
 
       // Exactly one ALLOW statement, survey-scoped URN
       const statements = await activeStatements(dataRequest.policy_id);
@@ -207,24 +223,25 @@ describe('DataRequestService (integration)', function () {
       const roundTripped = await expressionTreeService.readExpressionTree(links.rows[0].expression_id);
       expect(roundTripped).to.deep.equal(expression);
 
-      // team_policy row linking the policy team to the policy
-      const teamPolicyRows = await connection.sql(SQL`
-        SELECT team_id FROM team_policy WHERE policy_id = ${dataRequest.policy_id};
-      `);
-      expect(teamPolicyRows.rowCount).to.equal(1);
-      const policyTeamId = teamPolicyRows.rows[0].team_id as string;
+      // Nothing links the policy to a team: the request grants nothing in search.
+      expect(await teamPolicyCount(dataRequest.policy_id)).to.equal(0);
+
+      // The requesting team is linked to the request's draft download instead.
       const dataRequestTeamId = drRows.rows[0].team_id as string;
-      expect(policyTeamId).to.not.equal(dataRequestTeamId);
+      const downloadTeamRows = await connection.sql(SQL`
+        SELECT team_id FROM download_team
+        WHERE download_id = ${drRows.rows[0].download_id}
+          AND record_end_date IS NULL;
+      `);
+      expect(downloadTeamRows.rows).to.deep.equal([{ team_id: dataRequestTeamId }]);
 
-      // Each auto-created team has exactly the deduped `system_user_ids` the service was given.
+      // The auto-created team has exactly the deduped `system_user_ids` the service was given.
       expect(await teamMemberIds(dataRequestTeamId)).to.deep.equal([requester, collaborator].sort((a, b) => a - b));
-      expect(await teamMemberIds(policyTeamId)).to.deep.equal([requester, collaborator].sort((a, b) => a - b));
 
-      // Security guarantee: a `requested` policy must NOT have leaked any team_security_scope rows.
-      // Access is only granted when the reviewer approves the policy.
+      // Security guarantee: the request must NOT have leaked any team_security_scope rows.
       const scopeGrants = await connection.sql(SQL`
         SELECT count(*)::int AS n FROM team_security_scope
-        WHERE team_id = ANY(${[dataRequestTeamId, policyTeamId]}::uuid[]);
+        WHERE team_id = ${dataRequestTeamId};
       `);
       expect(scopeGrants.rows[0].n).to.equal(0);
     });
@@ -287,7 +304,7 @@ describe('DataRequestService (integration)', function () {
   });
 
   describe('createDataRequestForTicket (legacy ticket-bound flow)', () => {
-    it('I4: empty `featureTypes` preserves the no-statement baseline; the admin flow seeds both teams from the picker selection as-is (requester not auto-added)', async () => {
+    it('I4: empty `featureTypes` preserves the no-statement baseline; the admin flow seeds the requesting team from the picker selection as-is (requester not auto-added)', async () => {
       const requester = await createUser('I4-req');
       const collaborator = await createUser('I4-coll');
 
@@ -323,20 +340,15 @@ describe('DataRequestService (integration)', function () {
 
       // The admin ticket flow passes the picker selection as-is and does NOT auto-add the
       // requester (see DataRequestService contract + paths/tickets/{ticketId}/data-request).
-      // Both DR-owned teams therefore contain exactly the picker selection.
-      const dataRequestTeamId = dataRequest.team_id;
-      const policyTeamRows = await connection.sql(SQL`
-        SELECT team_id FROM team_policy WHERE policy_id = ${dataRequest.policy_id};
-      `);
-      expect(policyTeamRows.rowCount).to.equal(1);
-      const policyTeamId = policyTeamRows.rows[0].team_id as string;
+      // The requesting team therefore contains exactly the picker selection, and no second team is
+      // linked to the policy.
+      expect(await teamPolicyCount(dataRequest.policy_id)).to.equal(0);
 
       const expectedMembers = [requester, collaborator].sort((a, b) => a - b);
-      expect(await teamMemberIds(dataRequestTeamId)).to.deep.equal(expectedMembers);
-      expect(await teamMemberIds(policyTeamId)).to.deep.equal(expectedMembers);
+      expect(await teamMemberIds(dataRequest.team_id)).to.deep.equal(expectedMembers);
     });
 
-    it('I5: empty `system_user_ids` in the admin flow yields empty teams (the picker is the canonical access list; the requester is not auto-added)', async () => {
+    it('I5: empty `system_user_ids` in the admin flow yields an empty requesting team (the picker is the canonical access list; the requester is not auto-added)', async () => {
       const requester = await createUser('I5-req');
 
       const ticket = await ticketService.createTicket({
@@ -346,7 +358,7 @@ describe('DataRequestService (integration)', function () {
       });
 
       // The admin ticket flow passes the picker selection through verbatim. An empty picker
-      // produces empty teams — the requester is not auto-unioned in. See service docstring.
+      // produces an empty team — the requester is not auto-unioned in. See service docstring.
       const dataRequest = await service.createDataRequestForTicket(ticket.ticket_id, {
         requested_by: requester,
         reason: 'I5 empty picker — admin flow does not auto-union the requester',
@@ -355,14 +367,10 @@ describe('DataRequestService (integration)', function () {
         expression: null
       });
 
-      const policyTeamRows = await connection.sql(SQL`
-        SELECT team_id FROM team_policy WHERE policy_id = ${dataRequest.policy_id};
-      `);
-      expect(policyTeamRows.rowCount).to.equal(1);
+      expect(await teamPolicyCount(dataRequest.policy_id)).to.equal(0);
 
-      // The admin flow does not auto-add the requester, so an empty picker yields empty teams.
+      // The admin flow does not auto-add the requester, so an empty picker yields an empty team.
       expect(await teamMemberIds(dataRequest.team_id)).to.deep.equal([]);
-      expect(await teamMemberIds(policyTeamRows.rows[0].team_id as string)).to.deep.equal([]);
     });
   });
 
@@ -416,7 +424,7 @@ describe('DataRequestService (integration)', function () {
       expect(after.rows[0].data_request_count).to.equal(before.rows[0].data_request_count);
     });
 
-    it('I7: a mid-flow failure in team_policy creation rolls back the policy / statement / expression / data_request side-effects of this request', async () => {
+    it('I7: a mid-flow failure linking the download to the team rolls back the policy / statement / expression / data_request side-effects of this request', async () => {
       const requester = await createUser('I7-req');
 
       const before = await connection.sql(SQL`
@@ -427,7 +435,7 @@ describe('DataRequestService (integration)', function () {
           (SELECT count(*)::int FROM data_request) AS data_request_count;
       `);
 
-      sinon.stub(TeamPolicyService.prototype, 'createTeamPolicy').rejects(new Error('I7 simulated mid-flow failure'));
+      sinon.stub(DownloadService.prototype, 'createDownloadTeam').rejects(new Error('I7 simulated mid-flow failure'));
 
       const ticket = await ticketService.createTicket({
         subject: 'I7 rollback ticket',
@@ -438,7 +446,7 @@ describe('DataRequestService (integration)', function () {
       try {
         await service.createDataRequestForTicket(ticket.ticket_id, {
           requested_by: requester,
-          reason: 'I7 mid-flow rollback — team_policy failure must roll back the chain',
+          reason: 'I7 mid-flow rollback — download_team failure must roll back the chain',
           system_user_ids: [],
           featureTypes: ['survey'],
           expression: buildExpression('I7-tree')

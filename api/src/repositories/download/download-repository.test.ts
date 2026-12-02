@@ -466,6 +466,32 @@ describe('DownloadRepository', () => {
     });
   });
 
+  describe('isDownloadOfDeletedDataRequest', () => {
+    const downloadId = 'aaaa0000-0000-0000-0000-000000000001';
+
+    it('returns true when an ended data request owns the download', async () => {
+      const sqlStub = sinon.stub().resolves(mockQueryResult([{ is_deleted: true }], 1));
+      const repo = new DownloadRepository(getMockDBConnection({ sql: sqlStub }));
+
+      const result = await repo.isDownloadOfDeletedDataRequest(downloadId);
+
+      expect(result).to.equal(true);
+      const sqlText: string = sqlStub.firstCall.args[0].text.replace(/\s+/g, ' ');
+      expect(sqlText).to.include('SELECT EXISTS (');
+      expect(sqlText).to.include('FROM data_request dr');
+      expect(sqlText).to.include('dr.download_id = $1');
+      expect(sqlText).to.include('dr.record_end_date IS NOT NULL');
+      expect(sqlStub.firstCall.args[0].values).to.eql([downloadId]);
+    });
+
+    it('returns false when no ended data request owns the download', async () => {
+      const sqlStub = sinon.stub().resolves(mockQueryResult([{ is_deleted: false }], 1));
+      const repo = new DownloadRepository(getMockDBConnection({ sql: sqlStub }));
+
+      expect(await repo.isDownloadOfDeletedDataRequest(downloadId)).to.equal(false);
+    });
+  });
+
   describe('streamFeatureBaseByFeatureIds', () => {
     const DOWNLOAD_ID = 'dddd0000-0000-0000-0000-000000000001';
     const FEATURE_IDS = Buffer.from('feature-type-bitmap');

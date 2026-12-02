@@ -24,3 +24,15 @@ export type CreatePolicy = z.infer<typeof CreatePolicy>;
 
 export const UpdatePolicy = CreatePolicy.partial();
 export type UpdatePolicy = z.infer<typeof UpdatePolicy>;
+
+// The data request a policy belongs to. A policy belongs to at most one, through the request's download.
+export const PolicyDataRequest = z.object({
+  data_request_id: z.guid()
+});
+export type PolicyDataRequest = z.infer<typeof PolicyDataRequest>;
+
+// The download that owns a policy. A policy is owned by at most one: `download.policy_id` is unique.
+export const PolicyDownload = z.object({
+  download_id: z.guid()
+});
+export type PolicyDownload = z.infer<typeof PolicyDownload>;

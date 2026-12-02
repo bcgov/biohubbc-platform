@@ -7,6 +7,7 @@ import {
   DataRequestListResponse,
   DataRequestRecipientsResponse,
   DataRequestResponse,
+  UpdateDataRequestStatusRequest,
   UserDataRequestListResponse
 } from 'interfaces/useDataRequestApi.interface';
 import { ApiPaginationRequestOptions, ApiSearchParams } from 'types/pagination';
@@ -153,6 +154,26 @@ export const useDataRequestApi = (axios: AxiosInstance) => {
     await axios.delete(`/api/administrative/data-requests/${dataRequestId}/recipients/${systemUserId}`);
   };
 
+  /**
+   * Sets the status of a data request. System administrators only. Approving a reviewed request stages a data release
+   * on its ticket.
+   *
+   * @param {string} dataRequestId
+   * @param {UpdateDataRequestStatusRequest} payload The status to store.
+   * @return {Promise<DataRequestResponse>} The data request with the status it now holds.
+   */
+  const updateDataRequestStatus = async (
+    dataRequestId: string,
+    payload: UpdateDataRequestStatusRequest
+  ): Promise<DataRequestResponse> => {
+    const { data } = await axios.patch<DataRequestResponse>(
+      `/api/administrative/data-requests/${dataRequestId}/status`,
+      payload
+    );
+
+    return data;
+  };
+
   return {
     createTicketDataRequest,
     createDataRequest,
@@ -161,6 +182,7 @@ export const useDataRequestApi = (axios: AxiosInstance) => {
     getDataRequest,
     getDataRequestFeatureTypes,
     getDataRequestRecipients,
-    deleteDataRequestRecipient
+    deleteDataRequestRecipient,
+    updateDataRequestStatus
   };
 };

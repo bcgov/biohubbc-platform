@@ -467,7 +467,7 @@ describe('DownloadPipelineService', () => {
       const buildBroadStub = sinon.stub(expressionEvaluation, 'buildBroadFeatureTypeSubquery');
       const buildExprSubqueryStub = sinon.stub(expressionEvaluation, 'buildExpressionTreeFeatureIdsSubquery');
 
-      const result = await service.buildDownloadFeatureIdsQuery(TEST_SOURCE, []);
+      const result = await service.buildDownloadFeatureIdsQuery(TEST_SOURCE, [], true);
 
       expect(result).to.be.null;
       expect(buildBroadStub).to.not.have.been.called;
@@ -491,7 +491,7 @@ describe('DownloadPipelineService', () => {
       const expressionId = '44444444-4444-4444-4444-444444444444';
 
       // Step 2: Build the query for one filtered statement
-      const result = await service.buildDownloadFeatureIdsQuery(TEST_SOURCE, [stmt('observation', expressionId)]);
+      const result = await service.buildDownloadFeatureIdsQuery(TEST_SOURCE, [stmt('observation', expressionId)], true);
 
       // Step 3: The expression path ran for the statement's feature type and requesting user
       expect(readTreeStub).to.have.been.calledOnceWith(expressionId);
@@ -524,9 +524,11 @@ describe('DownloadPipelineService', () => {
       const expressionIds = ['44444444-4444-4444-4444-444444444444', '55555555-5555-5555-5555-555555555555'];
 
       // Step 2: Build the query for one statement that carries both expression ids
-      const result = await service.buildDownloadFeatureIdsQuery(TEST_SOURCE, [
-        { ...stmt('observation', expressionIds[0]), expression_ids: expressionIds }
-      ]);
+      const result = await service.buildDownloadFeatureIdsQuery(
+        TEST_SOURCE,
+        [{ ...stmt('observation', expressionIds[0]), expression_ids: expressionIds }],
+        true
+      );
 
       // Step 3: Each expression was read and compiled, and the two are UNIONed
       expect(readTreeStub.getCalls().map((call) => call.args[0])).to.deep.equal(expressionIds);
@@ -546,7 +548,7 @@ describe('DownloadPipelineService', () => {
         .stub(expressionEvaluation, 'buildBroadFeatureTypeSubquery')
         .returns(subqueryStub('SELECT broad', []));
 
-      const result = await service.buildDownloadFeatureIdsQuery(TEST_SOURCE, [stmt('observation', null)]);
+      const result = await service.buildDownloadFeatureIdsQuery(TEST_SOURCE, [stmt('observation', null)], true);
 
       expect(readTreeStub).to.not.have.been.called;
       expect(buildExprSubqueryStub).to.not.have.been.called;
@@ -564,9 +566,38 @@ describe('DownloadPipelineService', () => {
       const requestingUserId = 999;
       const sourceWithRequester: DownloadSource = { policy_id: TEST_POLICY_ID, requested_by: requestingUserId };
 
-      await service.buildDownloadFeatureIdsQuery(sourceWithRequester, [stmt('observation', null)]);
+      await service.buildDownloadFeatureIdsQuery(sourceWithRequester, [stmt('observation', null)], true);
 
       expect(buildBroadStub).to.have.been.calledOnceWith('observation', requestingUserId);
+    });
+
+    it('passes no user to the security filter, on the broad and the expression path, when applyRequesterFilter is false', async () => {
+      // Verifies: a data release is built with no access filter for the requesting user
+
+      // Step 1: Stub both subquery builders and the expression read
+      const service = new DownloadPipelineService(getMockDBConnection());
+      const expressionId = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+      sinon.stub(ExpressionTreeService.prototype, 'readExpressionTree').resolves(mockTree);
+      sinon.stub(ExpressionTreeNormalizationService.prototype, 'normalize').resolves(normalizedTree);
+      const buildBroadStub = sinon
+        .stub(expressionEvaluation, 'buildBroadFeatureTypeSubquery')
+        .returns(getKnex().select('submission_feature_id').from('broad'));
+      const buildExprSubqueryStub = sinon
+        .stub(expressionEvaluation, 'buildExpressionTreeFeatureIdsSubquery')
+        .returns(getKnex().select('submission_feature_id').from('filtered'));
+
+      // Step 2: Build the query for one broad and one filtered statement, without the requester's filter
+      await service.buildDownloadFeatureIdsQuery(
+        TEST_SOURCE,
+        [stmt('observation', null), stmt('survey', expressionId)],
+        false
+      );
+
+      // Step 3: Neither builder received the requesting user
+      expect(buildBroadStub).to.have.been.calledOnceWithExactly('observation', undefined);
+      expect(buildExprSubqueryStub).to.have.been.calledOnce;
+      expect(buildExprSubqueryStub.firstCall.args[0]).to.equal('survey');
+      expect(buildExprSubqueryStub.firstCall.args[2]).to.be.undefined;
     });
 
     it('combines the statements of several feature types with UNION ALL, keeping their bindings in order', async () => {
@@ -580,10 +611,11 @@ describe('DownloadPipelineService', () => {
       buildBroadStub.onCall(1).returns(knex.select(knex.raw('?::int as submission_feature_id', [2])));
 
       // Step 2: Build the query for two unfiltered statements
-      const result = await service.buildDownloadFeatureIdsQuery(TEST_SOURCE, [
-        stmt('observation', null),
-        stmt('survey', null)
-      ]);
+      const result = await service.buildDownloadFeatureIdsQuery(
+        TEST_SOURCE,
+        [stmt('observation', null), stmt('survey', null)],
+        true
+      );
 
       // Step 3: Each statement's own feature type was compiled for the requesting user
       expect(buildBroadStub.getCalls().map((call) => call.args)).to.deep.equal([
@@ -616,10 +648,11 @@ describe('DownloadPipelineService', () => {
       const expressionIds = ['44444444-4444-4444-4444-444444444444', '55555555-5555-5555-5555-555555555555'];
 
       // Step 2: Build the query for a broad statement followed by a two-expression statement
-      const result = await service.buildDownloadFeatureIdsQuery(TEST_SOURCE, [
-        stmt('survey', null),
-        { ...stmt('observation', expressionIds[0]), expression_ids: expressionIds }
-      ]);
+      const result = await service.buildDownloadFeatureIdsQuery(
+        TEST_SOURCE,
+        [stmt('survey', null), { ...stmt('observation', expressionIds[0]), expression_ids: expressionIds }],
+        true
+      );
 
       // Step 3: Each builder was called for its own statement's feature type
       expect(buildBroadStub).to.have.been.calledOnceWith('survey', TEST_SOURCE.requested_by);
@@ -650,7 +683,7 @@ describe('DownloadPipelineService', () => {
         .returns(knex.select('submission_feature_id').from('submission_feature').whereRaw('data \\? ?', ['key']));
 
       // Step 2: Build the query
-      const result = await service.buildDownloadFeatureIdsQuery(TEST_SOURCE, [stmt('observation', null)]);
+      const result = await service.buildDownloadFeatureIdsQuery(TEST_SOURCE, [stmt('observation', null)], true);
 
       // Step 3: The placeholder stays `?` and the operator stays escaped
       expect(result?.sql).to.equal('select "submission_feature_id" from "submission_feature" where data \\? ?');
@@ -726,7 +759,8 @@ describe('DownloadPipelineService', () => {
       const result = await service.storeDownloadVersionFeatureSet({
         downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
         source: TEST_SOURCE,
-        statements: [stmt('observation', null)]
+        statements: [stmt('observation', null)],
+        applyRequesterFilter: true
       });
 
       // Step 3: The store received the version, the compiled SQL and its bindings
@@ -740,6 +774,28 @@ describe('DownloadPipelineService', () => {
       expect(result).to.equal(12);
     });
 
+    it('hands applyRequesterFilter to the feature-id query, so a data release is stored unfiltered', async () => {
+      // Verifies: the payload's flag, not a default, decides whether the requester's filter applies
+      const service = new DownloadPipelineService(getMockDBConnection());
+      const buildQuerySpy = sinon.spy(service, 'buildDownloadFeatureIdsQuery');
+      const buildBroadStub = sinon
+        .stub(expressionEvaluation, 'buildBroadFeatureTypeSubquery')
+        .returns(subqueryStub('SELECT broad', []));
+      sinon.stub(DownloadVersionRepository.prototype, 'updateDownloadVersionFeatureIds').resolves();
+      sinon.stub(DownloadVersionRepository.prototype, 'findDownloadVersionFeatureSetSize').resolves(2);
+      const statements = [stmt('observation', null)];
+
+      await service.storeDownloadVersionFeatureSet({
+        downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
+        source: TEST_SOURCE,
+        statements,
+        applyRequesterFilter: false
+      });
+
+      expect(buildQuerySpy).to.have.been.calledOnceWithExactly(TEST_SOURCE, statements, false);
+      expect(buildBroadStub).to.have.been.calledOnceWithExactly('observation', undefined);
+    });
+
     it('stores the empty set (null query, no bindings) when the download has no statements', async () => {
       // Verifies: no statements still stores a set, so the version records "built, empty"
       const service = new DownloadPipelineService(getMockDBConnection());
@@ -749,7 +805,8 @@ describe('DownloadPipelineService', () => {
       const result = await service.storeDownloadVersionFeatureSet({
         downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
         source: TEST_SOURCE,
-        statements: []
+        statements: [],
+        applyRequesterFilter: true
       });
 
       expect(updateStub).to.have.been.calledOnceWithExactly(TEST_DOWNLOAD_VERSION_ID, null, []);
@@ -766,7 +823,8 @@ describe('DownloadPipelineService', () => {
         await service.storeDownloadVersionFeatureSet({
           downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
           source: TEST_SOURCE,
-          statements: []
+          statements: [],
+          applyRequesterFilter: true
         });
         expect.fail('Expected error');
       } catch (error) {
