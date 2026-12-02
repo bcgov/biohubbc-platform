@@ -89,4 +89,32 @@ describe('administrative/data-requests/{dataRequestId}/status', () => {
     expect(mockRes.statusValue).to.equal(200);
     expect(mockRes.jsonValue).to.eql(approvedDataRequest);
   });
+
+  it('rolls back, releases the connection and rethrows when setting the status fails', async () => {
+    const connection = getMockDBConnection({
+      open: sinon.stub().resolves(),
+      commit: sinon.stub().resolves(),
+      rollback: sinon.stub().resolves(),
+      release: sinon.stub()
+    });
+    sinon.stub(db.dbDependencies, 'getDBConnection').returns(connection);
+    const failure = new Error('status update failed');
+    sinon.stub(DataRequestService.prototype, 'updateDataRequestStatus').rejects(failure);
+
+    const { mockReq, mockRes, mockNext } = getRequestHandlerMocks();
+    mockReq.params = { dataRequestId: DATA_REQUEST_ID };
+    mockReq.body = { status: 'approved' };
+
+    let error: unknown;
+    try {
+      await getOperationHandler(PATCH, 1)(mockReq, mockRes, mockNext);
+    } catch (caught) {
+      error = caught;
+    }
+
+    expect(error).to.equal(failure);
+    expect(connection.rollback).to.have.been.calledOnce;
+    expect(connection.commit).not.to.have.been.called;
+    expect(connection.release).to.have.been.calledOnce;
+  });
 });
