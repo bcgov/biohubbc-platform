@@ -326,7 +326,7 @@ export class DownloadService extends DBService {
    * its stored per-type feature counts.
    *
    * This read applies no visibility rule: the caller decides who receives releases
-   * (`TicketService.getTicket` returns them to everyone its routes admit).
+   * (`TicketService.getTicket` returns them to system admins only).
    *
    * @param {string} ticketId - Ticket UUID.
    * @return {Promise<TicketDownloadVersion[]>} The ticket's versions; empty when it has none.

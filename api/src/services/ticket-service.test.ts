@@ -22,6 +22,7 @@ import { TicketStatusService } from './ticket-status-service';
 import { TicketSystemUserService } from './ticket-system-user-service';
 import { TicketTagService } from './ticket-tag-service';
 import { SubmissionUploadService } from './upload/submission-upload-service';
+import { UserService } from './user-service';
 
 chai.use(sinonChai);
 
@@ -206,11 +207,16 @@ describe('TicketService', () => {
         .stub(TicketSystemUserService.prototype, 'getActiveTicketSystemUsersByTicketId')
         .resolves([]);
 
-      sinon.stub(DownloadService.prototype, 'findDownloadVersionsByTicketId').resolves([]);
+      const isSystemAdministratorStub = sinon.stub(UserService.prototype, 'isSystemAdministrator').resolves(false);
+      const findDownloadVersionsStub = sinon.stub(DownloadService.prototype, 'findDownloadVersionsByTicketId');
 
       const getTicketTagsStub = sinon.stub(TicketTagService.prototype, 'getTicketTags');
 
       const result = await service.getTicket(mockTicket.ticket_id);
+
+      // A caller who is not a system admin gets no releases, and none are read.
+      expect(isSystemAdministratorStub).to.have.been.calledOnce;
+      expect(findDownloadVersionsStub).to.not.have.been.called;
 
       // Ticket detail is shared with portal users, so it must never load admin-only tags or tag events.
       expect(getTicketTagsStub).to.not.have.been.called;
@@ -233,9 +239,9 @@ describe('TicketService', () => {
       });
     });
 
-    it('returns the linked download versions, read once', async () => {
-      // Verifies: the releases come from one DownloadService read keyed by the ticket, and are
-      // returned as that read gave them
+    it('returns the linked download versions to a system admin, read once', async () => {
+      // Verifies: for a system admin the releases come from one DownloadService read keyed by the
+      // ticket, and are returned as that read gave them
       const downloadVersions: TicketDownloadVersion[] = [
         {
           download_version_id: '77777777-7777-7777-7777-777777777777',
@@ -254,6 +260,7 @@ describe('TicketService', () => {
       sinon.stub(DataRequestService.prototype, 'findDataRequestsByTicketId').resolves([]);
       sinon.stub(SubmissionUploadService.prototype, 'findSubmissionUploadsByTicketId').resolves([]);
       sinon.stub(TicketSystemUserService.prototype, 'getActiveTicketSystemUsersByTicketId').resolves([]);
+      sinon.stub(UserService.prototype, 'isSystemAdministrator').resolves(true);
       const findDownloadVersionsStub = sinon
         .stub(DownloadService.prototype, 'findDownloadVersionsByTicketId')
         .resolves(downloadVersions);

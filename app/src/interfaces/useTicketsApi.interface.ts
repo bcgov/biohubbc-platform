@@ -144,8 +144,8 @@ export interface TicketSubmissionUploadResponse {
 }
 
 /**
- * A download version linked to a ticket (a data release). Returned to system administrators and members of the
- * ticket's team; only a system administrator can decide one.
+ * A download version linked to a ticket (a data release). Returned to system administrators only; everyone else
+ * receives none.
  */
 export interface TicketDownloadVersion {
   download_version_id: string;

@@ -80,7 +80,7 @@ export const TicketWithHistory = Ticket.extend({
   submission_uploads: z.array(TicketSubmissionUpload),
   /**
    * The download versions linked to the ticket (its data releases). Returned to system admins
-   * and members of the ticket's team; deciding one is for system admins only.
+   * only; empty for every other caller.
    */
   download_versions: z.array(TicketDownloadVersion),
   ticket_system_users: z.array(TicketSystemUserWithUser)

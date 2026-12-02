@@ -243,7 +243,7 @@ export const TicketWithHistorySchema: OpenAPIV3.SchemaObject = {
     },
     download_versions: {
       description:
-        "Download versions linked to the ticket (its data releases). Returned to system administrators and members of the ticket's team; deciding one is for system administrators only.",
+        'Download versions linked to the ticket (its data releases). Returned to system administrators only; empty for every other caller.',
       type: 'array',
       items: TicketDownloadVersionSchema
     },

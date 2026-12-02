@@ -414,20 +414,6 @@ describe('TicketTimeline', () => {
     expect(screen.getByRole('button', { name: 'Deny' })).toBeVisible();
   });
 
-  it('shows a viewer who is not a system admin a pending data release with its decision and no controls', () => {
-    (useAuthStateContext as Mock).mockReturnValue({
-      biohubUserWrapper: { roleNames: [] }
-    });
-
-    renderTicketTimeline({ ...makeTicket(), download_versions: [makeDownloadVersion()] }, queryClient);
-
-    expect(screen.getByText('Data Release')).toBeVisible();
-    expect(screen.getByText('Pending review')).toBeVisible();
-    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Deny' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: 'Caribou telemetry release' })).not.toBeInTheDocument();
-  });
-
   it('merges the tag events it is given into the timeline by date', () => {
     const ticket = makeTicket();
     queryClient.setQueryData(ticketQueryKey, ticket);

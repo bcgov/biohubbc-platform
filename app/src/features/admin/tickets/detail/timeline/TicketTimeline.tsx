@@ -18,9 +18,9 @@ import { ITicketTimelineProps } from './TicketTimeline.interface';
  *
  * Shared by the admin ticket page and the portal ticket page. The upload processing history comes
  * from an admin-only endpoint, so the status row is expandable only for system administrators;
- * every other viewer sees the current status alone. Data releases are shown to every viewer, but only a system
- * administrator can decide one or open a version that is not approved; every other viewer sees the decision alone.
- * Tag history is administrative: the timeline shows the tag events its page passes in, and loads none itself.
+ * every other viewer sees the current status alone. Data releases are for system administrators only as well: the
+ * server sends them to no one else, and the timeline renders a card for each one it is sent. Tag history is
+ * administrative too: the timeline shows the tag events its page passes in, and loads none itself.
  *
  * @param {ITicketTimelineProps} props
  * @return {*}
@@ -55,7 +55,7 @@ export const TicketTimeline = (props: ITicketTimelineProps) => {
     useTicketTimelineDataReleaseActions();
   useTicketUploadApprovalRefresh(ticket);
   const authStateContext = useAuthStateContext();
-  const isSystemAdministrator = hasAtLeastOneValidValue(
+  const canViewSubmissionUploadStatusHistory = hasAtLeastOneValidValue(
     [SYSTEM_ROLE.SYSTEM_ADMIN],
     authStateContext.biohubUserWrapper.roleNames
   );
@@ -72,8 +72,7 @@ export const TicketTimeline = (props: ITicketTimelineProps) => {
         onViewRequest={handleOpenDataRequestPage}
         onConfirmDataRequestStatusUpdate={handleConfirmDataRequestStatusUpdate}
         onConfirmResetToReviewed={handleConfirmResetToReviewed}
-        canViewSubmissionUploadStatusHistory={isSystemAdministrator}
-        canDecideDataReleases={isSystemAdministrator}
+        canViewSubmissionUploadStatusHistory={canViewSubmissionUploadStatusHistory}
         onCreateSubmissionUploadReview={handleCreateSubmissionUploadReview}
         onOpenSubmissionUploadReview={handleOpenSubmissionUploadReview}
         onConfirmSubmissionUploadDecisionUpdate={handleConfirmSubmissionUploadDecisionUpdate}

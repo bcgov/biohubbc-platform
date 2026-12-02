@@ -25,6 +25,7 @@ import { TicketReferenceService } from './ticket-reference-service';
 import { TicketStatusService } from './ticket-status-service';
 import { TicketSystemUserService } from './ticket-system-user-service';
 import { SubmissionUploadService } from './upload/submission-upload-service';
+import { UserService } from './user-service';
 
 export class TicketService extends DBService {
   teamService: TeamService;
@@ -36,6 +37,7 @@ export class TicketService extends DBService {
   ticketSystemUserService: TicketSystemUserService;
   submissionUploadService: SubmissionUploadService;
   downloadService: DownloadService;
+  userService: UserService;
   ticketTagRepository: TicketTagRepository;
   boardTicketService: BoardTicketService;
 
@@ -56,6 +58,7 @@ export class TicketService extends DBService {
     this.ticketSystemUserService = new TicketSystemUserService(connection);
     this.submissionUploadService = new SubmissionUploadService(connection);
     this.downloadService = new DownloadService(connection);
+    this.userService = new UserService(connection);
     this.ticketTagRepository = new TicketTagRepository(connection);
     this.boardTicketService = new BoardTicketService(connection);
   }
@@ -123,9 +126,9 @@ export class TicketService extends DBService {
   /**
    * Get a ticket by its UUID with related history and assignment collections.
    *
-   * The ticket's linked download versions (its data releases) are returned to every caller the route
-   * admits: system admins and members of the ticket's team. Deciding a release is a separate,
-   * admin-only route.
+   * The ticket's linked download versions (its data releases) are returned to system admins only.
+   * Every other caller, a member of the ticket's team included, gets an empty `download_versions`
+   * and causes no release query.
    *
    * @param {string} ticketId - Ticket UUID.
    * @returns {Promise<TicketWithHistory>} Ticket core fields with status log, comments, references, data requests,
@@ -133,6 +136,9 @@ export class TicketService extends DBService {
    * @memberof TicketService
    */
   async getTicket(ticketId: string): Promise<TicketWithHistory> {
+    // Resolved before the parallel reads so the release read is issued for system admins only.
+    const isSystemAdministrator = await this.userService.isSystemAdministrator();
+
     // Read all timeline/relationship collections in parallel to keep detail view latency predictable.
     const [
       ticket,
@@ -150,7 +156,7 @@ export class TicketService extends DBService {
       this.ticketReferenceService.getTicketReferencesForTicket(ticketId),
       this.dataRequestService.findDataRequestsByTicketId(ticketId),
       this.submissionUploadService.findSubmissionUploadsByTicketId(ticketId),
-      this.downloadService.findDownloadVersionsByTicketId(ticketId),
+      isSystemAdministrator ? this.downloadService.findDownloadVersionsByTicketId(ticketId) : [],
       this.ticketSystemUserService.getActiveTicketSystemUsersByTicketId(ticketId)
     ]);
 

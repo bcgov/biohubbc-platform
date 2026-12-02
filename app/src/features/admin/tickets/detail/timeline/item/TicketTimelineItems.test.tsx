@@ -57,7 +57,6 @@ const baseProps = {
   onOpenSubmissionUploadReview: vi.fn(),
   onConfirmSubmissionUploadDecisionUpdate: vi.fn(),
   onConfirmSubmissionUploadDecisionReset: vi.fn(),
-  canDecideDataReleases: true,
   onConfirmDownloadVersionDecisionUpdate: vi.fn(),
   onConfirmDownloadVersionDecisionReset: vi.fn()
 };

@@ -15,7 +15,6 @@ const downloadVersion: TicketDownloadVersion = {
 };
 
 const baseProps = {
-  canDecide: true,
   onApprove: vi.fn(),
   onDeny: vi.fn(),
   onResetDecision: vi.fn()
@@ -56,22 +55,5 @@ describe('TicketDataReleaseDecisionRow', () => {
     expect(baseProps.onResetDecision).toHaveBeenCalledWith(decided);
     expect(baseProps.onApprove).not.toHaveBeenCalled();
     expect(baseProps.onDeny).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ['pending', 'Pending review'],
-    ['approved', 'Approved'],
-    ['denied', 'Denied']
-  ] as const)('shows a viewer who cannot decide a %s release its decision and no button', (decision, label) => {
-    render(
-      <TicketDataReleaseDecisionRow
-        {...baseProps}
-        canDecide={false}
-        downloadVersion={{ ...downloadVersion, decision }}
-      />
-    );
-
-    expect(screen.getByText(label)).toBeVisible();
-    expect(screen.queryByRole('button')).not.toBeInTheDocument();
   });
 });

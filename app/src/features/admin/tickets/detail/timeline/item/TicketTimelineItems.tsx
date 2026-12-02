@@ -52,8 +52,6 @@ interface ITicketTimelineItemsProps {
     status: 'approved' | 'denied'
   ) => void;
   onConfirmSubmissionUploadDecisionReset: (upload: TicketSubmissionUploadResponse) => void;
-  /** Whether the viewer can approve, deny or reset a data release; a system administrator can. */
-  canDecideDataReleases: boolean;
   onConfirmDownloadVersionDecisionUpdate: (
     downloadVersion: TicketDownloadVersion,
     decision: 'approved' | 'denied'
@@ -83,7 +81,6 @@ export const TicketTimelineItems = (props: ITicketTimelineItemsProps) => {
     onOpenSubmissionUploadReview,
     onConfirmSubmissionUploadDecisionUpdate,
     onConfirmSubmissionUploadDecisionReset,
-    canDecideDataReleases,
     onConfirmDownloadVersionDecisionUpdate,
     onConfirmDownloadVersionDecisionReset
   } = props;
@@ -215,7 +212,6 @@ export const TicketTimelineItems = (props: ITicketTimelineItemsProps) => {
                   absoluteFormat: DATE_FORMAT.ShortMediumDateFormat
                 }) ?? ''
               }
-              canDecide={canDecideDataReleases}
               onApprove={(downloadVersion) => onConfirmDownloadVersionDecisionUpdate(downloadVersion, 'approved')}
               onDeny={(downloadVersion) => onConfirmDownloadVersionDecisionUpdate(downloadVersion, 'denied')}
               onResetDecision={onConfirmDownloadVersionDecisionReset}

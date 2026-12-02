@@ -1,11 +1,12 @@
 // Acceptance tests for SIMSBIOHUB-1214 — a ticket returns the download versions linked to it
-// (its data releases).
+// (its data releases) to system admins only.
 //
-//   AC2 — TicketService.getTicket returns `download_versions`: one entry per version linked to
-//         the ticket, with the download's name, the version's status and decision, and a feature
-//         count per feature type. A non-admin gets the same entries as a system admin.
+//   AC2 — TicketService.getTicket returns `download_versions`: empty for a non-admin; for a
+//         system admin, one entry per version linked to the ticket, with the download's name,
+//         the version's status and decision, and a feature count per feature type.
 //
-// The test connection is the API user, a non-admin.
+// The test connection is the API user, a non-admin. A test acts as a system admin by giving
+// that user the `System Administrator` role inside its transaction.
 //
 // Uses a transaction that is ROLLED BACK after each test, so no data is persisted.
 //
@@ -55,6 +56,17 @@ describe('Ticket download versions (integration)', function () {
   });
 
   // ── Helpers ──────────────────────────────────────────────────────────
+
+  /** Give the test user the System Administrator role for the rest of the transaction. */
+  async function becomeSystemAdmin(): Promise<void> {
+    const result = await connection.sql(SQL`
+      INSERT INTO system_user_role (system_user_id, system_role_id)
+      SELECT ${connection.systemUserId()}, system_role_id
+      FROM system_role
+      WHERE name = 'System Administrator';
+    `);
+    expect(result.rowCount, 'System Administrator role row').to.equal(1);
+  }
 
   async function createTicket(): Promise<string> {
     const ticket = await new TicketService(connection).createTicket({
@@ -142,8 +154,18 @@ describe('Ticket download versions (integration)', function () {
 
   // ── Tests ────────────────────────────────────────────────────────────
 
-  it('AC2 — a non-admin reading a ticket gets its linked versions with per-type feature counts', async () => {
+  it('AC2 — a non-admin reading a ticket with linked versions gets no releases', async () => {
     const seeded = await seedTicketWithReleases();
+
+    const ticket = await new TicketService(connection).getTicket(seeded.ticketId);
+
+    expect(ticket.ticket_id).to.equal(seeded.ticketId);
+    expect(ticket.download_versions).to.deep.equal([]);
+  });
+
+  it('AC2 — a system admin reading a ticket gets its linked versions with per-type feature counts', async () => {
+    const seeded = await seedTicketWithReleases();
+    await becomeSystemAdmin();
 
     const ticket = await new TicketService(connection).getTicket(seeded.ticketId);
 

@@ -29,7 +29,6 @@ const makeDownloadVersion = (overrides: Partial<TicketDownloadVersion> = {}): Ti
 
 const baseProps = {
   dateLabel: 'Today',
-  canDecide: true,
   onApprove: vi.fn(),
   onDeny: vi.fn(),
   onResetDecision: vi.fn()
@@ -82,41 +81,6 @@ describe('TicketTimelineDataReleaseItem', () => {
 
     expect(screen.getByRole('link', { name: 'Caribou telemetry release' })).toBeVisible();
     expect(screen.queryByText(/features/)).not.toBeInTheDocument();
-  });
-
-  it.each(['pending', 'denied'] as const)(
-    'shows a viewer who cannot decide the name of a %s release without a link, and no decision button',
-    (decision) => {
-      render(
-        <TicketTimelineDataReleaseItem
-          {...baseProps}
-          canDecide={false}
-          downloadVersion={makeDownloadVersion({ decision })}
-        />,
-        { wrapper: MemoryRouter }
-      );
-
-      expect(screen.getByText('Caribou telemetry release')).toBeVisible();
-      expect(screen.queryByRole('link')).not.toBeInTheDocument();
-      expect(screen.queryByRole('button')).not.toBeInTheDocument();
-    }
-  );
-
-  it('links an approved release to its version for a viewer who cannot decide', () => {
-    render(
-      <TicketTimelineDataReleaseItem
-        {...baseProps}
-        canDecide={false}
-        downloadVersion={makeDownloadVersion({ decision: 'approved' })}
-      />,
-      { wrapper: MemoryRouter }
-    );
-
-    expect(screen.getByRole('link', { name: 'Caribou telemetry release' })).toHaveAttribute(
-      'href',
-      `/download/${DOWNLOAD_ID}/version/${DOWNLOAD_VERSION_ID}`
-    );
-    expect(screen.queryByRole('button')).not.toBeInTheDocument();
   });
 
   it('writes a count of one in the singular', () => {
