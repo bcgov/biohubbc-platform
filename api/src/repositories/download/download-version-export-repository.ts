@@ -347,11 +347,15 @@ export class DownloadVersionExportRepository extends BaseRepository {
    * correct — there is no export without a group.
    *
    * @param {string} downloadVersionExportId - The export ID.
+   * @param {boolean} approvedOnly - When true, an export of a version that is not approved is not found.
    * @return {Promise<DownloadVersionExportRecord>}
    * @throws {ApiNotFoundError} when no export matches the given ID.
    * @memberof DownloadVersionExportRepository
    */
-  async getDownloadVersionExport(downloadVersionExportId: string): Promise<DownloadVersionExportRecord> {
+  async getDownloadVersionExport(
+    downloadVersionExportId: string,
+    approvedOnly: boolean
+  ): Promise<DownloadVersionExportRecord> {
     const sql = SQL`
       SELECT
         de.download_version_export_id,
@@ -364,7 +368,9 @@ export class DownloadVersionExportRepository extends BaseRepository {
         g.completed_at,
         g.error_message
       FROM download_version_export de
-      INNER JOIN download_version dv ON dv.download_version_id = de.download_version_id
+      INNER JOIN download_version dv
+        ON dv.download_version_id = de.download_version_id
+       AND (NOT ${approvedOnly}::boolean OR dv.decision = 'approved')
       INNER JOIN download_version_export_artifact_group g
         ON g.download_version_export_artifact_group_id = de.download_version_export_artifact_group_id
       WHERE de.download_version_export_id = ${downloadVersionExportId};
@@ -392,6 +398,7 @@ export class DownloadVersionExportRepository extends BaseRepository {
    * groups with no parts yet resolve `part_count` to 0.
    *
    * @param {string} downloadId - The download ID.
+   * @param {boolean} approvedOnly - When true, only exports of approved versions are listed.
    * @param {ApiPaginationOptions} [pagination] - Optional pagination and sorting parameters.
    * @param {string} [downloadVersionId] - Optional version ID used to scope the collection.
    * @return {Promise<DownloadVersionExportListRow[]>} The matching export rows.
@@ -399,6 +406,7 @@ export class DownloadVersionExportRepository extends BaseRepository {
    */
   async listDownloadVersionExports(
     downloadId: string,
+    approvedOnly: boolean,
     pagination?: ApiPaginationOptions,
     downloadVersionId?: string
   ): Promise<DownloadVersionExportListRow[]> {
@@ -445,6 +453,10 @@ export class DownloadVersionExportRepository extends BaseRepository {
         'de.create_date'
       ]);
 
+    if (approvedOnly) {
+      query.where('dv.decision', 'approved');
+    }
+
     if (downloadVersionId) {
       query.where('de.download_version_id', downloadVersionId);
     }
@@ -466,11 +478,16 @@ export class DownloadVersionExportRepository extends BaseRepository {
    * Count exports for a download.
    *
    * @param {string} downloadId - The download ID.
+   * @param {boolean} approvedOnly - When true, only exports of approved versions are counted.
    * @param {string} [downloadVersionId] - Optional version ID used to scope the count.
    * @return {Promise<number>} The number of matching exports.
    * @memberof DownloadVersionExportRepository
    */
-  async listDownloadVersionExportsCount(downloadId: string, downloadVersionId?: string): Promise<number> {
+  async listDownloadVersionExportsCount(
+    downloadId: string,
+    approvedOnly: boolean,
+    downloadVersionId?: string
+  ): Promise<number> {
     const knex = getKnex();
 
     const query = knex
@@ -478,6 +495,10 @@ export class DownloadVersionExportRepository extends BaseRepository {
       .innerJoin('download_version as dv', 'dv.download_version_id', 'de.download_version_id')
       .where('dv.download_id', downloadId)
       .select(knex.raw('count(*)::integer as count'));
+
+    if (approvedOnly) {
+      query.where('dv.decision', 'approved');
+    }
 
     if (downloadVersionId) {
       query.where('de.download_version_id', downloadVersionId);
@@ -498,10 +519,14 @@ export class DownloadVersionExportRepository extends BaseRepository {
    * order. The empty-array short-circuit avoids a `= ANY('{}')` no-op round-trip.
    *
    * @param {string[]} downloadIds - The download IDs.
+   * @param {boolean} approvedOnly - When true, only exports of approved versions are listed.
    * @return {Promise<DownloadVersionExportListRow[]>}
    * @memberof DownloadVersionExportRepository
    */
-  async listDownloadVersionExportsByDownloadIds(downloadIds: string[]): Promise<DownloadVersionExportListRow[]> {
+  async listDownloadVersionExportsByDownloadIds(
+    downloadIds: string[],
+    approvedOnly: boolean
+  ): Promise<DownloadVersionExportListRow[]> {
     if (downloadIds.length === 0) {
       return [];
     }
@@ -526,6 +551,7 @@ export class DownloadVersionExportRepository extends BaseRepository {
         ON dvea.download_version_export_artifact_group_id = g.download_version_export_artifact_group_id
        AND dvea.record_end_date IS NULL
       WHERE dv.download_id = ANY(${downloadIds})
+        AND (NOT ${approvedOnly}::boolean OR dv.decision = 'approved')
       GROUP BY
         de.download_version_export_id,
         de.format,

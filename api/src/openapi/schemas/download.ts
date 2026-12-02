@@ -1,4 +1,5 @@
 import { OpenAPIV3 } from 'openapi-types';
+import { DownloadVersionDecision } from '../../models/download-version';
 
 /**
  * A single Parquet artifact entry in the presigned-URL endpoint's `parts[]` array.
@@ -45,6 +46,44 @@ export const DownloadPresignedUrlResponseSchema: OpenAPIV3.SchemaObject = {
     parts: {
       type: 'array',
       items: DownloadPresignedUrlPartSchema
+    }
+  }
+};
+
+/**
+ * Request body for recording a download version decision
+ */
+export const UpdateDownloadVersionDecisionRequestSchema: OpenAPIV3.SchemaObject = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['decision'],
+  properties: {
+    decision: {
+      type: 'string',
+      enum: DownloadVersionDecision.options,
+      description: 'The new decision for the download version; pending clears a prior decision.'
+    }
+  }
+};
+
+/**
+ * Response for recording a download version decision
+ * (PATCH /administrative/download/{downloadId}/version/{downloadVersionId}/decision)
+ */
+export const DownloadVersionDecisionResponseSchema: OpenAPIV3.SchemaObject = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['download_version_id', 'decision'],
+  properties: {
+    download_version_id: {
+      type: 'string',
+      format: 'uuid',
+      description: 'Primary key of the download_version record.'
+    },
+    decision: {
+      type: 'string',
+      enum: DownloadVersionDecision.options,
+      description: 'The stored review decision on the download version.'
     }
   }
 };

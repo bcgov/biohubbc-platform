@@ -19,8 +19,9 @@ export type IPollDownloadSchedulesJobData = Record<string, never>;
  *
  * The poll only enqueues — it claims due schedules, advances each past now(), and lets
  * `runDueSchedules` publish a process-download job per occurrence. The heavy Parquet rebuild stays a
- * separate background job, so a slow rebuild never blocks the tick: the poll does bounded DB work
- * (claim + advance + enqueue) and returns. Each tick runs in its own short-lived transaction via
+ * separate background job: the poll does bounded DB work (claim + advance + enqueue) and returns. It
+ * reads each download's newest version under a row lock, so it can wait briefly on a build that is
+ * storing that version's feature set. Each tick runs in its own short-lived transaction via
  * `withConnection` — claim, advance, and enqueue commit together, so an occurrence is neither
  * skipped nor double-fired.
  *

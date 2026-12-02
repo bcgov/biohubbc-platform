@@ -6,6 +6,7 @@ import { TicketCommentEditForm } from './comment/edit/TicketCommentEditForm';
 import { ITicketCommentEditFormValues } from './comment/edit/TicketCommentEditForm.interface';
 import { TicketCommentEditFormYupSchema } from './comment/edit/TicketCommentEditFormYupSchema';
 import { useTicketTimelineCommentActions } from './hooks/comment/useTicketTimelineCommentActions';
+import { useTicketTimelineDataReleaseActions } from './hooks/data-release/useTicketTimelineDataReleaseActions';
 import { useTicketTimelineDataRequestActions } from './hooks/data-request/useTicketTimelineDataRequestActions';
 import { useTicketTimelineUploadActions } from './hooks/upload/useTicketTimelineUploadActions';
 import { useTicketUploadApprovalRefresh } from './hooks/upload/useTicketUploadApprovalRefresh';
@@ -17,8 +18,9 @@ import { ITicketTimelineProps } from './TicketTimeline.interface';
  *
  * Shared by the admin ticket page and the portal ticket page. The upload processing history comes
  * from an admin-only endpoint, so the status row is expandable only for system administrators;
- * every other viewer sees the current status alone. Tag history is administrative too: the timeline
- * shows the tag events its page passes in, and loads none itself.
+ * every other viewer sees the current status alone. Data releases are shown to every viewer, but only a system
+ * administrator can decide one or open a version that is not approved; every other viewer sees the decision alone.
+ * Tag history is administrative: the timeline shows the tag events its page passes in, and loads none itself.
  *
  * @param {ITicketTimelineProps} props
  * @return {*}
@@ -49,9 +51,11 @@ export const TicketTimeline = (props: ITicketTimelineProps) => {
     handleConfirmSubmissionUploadDecisionUpdate,
     handleConfirmSubmissionUploadDecisionReset
   } = useTicketTimelineUploadActions();
+  const { handleConfirmDownloadVersionDecisionUpdate, handleConfirmDownloadVersionDecisionReset } =
+    useTicketTimelineDataReleaseActions();
   useTicketUploadApprovalRefresh(ticket);
   const authStateContext = useAuthStateContext();
-  const canViewSubmissionUploadStatusHistory = hasAtLeastOneValidValue(
+  const isSystemAdministrator = hasAtLeastOneValidValue(
     [SYSTEM_ROLE.SYSTEM_ADMIN],
     authStateContext.biohubUserWrapper.roleNames
   );
@@ -68,11 +72,14 @@ export const TicketTimeline = (props: ITicketTimelineProps) => {
         onViewRequest={handleOpenDataRequestPage}
         onConfirmDataRequestStatusUpdate={handleConfirmDataRequestStatusUpdate}
         onConfirmResetToReviewed={handleConfirmResetToReviewed}
-        canViewSubmissionUploadStatusHistory={canViewSubmissionUploadStatusHistory}
+        canViewSubmissionUploadStatusHistory={isSystemAdministrator}
+        canDecideDataReleases={isSystemAdministrator}
         onCreateSubmissionUploadReview={handleCreateSubmissionUploadReview}
         onOpenSubmissionUploadReview={handleOpenSubmissionUploadReview}
         onConfirmSubmissionUploadDecisionUpdate={handleConfirmSubmissionUploadDecisionUpdate}
         onConfirmSubmissionUploadDecisionReset={handleConfirmSubmissionUploadDecisionReset}
+        onConfirmDownloadVersionDecisionUpdate={handleConfirmDownloadVersionDecisionUpdate}
+        onConfirmDownloadVersionDecisionReset={handleConfirmDownloadVersionDecisionReset}
       />
 
       {selectedComment && (

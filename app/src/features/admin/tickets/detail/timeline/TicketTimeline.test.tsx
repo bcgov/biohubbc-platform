@@ -5,7 +5,12 @@ import { useApi } from 'hooks/useApi';
 import { useAuthStateContext } from 'hooks/useAuthStateContext';
 import { useConfigContext, useDialogContext, useTicketContext } from 'hooks/useContext';
 import { ITicketTagEvent } from 'interfaces/useTagsApi.interface';
-import { ITicketArtifact, ITicketExtended, TicketSubmissionUploadResponse } from 'interfaces/useTicketsApi.interface';
+import {
+  ITicketArtifact,
+  ITicketExtended,
+  TicketDownloadVersion,
+  TicketSubmissionUploadResponse
+} from 'interfaces/useTicketsApi.interface';
 import { MemoryRouter } from 'react-router-dom';
 import { createTestQueryClient } from 'test-helpers/query-client';
 import { act, fireEvent, render, renderHook, screen, waitFor } from 'test-helpers/test-utils';
@@ -71,6 +76,16 @@ const makeSubmissionUpload = (): TicketSubmissionUploadResponse => ({
   reviews: { validation: [], security: [] }
 });
 
+const makeDownloadVersion = (): TicketDownloadVersion => ({
+  download_version_id: '77777777-7777-4777-8777-777777777777',
+  download_id: '66666666-6666-4666-8666-666666666666',
+  name: 'Caribou telemetry release',
+  status: 'ready',
+  decision: 'pending',
+  create_date: '2026-11-20T12:00:00.000Z',
+  feature_type_counts: []
+});
+
 const makeTicket = (): ITicketExtended => ({
   ticket_id: ticketId,
   ticket_slug: 'TICKET-1',
@@ -94,6 +109,7 @@ const makeTicket = (): ITicketExtended => ({
   references: [],
   data_requests: [],
   submission_uploads: [],
+  download_versions: [],
   ticket_system_users: []
 });
 
@@ -389,6 +405,29 @@ describe('TicketTimeline', () => {
 
     expect(getSubmissionUploadProcessingStatusHistory).not.toHaveBeenCalled();
   });
+
+  it('offers a system admin Approve and Deny on a pending data release', () => {
+    renderTicketTimeline({ ...makeTicket(), download_versions: [makeDownloadVersion()] }, queryClient);
+
+    expect(screen.getByText('Data Release')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Deny' })).toBeVisible();
+  });
+
+  it('shows a viewer who is not a system admin a pending data release with its decision and no controls', () => {
+    (useAuthStateContext as Mock).mockReturnValue({
+      biohubUserWrapper: { roleNames: [] }
+    });
+
+    renderTicketTimeline({ ...makeTicket(), download_versions: [makeDownloadVersion()] }, queryClient);
+
+    expect(screen.getByText('Data Release')).toBeVisible();
+    expect(screen.getByText('Pending review')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Deny' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Caribou telemetry release' })).not.toBeInTheDocument();
+  });
+
   it('merges the tag events it is given into the timeline by date', () => {
     const ticket = makeTicket();
     queryClient.setQueryData(ticketQueryKey, ticket);

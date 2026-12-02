@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { DataRequest } from './data-request';
+import { TicketDownloadVersion } from './download-version';
 import { TicketSubmissionUpload } from './submission-upload';
 import { TagSummary } from './tag';
 import { TicketComment } from './ticket-comment';
@@ -77,6 +78,11 @@ export const TicketWithHistory = Ticket.extend({
   references: z.array(TicketReference),
   data_requests: z.array(DataRequest),
   submission_uploads: z.array(TicketSubmissionUpload),
+  /**
+   * The download versions linked to the ticket (its data releases). Returned to system admins
+   * and members of the ticket's team; deciding one is for system admins only.
+   */
+  download_versions: z.array(TicketDownloadVersion),
   ticket_system_users: z.array(TicketSystemUserWithUser)
 });
 export type TicketWithHistory = z.infer<typeof TicketWithHistory>;

@@ -190,7 +190,7 @@ describe('Ingest → Download → Export (system integration)', function () {
     // and runExportGroup discovers feature types from it; reads resolve the most-recent version, so
     // there is no stored "current version" pointer to set.
     const downloadVersionRepo = new DownloadVersionRepository(connection);
-    const version = await downloadVersionRepo.createDownloadVersion(downloadId);
+    const version = await downloadVersionRepo.createDownloadVersion(downloadId, null, 'approved');
     const downloadVersionId = version.download_version_id;
 
     // Run the download (Parquet) pipeline.
@@ -207,13 +207,14 @@ describe('Ingest → Download → Export (system integration)', function () {
       downloadVersionId,
       statements.map((statement) => statement.urn_feature_type)
     );
-    for (const { featureTypeName, featureIds } of fileFeatureSets) {
+    for (const { featureTypeName, featureIds, featureCount } of fileFeatureSets) {
       await pipelineService.writeFeatureTypeParquet({
         downloadId,
         downloadVersionId,
         properties: schemaLookup.get(featureTypeName) ?? [],
         featureTypeName,
-        featureIds
+        featureIds,
+        featureCount
       });
     }
     await pipelineService.transitionDownloadVersionStatus(downloadVersionId, DownloadStatusEnum.READY, [

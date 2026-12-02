@@ -115,6 +115,9 @@ export class GalleryDownloadRepository extends BaseRepository {
    * mirrors `DownloadRepository.findDownloadById` so a gallery download record
    * carries the same `DownloadDetailRecord` shape as a directly-fetched download.
    *
+   * The version is always the most recent approved one, whoever asks: the gallery is public, and
+   * a download with no approved version is not listed.
+   *
    * @param {number} galleryId - The gallery ID.
    * @param {ApiPaginationOptions} [pagination] - Optional pagination/sort options.
    * @return {Promise<DownloadDetailRecord[]>}
@@ -143,7 +146,7 @@ export class GalleryDownloadRepository extends BaseRepository {
         `INNER JOIN LATERAL (
           SELECT download_version_id, status, started_at, completed_at
           FROM download_version
-          WHERE download_id = d.download_id AND record_end_date IS NULL
+          WHERE download_id = d.download_id AND record_end_date IS NULL AND decision = 'approved'
           ORDER BY create_date DESC, download_version_id DESC
           LIMIT 1
         ) dv ON true`
@@ -167,7 +170,8 @@ export class GalleryDownloadRepository extends BaseRepository {
   }
 
   /**
-   * Count active gallery download records.
+   * Count active gallery download records. Counts what `getGalleryDownloads` lists: downloads
+   * with at least one approved version.
    *
    * @param {number} galleryId - The gallery ID.
    * @return {Promise<number>}
@@ -186,7 +190,8 @@ export class GalleryDownloadRepository extends BaseRepository {
         this.select(knex.raw('1'))
           .from('download_version as dv')
           .whereRaw('dv.download_id = d.download_id')
-          .whereNull('dv.record_end_date');
+          .whereNull('dv.record_end_date')
+          .where('dv.decision', 'approved');
       })
       .select(knex.raw('coalesce(count(*), 0)::integer as count'))
       .first();
@@ -205,7 +210,9 @@ export class GalleryDownloadRepository extends BaseRepository {
    * materialization is broken must not be advertised, even if an older version
    * succeeded. The `LATERAL` subquery resolves the latest active version first;
    * the status filter then judges that one row on the outside (`dv.status`), so a
-   * pushed-down filter can never resurrect an older ready version.
+   * pushed-down filter can never resurrect an older ready version. "Latest" is the latest
+   * approved version: a newer pending or denied version is not the one a visitor can open, so
+   * the tile describes the approved one.
    *
    * Both the membership row (`gd`) and the download row (`d`) are filtered to
    * `record_end_date IS NULL`, so a soft-deleted download never leaks into the
@@ -289,7 +296,7 @@ export class GalleryDownloadRepository extends BaseRepository {
 
   /**
    * Build the shared advertisability scaffolding for the public landing read:
-   * the membership + download joins, the latest-active-version `LATERAL`, and
+   * the membership + download joins, the latest-approved-version `LATERAL`, and
    * the eligibility filters. The list and count queries are both built from this
    * one base so their filter parity is structural — a download filtered out of
    * the list can never inflate the pagination total.
@@ -308,7 +315,7 @@ export class GalleryDownloadRepository extends BaseRepository {
         `INNER JOIN LATERAL (
           SELECT download_version_id, status, started_at, completed_at, feature_count
           FROM download_version
-          WHERE download_id = d.download_id AND record_end_date IS NULL
+          WHERE download_id = d.download_id AND record_end_date IS NULL AND decision = 'approved'
           ORDER BY create_date DESC, download_version_id DESC
           LIMIT 1
         ) dv ON true`

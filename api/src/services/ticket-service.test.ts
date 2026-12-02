@@ -4,6 +4,7 @@ import sinonChai from 'sinon-chai';
 import { getMockDBConnection } from '../__mocks__/db';
 import { IDBConnection } from '../database/db';
 import { DataRequest } from '../models/data-request';
+import { TicketDownloadVersion } from '../models/download-version';
 import { Team } from '../models/team';
 import { Ticket, TicketFilters } from '../models/ticket';
 import { TicketComment } from '../models/ticket-comment';
@@ -14,6 +15,7 @@ import { TicketRepository } from '../repositories/ticket-repository';
 import { TicketTagRepository } from '../repositories/ticket-tag-repository';
 import { TeamService } from './access-policy/team-service';
 import { DataRequestService } from './data-request-service';
+import { DownloadService } from './download/download-service';
 import { TicketReferenceService } from './ticket-reference-service';
 import { TicketService } from './ticket-service';
 import { TicketStatusService } from './ticket-status-service';
@@ -204,6 +206,8 @@ describe('TicketService', () => {
         .stub(TicketSystemUserService.prototype, 'getActiveTicketSystemUsersByTicketId')
         .resolves([]);
 
+      sinon.stub(DownloadService.prototype, 'findDownloadVersionsByTicketId').resolves([]);
+
       const getTicketTagsStub = sinon.stub(TicketTagService.prototype, 'getTicketTags');
 
       const result = await service.getTicket(mockTicket.ticket_id);
@@ -224,8 +228,40 @@ describe('TicketService', () => {
         references: referenceLog,
         data_requests: [],
         submission_uploads: [],
+        download_versions: [],
         ticket_system_users: []
       });
+    });
+
+    it('returns the linked download versions, read once', async () => {
+      // Verifies: the releases come from one DownloadService read keyed by the ticket, and are
+      // returned as that read gave them
+      const downloadVersions: TicketDownloadVersion[] = [
+        {
+          download_version_id: '77777777-7777-7777-7777-777777777777',
+          download_id: '88888888-8888-8888-8888-888888888888',
+          name: 'Moose telemetry',
+          status: 'ready',
+          decision: 'pending',
+          create_date: '2026-11-30T00:00:00.000Z',
+          feature_type_counts: [{ feature_type_name: 'animal', feature_count: 12 }]
+        }
+      ];
+      sinon.stub(TicketRepository.prototype, 'getTicketById').resolves(mockTicket);
+      sinon.stub(TicketStatusService.prototype, 'getTicketStatus').resolves([]);
+      sinon.stub(TicketCommentRepository.prototype, 'getTicketComments').resolves([]);
+      sinon.stub(TicketReferenceService.prototype, 'getTicketReferencesForTicket').resolves([]);
+      sinon.stub(DataRequestService.prototype, 'findDataRequestsByTicketId').resolves([]);
+      sinon.stub(SubmissionUploadService.prototype, 'findSubmissionUploadsByTicketId').resolves([]);
+      sinon.stub(TicketSystemUserService.prototype, 'getActiveTicketSystemUsersByTicketId').resolves([]);
+      const findDownloadVersionsStub = sinon
+        .stub(DownloadService.prototype, 'findDownloadVersionsByTicketId')
+        .resolves(downloadVersions);
+
+      const result = await service.getTicket(mockTicket.ticket_id);
+
+      expect(findDownloadVersionsStub).to.have.been.calledOnceWithExactly(mockTicket.ticket_id);
+      expect(result.download_versions).to.equal(downloadVersions);
     });
   });
 

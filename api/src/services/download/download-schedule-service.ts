@@ -3,8 +3,11 @@ import { HTTP400, HTTP404 } from '../../errors/http-error';
 import { DownloadScheduleRecord } from '../../models/download-schedule';
 import { DownloadScheduleRepository } from '../../repositories/download/download-schedule-repository';
 import { computeNextRunDate } from '../../utils/cron-utils';
+import { getLogger } from '../../utils/logger';
 import { DBService } from '../db-service';
 import { DownloadService } from './download-service';
+
+const defaultLog = getLogger('services/download/download-schedule-service');
 
 /**
  * Bounded number of due schedules claimed per scheduler tick, so a built-up backlog can't fan out
@@ -153,6 +156,21 @@ export class DownloadScheduleService extends DBService {
    * rerun. Advancing first means a completed occurrence is no longer due and can't be re-selected and
    * double-fired on the next poll.
    *
+   * A scheduled version does not release what a decision on the newest version is holding back. It
+   * takes the ticket of the download's newest version (of any decision) and follows that version's
+   * decision:
+   * - denied: the new version is denied too, with or without a ticket, so a denial stands for
+   *   every later scheduled version until a system administrator approves one;
+   * - approved with no ticket: the new version is approved;
+   * - anything else (pending, or approved on a ticket): the new version is pending, because each
+   *   version on a ticket waits for its own review.
+   * A download with no version has nothing to follow, so it is skipped with a warning.
+   *
+   * The newest version is read under the row lock a decision takes, and the lock is held until the
+   * tick commits, so a decision cannot land between the read and the new version's insert. A
+   * decision made after the tick commits applies to the version it names, not to the one the tick
+   * just created.
+   *
    * @return {Promise<void>}
    * @memberof DownloadScheduleService
    */
@@ -162,7 +180,26 @@ export class DownloadScheduleService extends DBService {
     for (const schedule of due) {
       const nextRunDate = computeNextRunDate(schedule.cron_expression, schedule.timezone, new Date());
       await this.downloadScheduleRepository.markRun(schedule.download_schedule_id, nextRunDate); // advance BEFORE rerun
-      await this.downloadService.rerunDownload(schedule.download_id);
+
+      const latestVersion = await this.downloadService.findLatestDownloadVersionWithLock(schedule.download_id);
+
+      if (!latestVersion) {
+        defaultLog.warn({
+          label: 'runDueSchedules',
+          message: 'Scheduled download has no version to follow; skipping the rerun',
+          downloadId: schedule.download_id
+        });
+        continue;
+      }
+
+      const isReleased = latestVersion.ticket_id === null && latestVersion.decision === 'approved';
+      const heldDecision = latestVersion.decision === 'denied' ? 'denied' : 'pending';
+
+      await this.downloadService.rerunDownload(
+        schedule.download_id,
+        latestVersion.ticket_id,
+        isReleased ? 'approved' : heldDecision
+      );
     }
   }
 }

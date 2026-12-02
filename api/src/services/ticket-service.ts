@@ -19,6 +19,7 @@ import { TeamService } from './access-policy/team-service';
 import { BoardTicketService } from './board-ticket-service';
 import { DataRequestService } from './data-request-service';
 import { DBService } from './db-service';
+import { DownloadService } from './download/download-service';
 import { TicketCommentService } from './ticket-comment-service';
 import { TicketReferenceService } from './ticket-reference-service';
 import { TicketStatusService } from './ticket-status-service';
@@ -34,6 +35,7 @@ export class TicketService extends DBService {
   dataRequestService: DataRequestService;
   ticketSystemUserService: TicketSystemUserService;
   submissionUploadService: SubmissionUploadService;
+  downloadService: DownloadService;
   ticketTagRepository: TicketTagRepository;
   boardTicketService: BoardTicketService;
 
@@ -53,6 +55,7 @@ export class TicketService extends DBService {
     this.dataRequestService = new DataRequestService(connection);
     this.ticketSystemUserService = new TicketSystemUserService(connection);
     this.submissionUploadService = new SubmissionUploadService(connection);
+    this.downloadService = new DownloadService(connection);
     this.ticketTagRepository = new TicketTagRepository(connection);
     this.boardTicketService = new BoardTicketService(connection);
   }
@@ -120,22 +123,36 @@ export class TicketService extends DBService {
   /**
    * Get a ticket by its UUID with related history and assignment collections.
    *
+   * The ticket's linked download versions (its data releases) are returned to every caller the route
+   * admits: system admins and members of the ticket's team. Deciding a release is a separate,
+   * admin-only route.
+   *
    * @param {string} ticketId - Ticket UUID.
-   * @returns {Promise<TicketWithHistory>} Ticket core fields with status log, comments, references, data requests, and ticket system users.
+   * @returns {Promise<TicketWithHistory>} Ticket core fields with status log, comments, references, data requests,
+   *   submission uploads, download versions and ticket system users.
    * @memberof TicketService
    */
   async getTicket(ticketId: string): Promise<TicketWithHistory> {
     // Read all timeline/relationship collections in parallel to keep detail view latency predictable.
-    const [ticket, statuses, comments, references, dataRequests, submissionUploads, ticketSystemUsers] =
-      await Promise.all([
-        this.ticketRepository.getTicketById(ticketId),
-        this.ticketStatusService.getTicketStatus(ticketId),
-        this.ticketCommentService.getTicketComments(ticketId),
-        this.ticketReferenceService.getTicketReferencesForTicket(ticketId),
-        this.dataRequestService.findDataRequestsByTicketId(ticketId),
-        this.submissionUploadService.findSubmissionUploadsByTicketId(ticketId),
-        this.ticketSystemUserService.getActiveTicketSystemUsersByTicketId(ticketId)
-      ]);
+    const [
+      ticket,
+      statuses,
+      comments,
+      references,
+      dataRequests,
+      submissionUploads,
+      downloadVersions,
+      ticketSystemUsers
+    ] = await Promise.all([
+      this.ticketRepository.getTicketById(ticketId),
+      this.ticketStatusService.getTicketStatus(ticketId),
+      this.ticketCommentService.getTicketComments(ticketId),
+      this.ticketReferenceService.getTicketReferencesForTicket(ticketId),
+      this.dataRequestService.findDataRequestsByTicketId(ticketId),
+      this.submissionUploadService.findSubmissionUploadsByTicketId(ticketId),
+      this.downloadService.findDownloadVersionsByTicketId(ticketId),
+      this.ticketSystemUserService.getActiveTicketSystemUsersByTicketId(ticketId)
+    ]);
 
     return {
       ...ticket,
@@ -144,6 +161,7 @@ export class TicketService extends DBService {
       references,
       data_requests: dataRequests,
       submission_uploads: submissionUploads,
+      download_versions: downloadVersions,
       ticket_system_users: ticketSystemUsers
     };
   }

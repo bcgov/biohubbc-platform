@@ -24,6 +24,7 @@ import { parseExportPartKey, parseFeatureTypeFromParquetKey } from '../../utils/
 import { ApiPaginationOptions } from '../../zod-schema/pagination';
 import { DBService } from '../db-service';
 import { BucketType, ObjectStorageService } from '../object-storage/object-storage-service';
+import { UserService } from '../user-service';
 import { DownloadExportPipelineService } from './download-export-pipeline-service';
 import { DownloadService } from './download-service';
 
@@ -55,6 +56,7 @@ export class DownloadExportService extends DBService {
   downloadVersionExportRepository: DownloadVersionExportRepository;
   downloadExportPipelineService: DownloadExportPipelineService;
   downloadVersionRepository: DownloadVersionRepository;
+  userService: UserService;
 
   /**
    * Mutable dependency bag used by tests to avoid stubbing module namespace exports under ESM.
@@ -75,6 +77,7 @@ export class DownloadExportService extends DBService {
     this.downloadVersionExportRepository = new DownloadVersionExportRepository(connection);
     this.downloadExportPipelineService = new DownloadExportPipelineService(connection);
     this.downloadVersionRepository = new DownloadVersionRepository(connection);
+    this.userService = new UserService(connection);
   }
 
   /**
@@ -288,7 +291,8 @@ export class DownloadExportService extends DBService {
   }
 
   /**
-   * List exports for a download, newest first, with `part_count` per row.
+   * List exports for a download, newest first, with `part_count` per row. Anyone but a system
+   * admin gets the exports of approved versions only.
    *
    * @param {string} downloadId - The parent download ID.
    * @param {ApiPaginationOptions} [pagination] - Optional pagination and sorting parameters.
@@ -300,18 +304,31 @@ export class DownloadExportService extends DBService {
     pagination?: ApiPaginationOptions,
     downloadVersionId?: string
   ): Promise<DownloadVersionExportListRow[]> {
-    return this.downloadVersionExportRepository.listDownloadVersionExports(downloadId, pagination, downloadVersionId);
+    const approvedOnly = !(await this.userService.isSystemAdministrator());
+
+    return this.downloadVersionExportRepository.listDownloadVersionExports(
+      downloadId,
+      approvedOnly,
+      pagination,
+      downloadVersionId
+    );
   }
 
   /**
-   * Count exports for a download.
+   * Count exports for a download, under the same rule as `listDownloadVersionExports`.
    *
    * @param {string} downloadId - The parent download ID.
    * @param {string} [downloadVersionId] - Optional version ID used to scope the count.
    * @return {Promise<number>} The number of matching exports.
    */
   async listDownloadVersionExportsCount(downloadId: string, downloadVersionId?: string): Promise<number> {
-    return this.downloadVersionExportRepository.listDownloadVersionExportsCount(downloadId, downloadVersionId);
+    const approvedOnly = !(await this.userService.isSystemAdministrator());
+
+    return this.downloadVersionExportRepository.listDownloadVersionExportsCount(
+      downloadId,
+      approvedOnly,
+      downloadVersionId
+    );
   }
 
   /**
@@ -369,6 +386,9 @@ export class DownloadExportService extends DBService {
    * `DownloadService.getAuthorizedDownload`), then loads the export and confirms it belongs to that
    * download. Exports are authenticated-only — the Parquet download is the unauthenticated path and
    * anonymous UUID holders must `PUT /api/download/:id` to claim before they can export.
+   *
+   * An export of a version that is not approved is not found (`ApiNotFoundError`) for anyone but a
+   * system admin.
    */
   async getAuthorizedExport(
     downloadId: string,
@@ -377,7 +397,8 @@ export class DownloadExportService extends DBService {
   ): Promise<DownloadVersionExportRecord> {
     await this.downloadService.getAuthorizedDownload(downloadId, systemUserId);
 
-    const exportRecord = await this.downloadVersionExportRepository.getDownloadVersionExport(exportId);
+    const approvedOnly = !(await this.userService.isSystemAdministrator());
+    const exportRecord = await this.downloadVersionExportRepository.getDownloadVersionExport(exportId, approvedOnly);
 
     if (exportRecord.download_id !== downloadId) {
       throw new HTTP403('Access denied');
