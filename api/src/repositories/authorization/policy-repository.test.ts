@@ -137,7 +137,7 @@ describe('PolicyRepository', () => {
       const sqlStub = sinon.stub().resolves(mockQueryResult([], 0));
       const repository = new PolicyRepository(getMockDBConnection({ sql: sqlStub }));
 
-      expect(await repository.findPolicyDataRequest('1')).to.equal(null);
+      expect(await repository.findPolicyDataRequest('1')).to.be.null;
     });
   });
 
@@ -190,7 +190,7 @@ describe('PolicyRepository', () => {
       const sqlStub = sinon.stub().resolves(mockQueryResult([], 0));
       const repository = new PolicyRepository(getMockDBConnection({ sql: sqlStub }));
 
-      expect(await repository.findPolicyDownload('1')).to.equal(null);
+      expect(await repository.findPolicyDownload('1')).to.be.null;
     });
   });
 

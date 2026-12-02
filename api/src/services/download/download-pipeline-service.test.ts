@@ -597,7 +597,7 @@ describe('DownloadPipelineService', () => {
       expect(buildBroadStub).to.have.been.calledOnceWithExactly('observation', undefined);
       expect(buildExprSubqueryStub).to.have.been.calledOnce;
       expect(buildExprSubqueryStub.firstCall.args[0]).to.equal('survey');
-      expect(buildExprSubqueryStub.firstCall.args[2]).to.equal(undefined);
+      expect(buildExprSubqueryStub.firstCall.args[2]).to.be.undefined;
     });
 
     it('combines the statements of several feature types with UNION ALL, keeping their bindings in order', async () => {
