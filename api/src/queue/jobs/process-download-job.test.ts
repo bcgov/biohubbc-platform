@@ -63,6 +63,11 @@ describe('process-download-job', () => {
   const featureIdsOf = (featureTypeName: string) => Buffer.from(`${featureTypeName}-bitmap`);
 
   /**
+   * The feature count the stubbed repository returns for a feature type in the stored set.
+   */
+  const featureCountOf = (featureTypeName: string) => featureTypeName.length + 10;
+
+  /**
    * Stubs the step that stores the version's feature set and the repository read that splits it
    * by feature type. Defaults to an empty set. The service method that unions those types with
    * the statements' types runs for real, and is spied on.
@@ -73,7 +78,13 @@ describe('process-download-job', () => {
       .resolves(featureCount);
     const listFeatureIdsByTypeStub = sinon
       .stub(DownloadVersionRepository.prototype, 'listDownloadVersionFeatureIdsByType')
-      .resolves(storedFeatureTypeNames.map((name) => ({ name, feature_ids: featureIdsOf(name) })));
+      .resolves(
+        storedFeatureTypeNames.map((name) => ({
+          name,
+          feature_ids: featureIdsOf(name),
+          feature_count: featureCountOf(name)
+        }))
+      );
     const listFileFeatureSetsSpy = sinon.spy(DownloadPipelineService.prototype, 'listDownloadVersionFileFeatureSets');
     return { storeStub, listFeatureIdsByTypeStub, listFileFeatureSetsSpy };
   };
@@ -185,7 +196,8 @@ describe('process-download-job', () => {
         'downloadVersionId',
         'properties',
         'featureTypeName',
-        'featureIds'
+        'featureIds',
+        'featureCount'
       );
     });
 
@@ -235,6 +247,13 @@ describe('process-download-job', () => {
         featureIdsOf('a'),
         featureIdsOf('b'),
         null
+      ]);
+
+      // Step 6: Each write carries its type's count from that same split, and 0 for the empty file
+      expect(writeStub.getCalls().map((call) => call.args[0].featureCount)).to.deep.equal([
+        featureCountOf('a'),
+        featureCountOf('b'),
+        0
       ]);
     });
 

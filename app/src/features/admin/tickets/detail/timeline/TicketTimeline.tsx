@@ -6,6 +6,7 @@ import { TicketCommentEditForm } from './comment/edit/TicketCommentEditForm';
 import { ITicketCommentEditFormValues } from './comment/edit/TicketCommentEditForm.interface';
 import { TicketCommentEditFormYupSchema } from './comment/edit/TicketCommentEditFormYupSchema';
 import { useTicketTimelineCommentActions } from './hooks/comment/useTicketTimelineCommentActions';
+import { useTicketTimelineDataReleaseActions } from './hooks/data-release/useTicketTimelineDataReleaseActions';
 import { useTicketTimelineDataRequestActions } from './hooks/data-request/useTicketTimelineDataRequestActions';
 import { useTicketTimelineUploadActions } from './hooks/upload/useTicketTimelineUploadActions';
 import { useTicketUploadApprovalRefresh } from './hooks/upload/useTicketUploadApprovalRefresh';
@@ -17,8 +18,9 @@ import { ITicketTimelineProps } from './TicketTimeline.interface';
  *
  * Shared by the admin ticket page and the portal ticket page. The upload processing history comes
  * from an admin-only endpoint, so the status row is expandable only for system administrators;
- * every other viewer sees the current status alone. Tag history is administrative too: the timeline
- * shows the tag events its page passes in, and loads none itself.
+ * every other viewer sees the current status alone. Data releases are for system administrators only as well: the
+ * server sends them to no one else, and the timeline renders a card for each one it is sent. Tag history is
+ * administrative too: the timeline shows the tag events its page passes in, and loads none itself.
  *
  * @param {ITicketTimelineProps} props
  * @return {*}
@@ -49,6 +51,8 @@ export const TicketTimeline = (props: ITicketTimelineProps) => {
     handleConfirmSubmissionUploadDecisionUpdate,
     handleConfirmSubmissionUploadDecisionReset
   } = useTicketTimelineUploadActions();
+  const { handleConfirmDownloadVersionDecisionUpdate, handleConfirmDownloadVersionDecisionReset } =
+    useTicketTimelineDataReleaseActions();
   useTicketUploadApprovalRefresh(ticket);
   const authStateContext = useAuthStateContext();
   const canViewSubmissionUploadStatusHistory = hasAtLeastOneValidValue(
@@ -73,6 +77,8 @@ export const TicketTimeline = (props: ITicketTimelineProps) => {
         onOpenSubmissionUploadReview={handleOpenSubmissionUploadReview}
         onConfirmSubmissionUploadDecisionUpdate={handleConfirmSubmissionUploadDecisionUpdate}
         onConfirmSubmissionUploadDecisionReset={handleConfirmSubmissionUploadDecisionReset}
+        onConfirmDownloadVersionDecisionUpdate={handleConfirmDownloadVersionDecisionUpdate}
+        onConfirmDownloadVersionDecisionReset={handleConfirmDownloadVersionDecisionReset}
       />
 
       {selectedComment && (

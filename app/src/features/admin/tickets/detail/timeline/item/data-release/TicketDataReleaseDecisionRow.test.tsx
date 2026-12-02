@@ -1,0 +1,59 @@
+import { screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { TicketDownloadVersion } from 'interfaces/useTicketsApi.interface';
+import { render } from 'test-helpers/test-utils';
+import { TicketDataReleaseDecisionRow } from './TicketDataReleaseDecisionRow';
+
+const downloadVersion: TicketDownloadVersion = {
+  download_version_id: '22222222-2222-4222-8222-222222222222',
+  download_id: '11111111-1111-4111-8111-111111111111',
+  name: 'Caribou telemetry release',
+  status: 'ready',
+  decision: 'pending',
+  create_date: '2026-11-20T12:00:00.000Z',
+  feature_type_counts: []
+};
+
+const baseProps = {
+  onApprove: vi.fn(),
+  onDeny: vi.fn(),
+  onResetDecision: vi.fn()
+};
+
+describe('TicketDataReleaseDecisionRow', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('offers Approve and Deny for a pending release and reports which was selected', async () => {
+    const user = userEvent.setup();
+    render(<TicketDataReleaseDecisionRow {...baseProps} downloadVersion={downloadVersion} />);
+
+    await user.click(screen.getByRole('button', { name: 'Approve' }));
+    expect(baseProps.onApprove).toHaveBeenCalledWith(downloadVersion);
+    expect(baseProps.onDeny).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'Deny' }));
+    expect(baseProps.onDeny).toHaveBeenCalledWith(downloadVersion);
+    expect(baseProps.onResetDecision).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['approved', 'Approved', 'MuiButton-colorSuccess'],
+    ['denied', 'Denied', 'MuiButton-colorError']
+  ] as const)('shows a %s release as one button that resets the decision', async (decision, label, colorClass) => {
+    const user = userEvent.setup();
+    const decided = { ...downloadVersion, decision };
+    render(<TicketDataReleaseDecisionRow {...baseProps} downloadVersion={decided} />);
+
+    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Deny' })).not.toBeInTheDocument();
+    const decisionButton = screen.getByRole('button', { name: label });
+    expect(decisionButton).toHaveClass(colorClass);
+
+    await user.click(decisionButton);
+    expect(baseProps.onResetDecision).toHaveBeenCalledWith(decided);
+    expect(baseProps.onApprove).not.toHaveBeenCalled();
+    expect(baseProps.onDeny).not.toHaveBeenCalled();
+  });
+});

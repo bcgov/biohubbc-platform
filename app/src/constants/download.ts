@@ -1,5 +1,9 @@
 import { ChipProps } from '@mui/material';
-import { type DownloadRecord, type DownloadStatus } from 'interfaces/useDownloadApi.interface';
+import {
+  type DownloadRecord,
+  type DownloadStatus,
+  type DownloadVersionDecision
+} from 'interfaces/useDownloadApi.interface';
 import { type DownloadExportStatus } from 'interfaces/useDownloadExportApi.interface';
 
 /** Base route of the open download pages, where an anonymous download's UUID is the credential. */
@@ -51,6 +55,25 @@ export const DOWNLOAD_TABLE_STATUS_CHIP_COLORS: Record<
   ready: 'success',
   downloaded: 'default',
   failed: 'error'
+};
+
+export const DOWNLOAD_VERSION_DECISION_LABELS: Record<DownloadVersionDecision, string> = {
+  pending: 'Pending review',
+  approved: 'Approved',
+  denied: 'Denied'
+};
+
+export const DOWNLOAD_VERSION_DECISION_BUTTON_COLORS: Record<DownloadVersionDecision, 'primary' | 'success' | 'error'> =
+  {
+    pending: 'primary',
+    approved: 'success',
+    denied: 'error'
+  };
+
+export const DOWNLOAD_VERSION_DECISION_CHIP_COLORS: Record<DownloadVersionDecision, ChipProps['color']> = {
+  pending: 'default',
+  approved: 'success',
+  denied: 'error'
 };
 
 /** Downloads per page in the search results' Downloads sidebar. */

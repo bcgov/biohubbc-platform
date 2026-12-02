@@ -19,11 +19,13 @@ import { TeamService } from './access-policy/team-service';
 import { BoardTicketService } from './board-ticket-service';
 import { DataRequestService } from './data-request-service';
 import { DBService } from './db-service';
+import { DownloadService } from './download/download-service';
 import { TicketCommentService } from './ticket-comment-service';
 import { TicketReferenceService } from './ticket-reference-service';
 import { TicketStatusService } from './ticket-status-service';
 import { TicketSystemUserService } from './ticket-system-user-service';
 import { SubmissionUploadService } from './upload/submission-upload-service';
+import { UserService } from './user-service';
 
 export class TicketService extends DBService {
   teamService: TeamService;
@@ -34,6 +36,8 @@ export class TicketService extends DBService {
   dataRequestService: DataRequestService;
   ticketSystemUserService: TicketSystemUserService;
   submissionUploadService: SubmissionUploadService;
+  downloadService: DownloadService;
+  userService: UserService;
   ticketTagRepository: TicketTagRepository;
   boardTicketService: BoardTicketService;
 
@@ -53,6 +57,8 @@ export class TicketService extends DBService {
     this.dataRequestService = new DataRequestService(connection);
     this.ticketSystemUserService = new TicketSystemUserService(connection);
     this.submissionUploadService = new SubmissionUploadService(connection);
+    this.downloadService = new DownloadService(connection);
+    this.userService = new UserService(connection);
     this.ticketTagRepository = new TicketTagRepository(connection);
     this.boardTicketService = new BoardTicketService(connection);
   }
@@ -120,22 +126,39 @@ export class TicketService extends DBService {
   /**
    * Get a ticket by its UUID with related history and assignment collections.
    *
+   * The ticket's linked download versions (its data releases) are returned to system admins only.
+   * Every other caller, a member of the ticket's team included, gets an empty `download_versions`
+   * and causes no release query.
+   *
    * @param {string} ticketId - Ticket UUID.
-   * @returns {Promise<TicketWithHistory>} Ticket core fields with status log, comments, references, data requests, and ticket system users.
+   * @returns {Promise<TicketWithHistory>} Ticket core fields with status log, comments, references, data requests,
+   *   submission uploads, download versions and ticket system users.
    * @memberof TicketService
    */
   async getTicket(ticketId: string): Promise<TicketWithHistory> {
+    // Resolved before the parallel reads so the release read is issued for system admins only.
+    const isSystemAdministrator = await this.userService.isSystemAdministrator();
+
     // Read all timeline/relationship collections in parallel to keep detail view latency predictable.
-    const [ticket, statuses, comments, references, dataRequests, submissionUploads, ticketSystemUsers] =
-      await Promise.all([
-        this.ticketRepository.getTicketById(ticketId),
-        this.ticketStatusService.getTicketStatus(ticketId),
-        this.ticketCommentService.getTicketComments(ticketId),
-        this.ticketReferenceService.getTicketReferencesForTicket(ticketId),
-        this.dataRequestService.findDataRequestsByTicketId(ticketId),
-        this.submissionUploadService.findSubmissionUploadsByTicketId(ticketId),
-        this.ticketSystemUserService.getActiveTicketSystemUsersByTicketId(ticketId)
-      ]);
+    const [
+      ticket,
+      statuses,
+      comments,
+      references,
+      dataRequests,
+      submissionUploads,
+      downloadVersions,
+      ticketSystemUsers
+    ] = await Promise.all([
+      this.ticketRepository.getTicketById(ticketId),
+      this.ticketStatusService.getTicketStatus(ticketId),
+      this.ticketCommentService.getTicketComments(ticketId),
+      this.ticketReferenceService.getTicketReferencesForTicket(ticketId),
+      this.dataRequestService.findDataRequestsByTicketId(ticketId),
+      this.submissionUploadService.findSubmissionUploadsByTicketId(ticketId),
+      isSystemAdministrator ? this.downloadService.findDownloadVersionsByTicketId(ticketId) : [],
+      this.ticketSystemUserService.getActiveTicketSystemUsersByTicketId(ticketId)
+    ]);
 
     return {
       ...ticket,
@@ -144,6 +167,7 @@ export class TicketService extends DBService {
       references,
       data_requests: dataRequests,
       submission_uploads: submissionUploads,
+      download_versions: downloadVersions,
       ticket_system_users: ticketSystemUsers
     };
   }

@@ -49,6 +49,7 @@ const makeVersion = (overrides: Partial<DownloadVersion> = {}): DownloadVersion 
   download_version_id: VERSION_ID,
   download_id: DOWNLOAD_ID,
   status: 'ready',
+  decision: 'approved',
   feature_count: 42,
   started_at: '2026-03-01T00:01:00Z',
   completed_at: '2026-03-01T00:02:00Z',

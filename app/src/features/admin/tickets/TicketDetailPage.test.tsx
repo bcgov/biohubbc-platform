@@ -235,7 +235,8 @@ const baseTicket: ITicketExtended = {
       create_date: '2026-02-24T10:00:00.000Z'
     }
   ],
-  submission_uploads: []
+  submission_uploads: [],
+  download_versions: []
 };
 
 const setComment = vi.fn();

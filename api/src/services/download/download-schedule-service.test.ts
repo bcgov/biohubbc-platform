@@ -222,6 +222,11 @@ describe('DownloadScheduleService', () => {
       sinon.stub(DownloadScheduleRepository.prototype, 'claimDueSchedules').resolves([rowA, rowB]);
       const markRunStub = sinon.stub(DownloadScheduleRepository.prototype, 'markRun').resolves();
       const rerunStub = sinon.stub(DownloadService.prototype, 'rerunDownload').resolves(createMockDownloadVersion());
+      sinon.stub(DownloadService.prototype, 'findLatestDownloadVersionWithLock').resolves({
+        download_version_id: 'dddd0000-0000-0000-0000-000000000001',
+        decision: 'approved',
+        ticket_id: null
+      });
       const authStub = sinon.stub(DownloadService.prototype, 'getAuthorizedDownload');
 
       const service = new DownloadScheduleService(getMockDBConnection());
@@ -244,6 +249,86 @@ describe('DownloadScheduleService', () => {
 
       // System context — no per-user authorization
       expect(authStub).to.not.have.been.called;
+    });
+
+    // The scheduled-rerun rule: a schedule never releases what a decision is holding back.
+    const TICKET_ID = 'eeee0000-0000-0000-0000-000000000001';
+    const LATEST_VERSION_ID = 'dddd0000-0000-0000-0000-000000000001';
+    const rerunCases: {
+      name: string;
+      latest: { ticket_id: string | null; decision: 'pending' | 'approved' | 'denied' };
+      expected: [string | null, 'pending' | 'approved' | 'denied'];
+    }[] = [
+      {
+        name: 'ticketless and approved → approved, no ticket',
+        latest: { ticket_id: null, decision: 'approved' },
+        expected: [null, 'approved']
+      },
+      {
+        name: 'ticketless and denied → denied, no ticket',
+        latest: { ticket_id: null, decision: 'denied' },
+        expected: [null, 'denied']
+      },
+      {
+        name: 'ticketless and pending → pending, no ticket',
+        latest: { ticket_id: null, decision: 'pending' },
+        expected: [null, 'pending']
+      },
+      {
+        name: 'ticketed and approved → pending, on the ticket',
+        latest: { ticket_id: TICKET_ID, decision: 'approved' },
+        expected: [TICKET_ID, 'pending']
+      },
+      {
+        name: 'ticketed and denied → denied, on the ticket',
+        latest: { ticket_id: TICKET_ID, decision: 'denied' },
+        expected: [TICKET_ID, 'denied']
+      },
+      {
+        name: 'ticketed and pending → pending, on the ticket',
+        latest: { ticket_id: TICKET_ID, decision: 'pending' },
+        expected: [TICKET_ID, 'pending']
+      }
+    ];
+
+    for (const rerunCase of rerunCases) {
+      it(`reruns from the newest version: ${rerunCase.name}`, async () => {
+        const row = { download_schedule_id: 1, download_id: 'dl-a', cron_expression: '0 2 * * *', timezone: 'UTC' };
+        sinon.stub(DownloadScheduleRepository.prototype, 'claimDueSchedules').resolves([row]);
+        sinon.stub(DownloadScheduleRepository.prototype, 'markRun').resolves();
+        const latestStub = sinon
+          .stub(DownloadService.prototype, 'findLatestDownloadVersionWithLock')
+          .resolves({ download_version_id: LATEST_VERSION_ID, ...rerunCase.latest });
+        const rerunStub = sinon.stub(DownloadService.prototype, 'rerunDownload').resolves(createMockDownloadVersion());
+
+        await new DownloadScheduleService(getMockDBConnection()).runDueSchedules();
+
+        expect(latestStub).to.have.been.calledOnceWithExactly('dl-a');
+        expect(rerunStub).to.have.been.calledOnceWithExactly('dl-a', ...rerunCase.expected);
+      });
+    }
+
+    it('skips a download with no version, still advancing its schedule, and carries on to the next', async () => {
+      const rowA = { download_schedule_id: 1, download_id: 'dl-a', cron_expression: '0 2 * * *', timezone: 'UTC' };
+      const rowB = { download_schedule_id: 2, download_id: 'dl-b', cron_expression: '0 2 * * *', timezone: 'UTC' };
+      sinon.stub(DownloadScheduleRepository.prototype, 'claimDueSchedules').resolves([rowA, rowB]);
+      const markRunStub = sinon.stub(DownloadScheduleRepository.prototype, 'markRun').resolves();
+      sinon
+        .stub(DownloadService.prototype, 'findLatestDownloadVersionWithLock')
+        .withArgs('dl-a')
+        .resolves(null)
+        .withArgs('dl-b')
+        .resolves({
+          download_version_id: 'dddd0000-0000-0000-0000-000000000001',
+          decision: 'approved',
+          ticket_id: null
+        });
+      const rerunStub = sinon.stub(DownloadService.prototype, 'rerunDownload').resolves(createMockDownloadVersion());
+
+      await new DownloadScheduleService(getMockDBConnection()).runDueSchedules();
+
+      expect(markRunStub).to.have.been.calledTwice;
+      expect(rerunStub).to.have.been.calledOnceWithExactly('dl-b', null, 'approved');
     });
   });
 });

@@ -312,10 +312,10 @@ export class DownloadPipelineService extends DBService {
    * in the version's stored set. Statements are re-read on every attempt, so a retry can resolve
    * fewer of them than the attempt that stored the set; every feature in the set must still land
    * in a file. A type with a statement and no features still gets its (empty) file, with null
-   * `featureIds`.
+   * `featureIds` and a `featureCount` of 0.
    *
    * The stored set is split by feature type here, in one pass, so no file's write has to walk the
-   * whole set to find its own features.
+   * whole set to find its own features. The same pass counts each type's features.
    *
    * @param {string} downloadVersionId - The download version whose stored feature set is read.
    * @param {string[]} featureTypeNames - The feature types of the resolved statements.
@@ -330,14 +330,19 @@ export class DownloadPipelineService extends DBService {
       downloadVersionId
     );
 
-    const featureIdsByFeatureTypeName = new Map(storedFeatureTypeSets.map((row) => [row.name, row.feature_ids]));
+    const storedSetByFeatureTypeName = new Map(storedFeatureTypeSets.map((row) => [row.name, row]));
 
-    return Array.from(new Set([...featureTypeNames, ...featureIdsByFeatureTypeName.keys()]))
+    return Array.from(new Set([...featureTypeNames, ...storedSetByFeatureTypeName.keys()]))
       .sort((a, b) => a.localeCompare(b))
-      .map((featureTypeName) => ({
-        featureTypeName,
-        featureIds: featureIdsByFeatureTypeName.get(featureTypeName) ?? null
-      }));
+      .map((featureTypeName) => {
+        const storedSet = storedSetByFeatureTypeName.get(featureTypeName);
+
+        return {
+          featureTypeName,
+          featureIds: storedSet?.feature_ids ?? null,
+          featureCount: storedSet?.feature_count ?? 0
+        };
+      });
   }
 
   /**
@@ -382,11 +387,13 @@ export class DownloadPipelineService extends DBService {
    * @param {string} payload.featureTypeName - The feature type to stream.
    * @param {(Buffer | null)} payload.featureIds - The feature type's part of the version's stored feature
    *   set, the source of the rows; null writes an empty file.
+   * @param {number} payload.featureCount - The number of features in that part (0 for an empty
+   *   file), stored on the artifact link as the file's feature count.
    * @return {Promise<void>}
    * @memberof DownloadPipelineService
    */
   async writeFeatureTypeParquet(payload: WriteFeatureTypeParquetPayload): Promise<void> {
-    const { downloadId, downloadVersionId, properties, featureTypeName, featureIds } = payload;
+    const { downloadId, downloadVersionId, properties, featureTypeName, featureIds, featureCount } = payload;
 
     const spatialColumns = properties
       .filter((p) => p.feature_property_type_name === 'spatial')
@@ -496,7 +503,12 @@ export class DownloadPipelineService extends DBService {
       format: 'parquet'
     });
 
-    await this.downloadVersionRepository.createDownloadVersionArtifact(downloadVersionId, artifact_id, featureTypeName);
+    await this.downloadVersionRepository.createDownloadVersionArtifact(
+      downloadVersionId,
+      artifact_id,
+      featureTypeName,
+      featureCount
+    );
   }
 
   /**

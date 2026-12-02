@@ -329,7 +329,7 @@ describe('Download Export pipeline (integration)', function () {
 
     // Materialize a download version. The export pipeline discovers feature types
     // from the version's artifact links; reads resolve the most-recent version.
-    const version = await versionRepo.createDownloadVersion(downloadId);
+    const version = await versionRepo.createDownloadVersion(downloadId, null, 'approved');
     const downloadVersionId = version.download_version_id;
 
     // Transition the version pending → ready directly via the repo (no pipeline work
@@ -354,7 +354,7 @@ describe('Download Export pipeline (integration)', function () {
         format: 'parquet'
       });
       // The export pipeline discovers feature types from the version's artifact links.
-      await versionRepo.createDownloadVersionArtifact(downloadVersionId, artifact_id, featureTypeName);
+      await versionRepo.createDownloadVersionArtifact(downloadVersionId, artifact_id, featureTypeName, null);
       artifactIds.push(artifact_id);
     }
 

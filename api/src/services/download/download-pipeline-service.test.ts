@@ -267,6 +267,7 @@ describe('DownloadPipelineService', () => {
   const TEST_DOWNLOAD_ID = 'aaaa0000-0000-0000-0000-000000000042';
   const TEST_DOWNLOAD_VERSION_ID = 'dddd0000-0000-0000-0000-000000000001';
   const TEST_FEATURE_IDS = Buffer.from('feature-type-bitmap');
+  const TEST_FEATURE_COUNT = 7;
   const TEST_POLICY_ID = '11111111-1111-1111-1111-111111111111';
   const TEST_SOURCE: DownloadSource = { policy_id: TEST_POLICY_ID, requested_by: 7 };
 
@@ -668,16 +669,16 @@ describe('DownloadPipelineService', () => {
   describe('listDownloadVersionFileFeatureSets', () => {
     it('returns one entry per feature type of the given types and the stored set, sorted, each with its ids', async () => {
       // Verifies: a type only in the stored set is added, a type in both appears once with its
-      // bitmap, a type with a statement and no stored feature gets null ids, and the result is
-      // ordered by name whatever order the inputs came in
+      // bitmap and count, a type with a statement and no stored feature gets null ids and a count of
+      // 0, and the result is ordered by name whatever order the inputs came in
 
       // Step 1: The stored set holds 'survey' and 'capture' features
       const service = new DownloadPipelineService(getMockDBConnection());
       const captureIds = Buffer.from('capture-bitmap');
       const surveyIds = Buffer.from('survey-bitmap');
       const listStub = sinon.stub(DownloadVersionRepository.prototype, 'listDownloadVersionFeatureIdsByType').resolves([
-        { name: 'survey', feature_ids: surveyIds },
-        { name: 'capture', feature_ids: captureIds }
+        { name: 'survey', feature_ids: surveyIds, feature_count: 5 },
+        { name: 'capture', feature_ids: captureIds, feature_count: 2 }
       ]);
 
       // Step 2: The resolved statements cover 'survey' and 'observation'
@@ -689,9 +690,9 @@ describe('DownloadPipelineService', () => {
       // Step 3: The stored set is read once for the version, and the union is sorted and de-duplicated
       expect(listStub).to.have.been.calledOnceWithExactly(TEST_DOWNLOAD_VERSION_ID);
       expect(result).to.deep.equal([
-        { featureTypeName: 'capture', featureIds: captureIds },
-        { featureTypeName: 'observation', featureIds: null },
-        { featureTypeName: 'survey', featureIds: surveyIds }
+        { featureTypeName: 'capture', featureIds: captureIds, featureCount: 2 },
+        { featureTypeName: 'observation', featureIds: null, featureCount: 0 },
+        { featureTypeName: 'survey', featureIds: surveyIds, featureCount: 5 }
       ]);
     });
 
@@ -702,7 +703,7 @@ describe('DownloadPipelineService', () => {
 
       const result = await service.listDownloadVersionFileFeatureSets(TEST_DOWNLOAD_VERSION_ID, ['survey']);
 
-      expect(result).to.deep.equal([{ featureTypeName: 'survey', featureIds: null }]);
+      expect(result).to.deep.equal([{ featureTypeName: 'survey', featureIds: null, featureCount: 0 }]);
     });
   });
 
@@ -830,7 +831,8 @@ describe('DownloadPipelineService', () => {
         downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
         properties: mockProperties,
         featureTypeName: 'observation',
-        featureIds: TEST_FEATURE_IDS
+        featureIds: TEST_FEATURE_IDS,
+        featureCount: TEST_FEATURE_COUNT
       });
 
       // Step 3: The cursor is named by the download and the type, and reads the type's ids
@@ -866,7 +868,8 @@ describe('DownloadPipelineService', () => {
         downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
         properties: mockProperties,
         featureTypeName: 'observation',
-        featureIds: TEST_FEATURE_IDS
+        featureIds: TEST_FEATURE_IDS,
+        featureCount: TEST_FEATURE_COUNT
       });
 
       expect(mockWriter.appendRow).to.have.been.calledOnce;
@@ -889,7 +892,8 @@ describe('DownloadPipelineService', () => {
         downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
         properties: mockSpatialProperties,
         featureTypeName: 'observation',
-        featureIds: TEST_FEATURE_IDS
+        featureIds: TEST_FEATURE_IDS,
+        featureCount: TEST_FEATURE_COUNT
       });
 
       expect(mockWriter.setMetadata).to.have.been.calledTwice;
@@ -910,7 +914,8 @@ describe('DownloadPipelineService', () => {
         downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
         properties: mockProperties,
         featureTypeName: 'observation',
-        featureIds: TEST_FEATURE_IDS
+        featureIds: TEST_FEATURE_IDS,
+        featureCount: TEST_FEATURE_COUNT
       });
 
       expect(mockWriter.setMetadata).to.have.been.calledOnce;
@@ -930,7 +935,8 @@ describe('DownloadPipelineService', () => {
         downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
         properties: mockProperties,
         featureTypeName: 'observation',
-        featureIds: TEST_FEATURE_IDS
+        featureIds: TEST_FEATURE_IDS,
+        featureCount: TEST_FEATURE_COUNT
       });
 
       expect(insertArtifactStub).to.have.been.calledOnce;
@@ -979,7 +985,8 @@ describe('DownloadPipelineService', () => {
           downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
           properties: mockProperties,
           featureTypeName: 'observation',
-          featureIds: TEST_FEATURE_IDS
+          featureIds: TEST_FEATURE_IDS,
+          featureCount: TEST_FEATURE_COUNT
         });
       } catch (e) {
         caught = e;
@@ -1030,7 +1037,8 @@ describe('DownloadPipelineService', () => {
           downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
           properties: mockProperties,
           featureTypeName: 'observation',
-          featureIds: TEST_FEATURE_IDS
+          featureIds: TEST_FEATURE_IDS,
+          featureCount: TEST_FEATURE_COUNT
         });
       } catch (e) {
         caught = e;
@@ -1067,7 +1075,8 @@ describe('DownloadPipelineService', () => {
           downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
           properties: mockProperties,
           featureTypeName: 'observation',
-          featureIds: TEST_FEATURE_IDS
+          featureIds: TEST_FEATURE_IDS,
+          featureCount: TEST_FEATURE_COUNT
         });
       } catch (e) {
         caught = e;
@@ -1080,8 +1089,8 @@ describe('DownloadPipelineService', () => {
 
     it('links the artifact to the download version (not the download) after the artifact row is created', async () => {
       // Verifies: the produced artifact is linked via createDownloadVersionArtifact against the
-      // version id — keyed by feature type — and that the link write happens after the artifact
-      // row exists (the FK requires the artifact first).
+      // version id — keyed by feature type, with the payload's feature count — and that the link
+      // write happens after the artifact row exists (the FK requires the artifact first).
       const mockDBConnection = getMockDBConnection();
       const service = new DownloadPipelineService(mockDBConnection);
       const { insertArtifactStub, linkStub } = stubParquetPipeline();
@@ -1093,15 +1102,19 @@ describe('DownloadPipelineService', () => {
         downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
         properties: mockProperties,
         featureTypeName: 'observation',
-        featureIds: TEST_FEATURE_IDS
+        featureIds: TEST_FEATURE_IDS,
+        featureCount: TEST_FEATURE_COUNT
       });
 
       expect(insertArtifactStub).to.have.been.calledOnce;
       expect(linkStub).to.have.been.calledOnce;
-      // (downloadVersionId, artifact_id, featureTypeName) — version-keyed, not download-keyed.
-      expect(linkStub.firstCall.args[0]).to.equal(TEST_DOWNLOAD_VERSION_ID);
-      expect(linkStub.firstCall.args[1]).to.equal('bbbb0000-0000-0000-0000-000000000001');
-      expect(linkStub.firstCall.args[2]).to.equal('observation');
+      // (downloadVersionId, artifact_id, featureTypeName, featureCount) — version-keyed, not download-keyed.
+      expect(linkStub).to.have.been.calledOnceWithExactly(
+        TEST_DOWNLOAD_VERSION_ID,
+        'bbbb0000-0000-0000-0000-000000000001',
+        'observation',
+        TEST_FEATURE_COUNT
+      );
       expect(linkStub).to.have.been.calledAfter(insertArtifactStub);
     });
   });

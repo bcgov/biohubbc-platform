@@ -1,6 +1,11 @@
 import { getNumberEnv } from '../utils/env-utils';
 
-export const SIGNED_URL_EXPIRY_DOWNLOAD = 432000; // 5 days
+/**
+ * Presigned URL expiry for the part-zips of a download export (30 minutes).
+ * Short-lived so a URL issued before a version is denied or reset stops working soon after; the
+ * export detail endpoint signs fresh URLs on every read.
+ */
+export const SIGNED_URL_EXPIRY_DOWNLOAD = 60 * 30; // 30 minutes
 
 /**
  * Presigned URL expiry for the API-key presigned-URL endpoint (30 minutes).
