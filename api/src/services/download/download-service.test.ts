@@ -11,6 +11,8 @@ import {
 } from '../../__mocks__/download';
 import { HTTP400, HTTP403, HTTP404, HTTP409 } from '../../errors/http-error';
 import { CreateDownload } from '../../models/download';
+import { DownloadStatusEnum } from '../../models/download-status';
+import { DownloadVersionFeature } from '../../models/download-version';
 import { ExpressionTree } from '../../models/expression-tree';
 import { DownloadRepository } from '../../repositories/download/download-repository';
 import { DownloadVersionExportRepository } from '../../repositories/download/download-version-export-repository';
@@ -98,6 +100,109 @@ describe('DownloadService', () => {
       } catch (error) {
         expect(error).to.be.instanceOf(HTTP404);
       }
+    });
+  });
+
+  describe('listDownloadVersionFeatures', () => {
+    const downloadId = 'aaaa0000-0000-0000-0000-000000000001';
+    const versionId = 'dddd0000-0000-0000-0000-000000000001';
+    const pagination = { page: 2, limit: 5 };
+    const feature: DownloadVersionFeature = {
+      submission_feature_id: 7,
+      uuid: 'ffff0000-0000-0000-0000-000000000007',
+      submission_id: 3,
+      feature_type_name: 'observation'
+    };
+
+    const stubVersion = (status: DownloadStatusEnum, featureCount: number | null = null) =>
+      sinon.stub(DownloadVersionRepository.prototype, 'getDownloadVersion').resolves(
+        createMockDownloadVersionStatusRecord({
+          download_id: downloadId,
+          download_version_id: versionId,
+          status,
+          feature_count: featureCount
+        })
+      );
+
+    it('refuses a version that is not ready with HTTP409 before reading its feature set', async () => {
+      // Verifies: only a ready version is listed; a processing version may hold a set that has no files yet
+
+      // Step 1: Stub a processing version and the stored-set check
+      stubVersion(DownloadStatusEnum.PROCESSING);
+      const hasSetStub = sinon.stub(DownloadVersionRepository.prototype, 'hasDownloadVersionFeatureSet').resolves(true);
+      const service = new DownloadService(getMockDBConnection());
+
+      // Step 2: Call the list and capture the error
+      let caught: unknown;
+      try {
+        await service.listDownloadVersionFeatures(downloadId, versionId, pagination);
+      } catch (error) {
+        caught = error;
+      }
+
+      // Step 3: HTTP409, and the set was never read
+      expect(caught).to.be.instanceOf(HTTP409);
+      expect(hasSetStub).not.to.have.been.called;
+    });
+
+    it("lists a page of the stored set with the version's feature_count as count", async () => {
+      // Verifies: the list is cut from the stored set, and the count is the version's feature_count
+      // (the set's size, written by the build), not the page's length
+
+      // Step 1: Stub a ready version of 11 features with a stored set
+      stubVersion(DownloadStatusEnum.READY, 11);
+      sinon.stub(DownloadVersionRepository.prototype, 'hasDownloadVersionFeatureSet').resolves(true);
+      const listStub = sinon
+        .stub(DownloadVersionRepository.prototype, 'listDownloadVersionFeatures')
+        .resolves([feature]);
+      const service = new DownloadService(getMockDBConnection());
+
+      // Step 2: Call the list
+      const result = await service.listDownloadVersionFeatures(downloadId, versionId, pagination);
+
+      // Step 3: The page was read by version id with the caller's pagination
+      expect(listStub).to.have.been.calledOnceWith(versionId, pagination);
+
+      // Step 4: The count is the version's feature_count, not the page's length
+      expect(result).to.eql({ features: [feature], count: 11 });
+    });
+
+    it('treats an empty stored set as an empty list, not as a version with no set', async () => {
+      // Verifies: an empty stored set is listed, not refused (only a missing set is refused)
+
+      // Step 1: Stub a ready version whose stored set is empty
+      stubVersion(DownloadStatusEnum.READY, 0);
+      sinon.stub(DownloadVersionRepository.prototype, 'hasDownloadVersionFeatureSet').resolves(true);
+      sinon.stub(DownloadVersionRepository.prototype, 'listDownloadVersionFeatures').resolves([]);
+      const service = new DownloadService(getMockDBConnection());
+
+      // Step 2: Call the list
+      const result = await service.listDownloadVersionFeatures(downloadId, versionId, pagination);
+
+      // Step 3: An empty page with a count of 0
+      expect(result).to.eql({ features: [], count: 0 });
+    });
+
+    it('refuses a version with no stored set with HTTP409 and lists nothing', async () => {
+      // Verifies: a version built before the set was stored has no feature list (AC5: no backfill)
+
+      // Step 1: Stub a ready version with no stored set
+      stubVersion(DownloadStatusEnum.READY, 2);
+      sinon.stub(DownloadVersionRepository.prototype, 'hasDownloadVersionFeatureSet').resolves(false);
+      const listStub = sinon.stub(DownloadVersionRepository.prototype, 'listDownloadVersionFeatures');
+      const service = new DownloadService(getMockDBConnection());
+
+      // Step 2: Call the list and capture the error
+      let caught: unknown;
+      try {
+        await service.listDownloadVersionFeatures(downloadId, versionId, pagination);
+      } catch (error) {
+        caught = error;
+      }
+
+      // Step 3: HTTP409, and no page was read
+      expect(caught).to.be.instanceOf(HTTP409);
+      expect(listStub).not.to.have.been.called;
     });
   });
 
