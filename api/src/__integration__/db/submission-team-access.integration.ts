@@ -317,7 +317,7 @@ describe('submission team access (integration)', function () {
 
     /**
      * Expect the caller's append to form the upload's team from the caller and submitters, to leave the
-     * submission's team as it was, and to add no one to the ticket's team.
+     * submission's team as it was, and to add only the caller to the ticket's team.
      */
     const expectAppendLeavesSubmissionTeamUnchanged = async () => {
       const membersBefore = await getTeamMembers(submissionTeamId);
@@ -341,7 +341,8 @@ describe('submission team access (integration)', function () {
         JOIN submission_upload su ON su.ticket_id = t.ticket_id
         WHERE su.submission_upload_id = ${submissionUploadId};
       `);
-      expect(await getTeamMembers(ticket.rows[0].team_id)).to.eql([]);
+      const ticketMembers = await getTeamMembers(ticket.rows[0].team_id);
+      expect(ticketMembers.map((member) => member.system_user_id)).to.eql([connection.systemUserId()]);
     };
 
     /**
