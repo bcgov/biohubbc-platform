@@ -293,8 +293,8 @@ export class UploadIngestionService extends DBService {
   /**
    * Finalize a multipart archive upload after all parts have been uploaded.
    *
-   * This submits the draft submission upload by opening its ticket, completes the upload in the
-   * security bucket and enqueues the archive artifact(s) for malware scanning. The endpoint must
+   * This completes the upload in the security bucket, submits the draft submission upload by opening
+   * its ticket and enqueues the archive artifact(s) for malware scanning. The endpoint must
    * first authorize the upload creator and owning contributor through the Upload discriminator,
    * so the authenticated user is the upload's creator and the ticket's only initial member.
    *
@@ -307,7 +307,40 @@ export class UploadIngestionService extends DBService {
     // 1. Validate multipart identity and upload state after middleware authorization
     await this.uploadService.validateUploadCompletion(uploadId, s3UploadId);
 
-    // 2. Submit the draft submission upload with a ticket for admin visibility into this upload
+    // Update upload status, artifact statuses, and create security records
+    const [, , securityRecords] = await Promise.all([
+      // 2. Update upload status to completed
+      this.uploadService.updateUpload(uploadId, {
+        upload_status: UploadStatusEnum.COMPLETED
+      }),
+      // 3. Mark all artifacts as uploaded
+      this.artifactService.updateArtifactsByUploadId(uploadId, {
+        artifact_status: ArtifactStatusEnum.UPLOADED,
+        uploaded_at: dayjs().toISOString()
+      }),
+      // 4. Create artifact_security records for malware scanning
+      this.artifactSecurityService.insertArtifactSecurityByUploadId(uploadId, {
+        security: SecurityStatusEnum.PENDING
+      }),
+      // 5. Block archives for extraction until malware scan completes
+      this.uploadArchiveService.updateUploadArchivesByUploadId(uploadId, {
+        archive_status: ProcessStatusStatusEnum.BLOCKED
+      })
+    ]);
+
+    // 6. Complete the multipart upload in the security bucket
+    const s3Client = UploadIngestionService.dependencies.getSecurityS3Client();
+    await s3Client.send(
+      new CompleteMultipartUploadCommand({
+        Bucket: UploadIngestionService.dependencies.getSecurityObjectStoreBucketName(),
+        Key: key,
+        UploadId: s3UploadId,
+        MultipartUpload: { Parts: parts }
+      })
+    );
+
+    // 7. Submit the draft submission upload with a ticket for admin visibility into this upload.
+    // Ticket creation holds the global ticket slug lock until commit, so it runs after the S3 completion.
     const submissionUpload = await this.submissionUploadService.getSubmissionUploadByUploadId(uploadId);
     const submissionRecord = await this.submissionService.getSubmissionRecordBySubmissionId(
       submissionUpload.submission_id
@@ -321,38 +354,6 @@ export class UploadIngestionService extends DBService {
     await this.submissionUploadService.submitDraftSubmissionUpload(
       submissionUpload.submission_upload_id,
       ticket.ticket_id
-    );
-
-    // Update upload status, artifact statuses, and create security records
-    const [, , securityRecords] = await Promise.all([
-      // 3. Update upload status to completed
-      this.uploadService.updateUpload(uploadId, {
-        upload_status: UploadStatusEnum.COMPLETED
-      }),
-      // 4. Mark all artifacts as uploaded
-      this.artifactService.updateArtifactsByUploadId(uploadId, {
-        artifact_status: ArtifactStatusEnum.UPLOADED,
-        uploaded_at: dayjs().toISOString()
-      }),
-      // 5. Create artifact_security records for malware scanning
-      this.artifactSecurityService.insertArtifactSecurityByUploadId(uploadId, {
-        security: SecurityStatusEnum.PENDING
-      }),
-      // 6. Block archives for extraction until malware scan completes
-      this.uploadArchiveService.updateUploadArchivesByUploadId(uploadId, {
-        archive_status: ProcessStatusStatusEnum.BLOCKED
-      })
-    ]);
-
-    // 7. Complete the multipart upload in the security bucket
-    const s3Client = UploadIngestionService.dependencies.getSecurityS3Client();
-    await s3Client.send(
-      new CompleteMultipartUploadCommand({
-        Bucket: UploadIngestionService.dependencies.getSecurityObjectStoreBucketName(),
-        Key: key,
-        UploadId: s3UploadId,
-        MultipartUpload: { Parts: parts }
-      })
     );
 
     // 8. Publish malware scan jobs for each artifact_security record

@@ -570,6 +570,7 @@ describe('UploadIngestionService', () => {
         systemUserIds: [1]
       });
       expect(submitDraftStub).to.have.been.calledOnceWithExactly(mockSubmissionUploadId, mockTicketId);
+      expect(createTicketStub).to.have.been.calledAfter(s3ClientStub.send);
       expect(submitDraftStub).to.have.been.calledAfter(createTicketStub);
 
       const publishStub = UploadIngestionService.dependencies.publishMalwareScanJob as sinon.SinonStub;
@@ -700,7 +701,7 @@ describe('UploadIngestionService', () => {
       }
     });
 
-    it('should throw if S3 multipart completion fails and should NOT publish malware jobs', async () => {
+    it('should throw if S3 multipart completion fails and should NOT open a ticket or publish malware jobs', async () => {
       sinon.stub(UploadService.prototype, 'getUpload').resolves(mockUpload);
 
       sinon.stub(UploadService.prototype, 'updateUpload').resolves({ upload_id: 'upload-456' });
@@ -724,7 +725,9 @@ describe('UploadIngestionService', () => {
       } catch (err) {
         expect((err as Error).message).to.include('S3 API error');
 
-        // Verify no malware jobs were published since S3 failed before job publishing
+        // Verify no ticket was opened and no malware jobs were published since S3 failed first
+        expect(createTicketStub).not.to.have.been.called;
+        expect(submitDraftStub).not.to.have.been.called;
         const publishStub = UploadIngestionService.dependencies.publishMalwareScanJob as sinon.SinonStub;
         expect(publishStub.called).to.be.false;
       }
