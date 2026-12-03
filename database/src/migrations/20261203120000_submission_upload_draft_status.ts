@@ -39,7 +39,8 @@ export async function up(knex: Knex): Promise<void> {
 /**
  * Remove the `draft` status and require a ticket on every upload again.
  *
- * Draft uploads have no ticket and nothing processed from them, so they are deleted with their history rows.
+ * Draft uploads have no ticket and nothing processed from them, so they are deleted with their history rows after
+ * clearing the successor link from the prior uploads that reference them.
  *
  * @param {Knex} knex
  * @return {Promise<void>}
@@ -50,6 +51,12 @@ export async function down(knex: Knex): Promise<void> {
 
     DELETE FROM submission_upload_status
     WHERE submission_upload_id IN (
+      SELECT submission_upload_id FROM submission_upload WHERE status::text = 'draft'
+    );
+
+    UPDATE submission_upload
+    SET successor_submission_upload_id = NULL
+    WHERE successor_submission_upload_id IN (
       SELECT submission_upload_id FROM submission_upload WHERE status::text = 'draft'
     );
 
