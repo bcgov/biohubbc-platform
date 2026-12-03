@@ -9,6 +9,7 @@ import { getLogger } from '../utils/logger';
 import { JobQueues } from './jobs';
 import { IApproveSubmissionUploadJobData } from './jobs/approve-submission-upload-job';
 import { IComputeScopeAnchorsJobData } from './jobs/compute-scope-anchors-job';
+import { IComputeScopeFeatureBitmapJobData } from './jobs/compute-scope-feature-bitmap-job';
 import { IComputeSubmissionFeatureClosureJobData } from './jobs/compute-submission-feature-closure-job';
 import { IEvaluateTicketTagRulesJobData } from './jobs/evaluate-ticket-tag-rules-job';
 import { IIndexSubmissionFeaturesJobData } from './jobs/index-submission-features-job';
@@ -735,6 +736,118 @@ export const publishComputeScopeAnchorsJob = async (
   } catch (error) {
     defaultLog.error({
       label: 'publishComputeScopeAnchorsJob',
+      message: 'Failed to publish job',
+      securityScopeId: data.securityScopeId,
+      error
+    });
+    throw error;
+  }
+};
+
+/**
+ * Options for compute scope feature bitmap jobs.
+ */
+const COMPUTE_SCOPE_FEATURE_BITMAP_OPTIONS: IPublishOptions = {
+  retryLimit: 3,
+  retryDelay: 60,
+  retryBackoff: true,
+  expireInSeconds: 60 * 30 // 30 minutes
+};
+
+/**
+ * Queue the refresh of one submission's part of a scope's bitmap, to start at once, unless one is already queued
+ * under the same singleton key. The insert runs in the caller's transaction.
+ *
+ * @param {IDBConnection} connection Caller's transaction.
+ * @param {IComputeScopeFeatureBitmapJobData} data Job payload, used only when no job is queued for the key.
+ * @param {IPublishOptions} options Job options.
+ * @param {string} singletonKey Key identifying the scope and submission.
+ * @returns {Promise<string | null>} New job id, or null when an already-queued job absorbed this request.
+ */
+async function sendSubmissionBitmapRefreshJob(
+  connection: IDBConnection,
+  data: IComputeScopeFeatureBitmapJobData,
+  options: IPublishOptions,
+  singletonKey: string
+): Promise<string | null> {
+  const boss = publisherDependencies.getPgBoss();
+
+  await boss.createQueue(JobQueues.COMPUTE_SCOPE_FEATURE_BITMAP);
+
+  return boss.send(JobQueues.COMPUTE_SCOPE_FEATURE_BITMAP, data, {
+    ...options,
+    singletonKey,
+    db: { executeSql: (text: string, values: any[]) => connection.query(text, values) }
+  });
+}
+
+/**
+ * Publish a compute scope feature bitmap job to the queue.
+ *
+ * Queues the async rebuild of a security scope's `feature_ids` bitmap, or the
+ * refresh of one submission's part of it. Each scope gets its own singleton
+ * job, and each (scope, submission) pair for refreshes limited to one
+ * submission, so repeated requests coalesce into one queued job without
+ * dropping rebuilds for other scopes or refreshes for other submissions.
+ *
+ * A full build is delayed, so a burst of policy edits becomes one build. A
+ * refresh is not: it is cheap, and until it runs the submission's features can
+ * be missing from the bitmap.
+ *
+ * @param {IDBConnection} connection Database connection for transactional job insert
+ * @param {IComputeScopeFeatureBitmapJobData} data Job data containing securityScopeId and submissionId
+ * @param {IPublishOptions} [options={}] Job options
+ * @return {*}  {Promise<PublishJobResult>} Result indicating success or duplicate
+ * @throws Rethrows any error from pg-boss (`boss.createQueue` / `boss.send`) after logging it;
+ *         callers' surrounding transaction rolls back automatically.
+ */
+export const publishComputeScopeFeatureBitmapJob = async (
+  connection: IDBConnection,
+  data: IComputeScopeFeatureBitmapJobData,
+  options: IPublishOptions = {}
+): Promise<PublishJobResult> => {
+  try {
+    const mergedOptions = { ...COMPUTE_SCOPE_FEATURE_BITMAP_OPTIONS, ...options };
+
+    // A full build and each submission-limited refresh coalesce separately: a queued refresh for one submission
+    // must not absorb a policy change or another submission's change, which it would not write.
+    const singletonKey =
+      data.submissionId === null
+        ? `scope-feature-bitmap-${data.securityScopeId}`
+        : `scope-feature-bitmap-${data.securityScopeId}-submission-${data.submissionId}`;
+
+    const jobId =
+      data.submissionId === null
+        ? await sendDelayedRecomputeJob(
+            connection,
+            JobQueues.COMPUTE_SCOPE_FEATURE_BITMAP,
+            data,
+            mergedOptions,
+            singletonKey
+          )
+        : await sendSubmissionBitmapRefreshJob(connection, data, mergedOptions, singletonKey);
+
+    if (jobId) {
+      defaultLog.info({
+        label: 'publishComputeScopeFeatureBitmapJob',
+        message: 'Compute scope feature bitmap job published',
+        jobId,
+        securityScopeId: data.securityScopeId
+      });
+
+      return { status: 'published', jobId };
+    }
+
+    defaultLog.warn({
+      label: 'publishComputeScopeFeatureBitmapJob',
+      message: 'Job not published; the queued job for this key was rescheduled',
+      securityScopeId: data.securityScopeId
+    });
+
+    return { status: 'duplicate', message: 'Job already exists for this security scope' };
+  } catch (error) {
+    defaultLog.error({
+      label: 'publishComputeScopeFeatureBitmapJob',
       message: 'Failed to publish job',
       securityScopeId: data.securityScopeId,
       error

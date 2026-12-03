@@ -26,6 +26,7 @@ import { computeScopeHash } from '../../utils/scope-hash';
 import { createTestUpload } from '../helpers/test-feature-property-helpers';
 import {
   addTeamMember,
+  buildFullScopeFeatureBitmap,
   computeAnchors,
   createPolicy,
   createPolicyStatement,
@@ -61,6 +62,9 @@ describe('Security scope search (integration)', function () {
     // is simulated by calling phase methods directly via refreshAnchorsViaService.
     sinon
       .stub(SecurityScopeService.dependencies, 'publishComputeScopeAnchorsJob')
+      .resolves({ status: 'published', jobId: 'stub-job-id' });
+    sinon
+      .stub(SecurityScopeService.dependencies, 'publishComputeScopeFeatureBitmapJob')
       .resolves({ status: 'published', jobId: 'stub-job-id' });
   });
 
@@ -483,7 +487,8 @@ describe('Security scope search (integration)', function () {
 
   /**
    * Simulate the pg-boss anchor-refresh job (service-level):
-   * delete stale anchors → resolve URN → recompute new anchors.
+   * delete stale anchors → resolve URN → recompute new anchors → rebuild the scope's feature bitmap,
+   * as the bitmap job does after the anchor job, so both grant stores are current.
    */
   async function refreshAnchorsViaService(scopeId: string): Promise<void> {
     await deleteStaleAnchorsViaService(scopeId);
@@ -497,6 +502,7 @@ describe('Security scope search (integration)', function () {
         }
         lastId = batch.pageLastId;
       }
+      await buildFullScopeFeatureBitmap(scopeService, scopeId, urn);
     }
   }
 
