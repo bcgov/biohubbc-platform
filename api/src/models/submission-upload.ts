@@ -199,7 +199,6 @@ export interface StartSubmissionArchiveUploadInput {
   bytes: number;
   submissionId: number;
   submissionUuid: string;
-  systemUserIds: number[];
   submitterSystemUserIds: number[];
   comment: string | null;
   requestedBlueprintId?: number | null;

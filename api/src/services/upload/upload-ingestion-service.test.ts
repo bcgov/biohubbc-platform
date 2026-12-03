@@ -182,7 +182,7 @@ describe('UploadIngestionService', () => {
             subject: 'New Submission',
             priority: 'medium',
             description: `Submission ID: ${mockSubmissionId}. Submission UUID: ${mockSubmission.uuid}. Upload UUID: ${mockUploadId}`,
-            systemUserIds: [mockSubmission.system_user_id]
+            systemUserIds: []
           })
         );
         expect(insertSubmissionUploadStub).to.have.been.calledWith(
@@ -221,7 +221,6 @@ describe('UploadIngestionService', () => {
         bytes: 5_000_000,
         submissionId: 123,
         submissionUuid: mockSubmission.uuid,
-        systemUserIds: [mockSubmission.system_user_id],
         submitterSystemUserIds: [],
         comment: mockSubmission.comment,
         requestedBlueprintId: undefined,
@@ -328,7 +327,7 @@ describe('UploadIngestionService', () => {
       ensureSystemUserStub.withArgs('43-guid', 'adoe', 'BCEIDBUSINESS').resolves({ system_user_id: 43 });
     });
 
-    it('adds the caller and submitters to the upload team, only the caller to the ticket team, and no one to the submission team', async () => {
+    it('adds the caller and submitters to the upload team, and no one to the submission or ticket teams', async () => {
       const submissionUuid = mockSubmission.uuid;
       const existingSubmissionId = 456;
       const ownerSystemUserId = 99;
@@ -382,7 +381,7 @@ describe('UploadIngestionService', () => {
           subject: 'New Submission',
           priority: 'medium',
           description: `Submission ID: ${existingSubmissionId}. Submission UUID: ${submissionUuid}. Upload UUID: ${mockUploadId}`,
-          systemUserIds: [1]
+          systemUserIds: []
         })
       );
       expect(insertSubmissionUploadStub).to.have.been.calledWith(
@@ -428,7 +427,6 @@ describe('UploadIngestionService', () => {
         bytes: 3_000_000,
         submissionId: existingSubmissionId,
         submissionUuid,
-        systemUserIds: [1],
         submitterSystemUserIds: [],
         comment: null,
         requestedBlueprintId: undefined,
@@ -457,7 +455,6 @@ describe('UploadIngestionService', () => {
         bytes: 3_000_000,
         submissionId: 456,
         submissionUuid: mockSubmission.uuid,
-        systemUserIds: [1],
         submitterSystemUserIds: [42],
         comment: null,
         requestedBlueprintId: 7,

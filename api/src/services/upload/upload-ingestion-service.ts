@@ -148,7 +148,6 @@ export class UploadIngestionService extends DBService {
       bytes,
       submissionId: submission_id,
       submissionUuid: submissionUuidFromTable,
-      systemUserIds: [submission.system_user_id],
       submitterSystemUserIds,
       comment: submission.comment,
       requestedBlueprintId,
@@ -163,8 +162,8 @@ export class UploadIngestionService extends DBService {
    * Requires prior middleware authorization for submission-team access or administrator access.
    * Validates owning-contributor membership before creating the upload.
    * The caller and the resolved submitters form the upload's team. The submission's team does not change, so a
-   * submitter who does not belong to it has no access until they do. The caller joins the team of the upload's ticket.
-   * Submitters do not.
+   * submitter who does not belong to it has no access until they do. Neither the caller nor the submitters join the
+   * team of the upload's ticket.
    * The Blueprint defaults to the submission's default Blueprint when omitted.
    *
    * @param {CreateExistingSubmissionArchiveUploadInput} input - Submission UUID, archive size, optional
@@ -181,13 +180,16 @@ export class UploadIngestionService extends DBService {
     const byUuid = await this.submissionService.getSubmissionIdByUUID(submissionUuid);
     const submissionRecord = await this.submissionService.getSubmissionRecordBySubmissionId(byUuid.submission_id);
 
+    // Submitters intentionally join only this upload's team, not the submission's team: appending must not widen
+    // access to the whole submission. If a submitter later joins the submission's team, that membership gives them
+    // access to all of its uploads. Their upload team memberships still identify the uploads they were involved
+    // with, and let them delete those uploads.
     const submitterSystemUserIds = await this.resolveSubmissionUploadSubmitters(input.submitters ?? []);
 
     return this._startArchiveUploadForSubmission({
       bytes,
       submissionId: byUuid.submission_id,
       submissionUuid: submissionRecord.uuid,
-      systemUserIds: [this.connection.systemUserId()],
       submitterSystemUserIds,
       comment: submissionRecord.comment ?? null,
       requestedBlueprintId: blueprintId,
@@ -199,7 +201,7 @@ export class UploadIngestionService extends DBService {
    * Internal helper: creates a new upload session, submission_upload record, review status,
    * artifact, upload_archive, and presigned URLs for the given submissionId.
    *
-   * @param {StartSubmissionArchiveUploadInput} input - Submission identity, archive metadata, ticket users,
+   * @param {StartSubmissionArchiveUploadInput} input - Submission identity, archive metadata,
    * upload access-team members, and comment. The Blueprint resolves from the requested value,
    * the submission's default, or system default. Archive encoding defaults to uncompressed TAR.
    * @returns {Promise<PresignedUploadUrlResponse>} The archive upload session and presigned part URLs.
@@ -211,7 +213,6 @@ export class UploadIngestionService extends DBService {
       bytes,
       submissionId,
       submissionUuid,
-      systemUserIds,
       submitterSystemUserIds,
       comment,
       requestedBlueprintId,
@@ -231,12 +232,12 @@ export class UploadIngestionService extends DBService {
       s3_upload_id: null
     });
 
-    // 2. Create ticket for admin visibility into this upload. Submitters do not join its team.
+    // 2. Create ticket for admin visibility into this upload. Neither the caller nor the submitters join its team.
     const ticket = await this.ticketService.createTicket({
       subject: 'New Submission',
       description: `Submission ID: ${submissionId}. Submission UUID: ${submissionUuid}. Upload UUID: ${upload_id}`,
       priority: 'medium',
-      systemUserIds
+      systemUserIds: []
     });
 
     // 3. Bind submission → upload. The service creates its dedicated access team.
