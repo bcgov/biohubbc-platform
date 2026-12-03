@@ -164,7 +164,7 @@ export const TicketSubmissionUpload = z.object({
 });
 export type TicketSubmissionUpload = z.infer<typeof TicketSubmissionUpload>;
 
-/** Identity supplied for an additional submission/upload team member. */
+/** Identity supplied for an additional team member of a new submission or upload. */
 export interface SubmissionUploadSubmitter {
   guid: string;
   identifier: string;
@@ -199,7 +199,6 @@ export interface StartSubmissionArchiveUploadInput {
   bytes: number;
   submissionId: number;
   submissionUuid: string;
-  systemUserIds: number[];
   submitterSystemUserIds: number[];
   comment: string | null;
   requestedBlueprintId?: number | null;
