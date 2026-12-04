@@ -328,7 +328,7 @@ export class DownloadService extends DBService {
 
     const features = await this.downloadVersionRepository.listDownloadVersionFeatures(downloadVersionId, pagination);
 
-    // The build sets feature_count from the stored set when it marks the version ready (AC2).
+    // The build sets feature_count from the stored set when it marks the version ready.
     return { features, count: version.feature_count ?? 0 };
   }
 
