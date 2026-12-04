@@ -3,12 +3,15 @@ import { GridColDef } from '@mui/x-data-grid';
 import { skipToken, useQuery } from '@tanstack/react-query';
 import { ServerPaginatedDataGrid } from 'components/data-grid/ServerPaginatedDataGrid';
 import { QueryErrorDialog } from 'components/dialog/QueryErrorDialog';
+import { LoadingGuard } from 'components/loading/LoadingGuard';
+import { SkeletonTable } from 'components/loading/SkeletonLoaders';
 import { PageSection } from 'components/section/PageSection';
 import { APIError } from 'hooks/api/useAxios';
 import { useApi } from 'hooks/useApi';
 import { useServerPaginatedGridState } from 'hooks/useServerPaginatedGridState';
 import { DownloadStatus, DownloadVersionFeature } from 'interfaces/useDownloadApi.interface';
 import { keepPreviousDataWithin } from 'utils/query-client';
+import { getFeatureTypeDisplayLabel } from 'utils/feature-type';
 import { downloadQueryKeys } from 'utils/query-keys/download-query-keys';
 
 interface DownloadVersionFeaturesSectionProps {
@@ -34,7 +37,8 @@ const columns: GridColDef<DownloadVersionFeature>[] = [
     headerName: 'Feature type',
     minWidth: 160,
     flex: 0.8,
-    sortable: false
+    sortable: false,
+    valueGetter: (_value, row) => getFeatureTypeDisplayLabel(row.feature_type_name)
   },
   {
     field: 'submission_id',
@@ -60,8 +64,11 @@ const columns: GridColDef<DownloadVersionFeature>[] = [
 /**
  * Renders the paginated features a download version was built with.
  *
- * A version that is not ready has no list yet, and a version built before feature lists were
- * recorded has none at all (the API answers 409); both show a message instead of the table.
+ * A version that is not ready has no list yet, a failed version never will, and a version built
+ * before feature lists were recorded has none at all (the API answers 409); each shows a message
+ * instead of the table. The first page shows a skeleton while it loads. A failed request keeps the
+ * table and its pager, so another page can be tried, and the table says the features could not be
+ * loaded rather than that there are none.
  *
  * @param {DownloadVersionFeaturesSectionProps} props - Parent download, version and its status.
  * @return {JSX.Element} The Features section.
@@ -81,39 +88,21 @@ export const DownloadVersionFeaturesSection = ({
     queryFn: isReady
       ? ({ signal }) => api.download.listDownloadVersionFeatures(downloadId, downloadVersionId, pagination, { signal })
       : skipToken,
-    placeholderData: keepPreviousDataWithin(downloadQueryKeys.versionFeaturesAll(downloadId, downloadVersionId))
+    placeholderData: keepPreviousDataWithin(downloadQueryKeys.versionFeaturesAll(downloadId, downloadVersionId)),
+    // A version with no feature list never gains one, so the 409 is not asked for again on remount.
+    retryOnMount: (query) => (query.state.error as APIError | null)?.status !== 409
   });
   const hasNoFeatureList = (featuresQuery.error as APIError | null)?.status === 409;
   const total = featuresQuery.data?.pagination.total ?? featureCount;
 
-  const renderContent = () => {
-    if (!isReady) {
-      return <Typography sx={{ p: 2 }}>Features are listed when the version has been built.</Typography>;
-    }
-
-    if (hasNoFeatureList) {
-      return (
-        <Typography sx={{ p: 2 }}>
-          This version was built before feature lists were recorded. Its exports are still available.
-        </Typography>
-      );
-    }
-
-    return (
-      <ServerPaginatedDataGrid<DownloadVersionFeature>
-        dataTestId="download-version-features-table"
-        rows={featuresQuery.data?.features ?? []}
-        columns={columns}
-        getRowId={(row) => row.submission_feature_id}
-        noRowsMessage="No features"
-        rowCount={total ?? 0}
-        paginationModel={grid.paginationModel}
-        setPaginationModel={grid.handlePaginationChange}
-        sortModel={grid.sortModel}
-        setSortModel={grid.handleSortChange}
-      />
-    );
-  };
+  let unavailableMessage: string | null = null;
+  if (status === 'failed') {
+    unavailableMessage = 'This version failed to build, so it has no features.';
+  } else if (!isReady) {
+    unavailableMessage = 'Features are listed when the version has been built.';
+  } else if (hasNoFeatureList) {
+    unavailableMessage = 'This version was built before feature lists were recorded. Its exports are still available.';
+  }
 
   return (
     <PageSection
@@ -131,7 +120,24 @@ export const DownloadVersionFeaturesSection = ({
         )
       }>
       <QueryErrorDialog error={hasNoFeatureList ? null : featuresQuery.error} label="features" />
-      {renderContent()}
+      <LoadingGuard
+        isLoading={isReady && featuresQuery.isPending}
+        isLoadingFallback={<SkeletonTable />}
+        hasNoData={unavailableMessage !== null}
+        hasNoDataFallback={<Typography sx={{ p: 2 }}>{unavailableMessage}</Typography>}>
+        <ServerPaginatedDataGrid<DownloadVersionFeature>
+          dataTestId="download-version-features-table"
+          rows={featuresQuery.data?.features ?? []}
+          columns={columns}
+          getRowId={(row) => row.submission_feature_id}
+          noRowsMessage={featuresQuery.isError ? 'Unable to load features.' : 'No features'}
+          rowCount={total ?? 0}
+          paginationModel={grid.paginationModel}
+          setPaginationModel={grid.handlePaginationChange}
+          sortModel={grid.sortModel}
+          setSortModel={grid.handleSortChange}
+        />
+      </LoadingGuard>
     </PageSection>
   );
 };

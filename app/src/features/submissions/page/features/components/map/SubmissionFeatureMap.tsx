@@ -1,10 +1,11 @@
 import { TileExtentMap } from 'components/map/TileExtentMap';
 import { SUBMISSION_FEATURE_MAP_SECTION_HEIGHT } from 'constants/spatial';
-import { useSubmissionFeatureTileSession } from './useSubmissionFeatureTileSession';
+import { CreateSubmissionFeatureTileSession, useSubmissionFeatureTileSession } from './useSubmissionFeatureTileSession';
 
 export interface ISubmissionFeatureMapProps {
-  submissionId: number;
   submissionFeatureId: number;
+  /** Requests the feature's tile session from the endpoint that serves the page. */
+  createTileSession: CreateSubmissionFeatureTileSession;
 }
 
 /**
@@ -17,13 +18,13 @@ export interface ISubmissionFeatureMapProps {
  * @return {*}
  */
 export const SubmissionFeatureMap = (props: ISubmissionFeatureMapProps) => {
-  const { submissionId, submissionFeatureId } = props;
+  const { submissionFeatureId, createTileSession } = props;
 
-  const tileSession = useSubmissionFeatureTileSession(submissionId, submissionFeatureId);
+  const tileSession = useSubmissionFeatureTileSession(submissionFeatureId, createTileSession);
 
   return (
     <TileExtentMap
-      subjectKey={`${submissionId}:${submissionFeatureId}`}
+      subjectKey={String(submissionFeatureId)}
       tileSession={tileSession}
       emptyMessage="This feature has no spatial properties."
       testId="submission-feature-map"

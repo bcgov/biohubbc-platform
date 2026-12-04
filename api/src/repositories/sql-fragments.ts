@@ -23,6 +23,23 @@ export function isSubmissionFeaturePublished(alias: string): string {
 }
 
 /**
+ * Predicate for a feature that has not been withdrawn: it is published, or the upload that holds it is active.
+ *
+ * Deleting an upload ends only the `submission_upload` row, so its unreviewed features must be excluded here.
+ *
+ * @param alias SQL alias for submission_feature.
+ * @returns SQL predicate with zero placeholders.
+ */
+export function isSubmissionFeatureNotWithdrawn(alias: string): string {
+  return `(${isSubmissionFeaturePublished(alias)} OR EXISTS (
+    SELECT 1
+    FROM submission_upload active_upload
+    WHERE active_upload.submission_upload_id = ${alias}.submission_upload_id
+      AND active_upload.record_end_date IS NULL
+  ))`;
+}
+
+/**
  * Predicate for a current feature: published, not ended, and without a successor.
  *
  * Lifecycle by read scope:
@@ -32,6 +49,8 @@ export function isSubmissionFeaturePublished(alias: string): string {
  *   accessible.
  * - Upload-scoped reads apply no lifecycle predicate: every feature of an upload is viewable, including unpublished,
  *   ended, and superseded features.
+ * - Reads of a download version's stored feature set apply no lifecycle predicate: the set was resolved under this
+ *   predicate when the version was built, and its members stay listed after they are superseded.
  *
  * @param alias SQL alias for submission_feature.
  * @returns SQL predicate with zero placeholders.

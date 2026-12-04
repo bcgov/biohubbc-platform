@@ -581,10 +581,10 @@ describe('DownloadVersionRepository', () => {
   });
 
   describe('listDownloadVersionFeatures', () => {
-    it('cuts the page from the active version stored set with rb_select and reads it by id with the published predicate', async () => {
+    it('cuts the page from the active version stored set with rb_select and reads it by id with no lifecycle predicate', async () => {
       // Verifies: only one page of the bitmap is expanded (limit, then the offset of the requested
-      // page), an ended version is skipped, and the rows are read by id with the published
-      // predicate and no current, closure or security predicate
+      // page), an ended version is skipped, and the rows are read by id with no
+      // published, current, closure or security predicate, so a page is never cut short
 
       // Step 1: Setup mock DB to return one feature row
       const rows: DownloadVersionFeature[] = [
@@ -615,9 +615,9 @@ describe('DownloadVersionRepository', () => {
       // Step 4: Bound values are the version id, the limit, and the offset of page 3 (2 pages of 25)
       expect(sqlStub.firstCall.args[0].values).to.deep.equal([VERSION_ID, 25, 50]);
 
-      // Step 5: Published is the only lifecycle predicate: no current, closure or security filter,
-      // and the order is the fixed ascending id whatever sort was asked for
-      expect(sqlText).to.include('WHERE sf.record_effective_date <= now()');
+      // Step 5: No lifecycle predicate filters the page: no published, current, closure or security
+      // filter, and the order is the fixed ascending id whatever sort was asked for
+      expect(sqlText).to.not.include('record_effective_date');
       expect(sqlText).to.not.include('successor_submission_feature_id');
       expect(sqlText).to.not.include('submission_feature_closure');
       expect(sqlText).to.not.include('security');
