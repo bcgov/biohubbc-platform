@@ -93,3 +93,9 @@ The `Knexfile.ts` defines the settings that Knex will use when running migration
 
 - Double check that your environment variables have been set (`.env`)
   - See makefile command: `Make env`
+
+## BCGW views
+
+`20261204000000_create_bcgw_views.ts` creates the `bcgw` reader role and six ordinary (not materialized) export views; the role is granted `SELECT` on those six views only. Feature properties are stored as rows; the private `bcgw_internal.observation` and `bcgw_internal.telemetry` views transpose the relevant properties (e.g. `sex`, `life_stage`) into columns, and the `bcgw` views filter them by site membership and security. Change deployed definitions through new migrations.
+
+Run `npm run test:bcgw` to verify them. See [BCGW verification](tests/bcgw/README.md).
