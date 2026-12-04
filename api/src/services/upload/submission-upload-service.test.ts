@@ -57,6 +57,73 @@ describe('SubmissionUploadService', () => {
     sinon.restore();
   });
 
+  describe('listSubmissionUploadsBySubmissionUuid', () => {
+    it('lists the uploads of the submission the UUID identifies', async () => {
+      const lookup = sinon.stub(SubmissionService.prototype, 'getSubmissionIdByUUID').resolves({ submission_id: 17 });
+      const list = sinon.stub(SubmissionUploadRepository.prototype, 'listAdminSubmissionUploads').resolves([]);
+      const count = sinon.stub(SubmissionUploadRepository.prototype, 'countAdminSubmissionUploads').resolves(0);
+      const pagination = { page: 1, limit: 10, sort: 'create_date', order: 'desc' as const };
+
+      const result = await service.listSubmissionUploadsBySubmissionUuid('submission-uuid', pagination);
+
+      expect(lookup).to.have.been.calledOnceWithExactly('submission-uuid');
+      expect(list).to.have.been.calledOnceWithExactly(17, pagination);
+      expect(count).to.have.been.calledOnceWithExactly(17);
+      expect(result.uploads).to.eql([]);
+      expect(result.pagination.total).to.equal(0);
+    });
+
+    it("returns each upload's identifier, status, decision and creation date only", async () => {
+      sinon.stub(SubmissionService.prototype, 'getSubmissionIdByUUID').resolves({ submission_id: 17 });
+      sinon.stub(SubmissionUploadRepository.prototype, 'listAdminSubmissionUploads').resolves([
+        {
+          submission_upload_id: '11111111-1111-1111-1111-111111111111',
+          upload_id: '22222222-2222-2222-2222-222222222222',
+          status: 'indexed',
+          decision: 'pending',
+          ticket_id: '33333333-3333-3333-3333-333333333333',
+          comment: 'reviewer note',
+          create_date: '2026-11-27T12:00:00.000Z',
+          create_user: 4,
+          submitted_by_identifier: 'submitter'
+        }
+      ]);
+      sinon.stub(SubmissionUploadRepository.prototype, 'countAdminSubmissionUploads').resolves(1);
+
+      const result = await service.listSubmissionUploadsBySubmissionUuid('submission-uuid', { page: 1, limit: 10 });
+
+      expect(result.uploads).to.eql([
+        {
+          submission_upload_id: '11111111-1111-1111-1111-111111111111',
+          status: 'indexed',
+          decision: 'pending',
+          create_date: '2026-11-27T12:00:00.000Z'
+        }
+      ]);
+    });
+
+    it('lists nothing when no submission has the UUID', async () => {
+      sinon
+        .stub(SubmissionService.prototype, 'getSubmissionIdByUUID')
+        .rejects(new ApiNotFoundError('Submission not found'));
+      const list = sinon.stub(SubmissionUploadRepository.prototype, 'listAdminSubmissionUploads');
+
+      try {
+        await service.listSubmissionUploadsBySubmissionUuid('missing-uuid', {
+          page: 1,
+          limit: 10,
+          sort: 'create_date',
+          order: 'desc'
+        });
+        expect.fail('Expected ApiNotFoundError');
+      } catch (error_) {
+        expect(error_).to.be.instanceOf(ApiNotFoundError);
+      }
+
+      expect(list).not.to.have.been.called;
+    });
+  });
+
   describe('listAdminSubmissionUploads', () => {
     it('preserves totals for a requested page beyond the last upload', async () => {
       const list = sinon.stub(SubmissionUploadRepository.prototype, 'listAdminSubmissionUploads').resolves([]);
@@ -1217,6 +1284,88 @@ describe('SubmissionUploadService', () => {
         ]);
 
       await expectRejected(stubs);
+    });
+  });
+
+  describe('submission upload features', () => {
+    const pagination = { page: 1, limit: 10 };
+
+    afterEach(() => {
+      sinon.restore();
+    });
+
+    it("returns a page of an upload's features after checking the upload belongs to the submission", async () => {
+      const uploadStub = sinon
+        .stub(SubmissionUploadRepository.prototype, 'getSubmissionUploadBySubmissionId')
+        .resolves({} as Awaited<ReturnType<SubmissionUploadRepository['getSubmissionUploadBySubmissionId']>>);
+      const listStub = sinon.stub(SubmissionFeatureService.prototype, 'getSubmissionUploadFeatures').resolves([]);
+      const countStub = sinon.stub(SubmissionFeatureService.prototype, 'getSubmissionUploadFeaturesCount').resolves(0);
+      const filters = { featureTypeName: 'observation' };
+
+      const page = await new SubmissionUploadService(getMockDBConnection()).getSubmissionUploadFeaturePage(
+        7,
+        'upload-id',
+        filters,
+        pagination
+      );
+
+      expect(uploadStub).to.have.been.calledOnceWith(7, 'upload-id');
+      expect(listStub).to.have.been.calledOnceWithExactly(7, 'upload-id', filters, pagination);
+      expect(countStub).to.have.been.calledOnceWithExactly(7, 'upload-id', filters);
+      expect(page.pagination.total).to.equal(0);
+    });
+
+    it("does not read an upload's features when the submission has no such upload", async () => {
+      sinon
+        .stub(SubmissionUploadRepository.prototype, 'getSubmissionUploadBySubmissionId')
+        .rejects(new ApiNotFoundError('Submission upload not found'));
+      const listStub = sinon.stub(SubmissionFeatureService.prototype, 'getSubmissionUploadFeatures');
+
+      try {
+        await new SubmissionUploadService(getMockDBConnection()).getSubmissionUploadFeaturePage(
+          7,
+          'other',
+          {},
+          pagination
+        );
+        expect.fail('Expected ApiNotFoundError');
+      } catch (error_) {
+        expect(error_).to.be.instanceOf(ApiNotFoundError);
+      }
+
+      expect(listStub).not.to.have.been.called;
+    });
+
+    it("returns an upload's feature types after checking the upload belongs to the submission", async () => {
+      const featureTypes = [{ feature_type_name: 'observation' }];
+      const uploadStub = sinon
+        .stub(SubmissionUploadRepository.prototype, 'getSubmissionUploadBySubmissionId')
+        .resolves({} as Awaited<ReturnType<SubmissionUploadRepository['getSubmissionUploadBySubmissionId']>>);
+      const typesStub = sinon
+        .stub(SubmissionFeatureService.prototype, 'getSubmissionUploadFeatureTypes')
+        .resolves(featureTypes);
+
+      const service = new SubmissionUploadService(getMockDBConnection());
+
+      expect(await service.getSubmissionUploadFeatureTypes(7, 'upload-id')).to.eql(featureTypes);
+      expect(uploadStub).to.have.been.calledOnceWith(7, 'upload-id');
+      expect(typesStub).to.have.been.calledOnceWithExactly(7, 'upload-id');
+    });
+
+    it("does not read an upload's feature types when the submission has no such upload", async () => {
+      sinon
+        .stub(SubmissionUploadRepository.prototype, 'getSubmissionUploadBySubmissionId')
+        .rejects(new ApiNotFoundError('Submission upload not found'));
+      const typesStub = sinon.stub(SubmissionFeatureService.prototype, 'getSubmissionUploadFeatureTypes');
+
+      try {
+        await new SubmissionUploadService(getMockDBConnection()).getSubmissionUploadFeatureTypes(7, 'other');
+        expect.fail('Expected ApiNotFoundError');
+      } catch (error_) {
+        expect(error_).to.be.instanceOf(ApiNotFoundError);
+      }
+
+      expect(typesStub).not.to.have.been.called;
     });
   });
 });

@@ -1,11 +1,22 @@
-import SQL from 'sql-template-strings';
-import { ApiExecuteSQLError } from '../errors/api-error';
+import { Knex } from 'knex';
+import SQL, { SQLStatement } from 'sql-template-strings';
+import { getKnex } from '../database/db';
+import { ApiExecuteSQLError, ApiNotFoundError } from '../errors/api-error';
 import { CountResult } from '../models/count';
+import {
+  SubmissionFeatureForReview,
+  SubmissionFeatureListFilters,
+  SubmissionFeatureTypeName,
+  SubmissionUploadFeatureListFilters
+} from '../models/submission';
+import { SubmissionFeatureSubmissionId } from '../models/submission-feature';
+import { ApiPaginationOptions } from '../zod-schema/pagination';
 import { BaseRepository } from './base-repository';
 import {
   buildSubmissionFeatureTerminalSubquery,
   isEffectivelySecured,
   isSubmissionFeatureCurrent,
+  isSubmissionFeatureNotWithdrawn,
   isSubmissionFeaturePublished
 } from './sql-fragments';
 import { SubmissionFeature, SubmissionFeatureRecord } from './submission-repository';
@@ -48,7 +59,6 @@ export class SubmissionFeatureRepository extends BaseRepository {
         sf.successor_submission_feature_id,
         terminal.terminal_submission_feature_id,
         ft.name AS feature_type_name,
-        s.name AS submission_name,
         c.client_id AS contributor_name,
         cardinality(upload_security.security_reasons) > 0 AS secured,
         upload_security.security_reasons
@@ -185,21 +195,54 @@ export class SubmissionFeatureRepository extends BaseRepository {
   }
 
   /**
-   * Get a published submission feature by ID.
+   * Get the ID of the submission that owns a published feature.
    *
-   * Returns metadata for the exact requested feature. Current means published, not ended, and without a successor.
-   * Current security metadata comes from the optimized closure path. Because the closure contains only current
-   * features, security metadata for a superseded feature uses a minimal walk of its immutable parent links.
-   * Only the relationship graph is historical: security assignments are evaluated as they exist now. The terminal
-   * join ensures the feature still resolves to a current feature; authorization itself is enforced by the route gate.
-   * The recursive CTE is seeded only for a specific non-current ID, so current point reads remain closure-backed and
-   * perform no parent traversal. Bulk feature reads must never reuse this point-read query.
+   * Reads only the owning submission, for callers that do not need the security and successor metadata resolved by
+   * `getSubmissionFeatureById`. Access to the feature is enforced by the route gate.
    *
    * @param {number} submissionFeatureId Submission feature ID.
-   * @returns {Promise<SubmissionFeature>} Published submission feature.
+   * @returns {Promise<SubmissionFeatureSubmissionId>} ID of the owning submission.
+   * @throws {ApiExecuteSQLError} If the feature does not exist or has not been published.
    * @memberof SubmissionFeatureRepository
    */
-  async getSubmissionFeatureById(submissionFeatureId: number): Promise<SubmissionFeature> {
+  async getSubmissionIdBySubmissionFeatureId(submissionFeatureId: number): Promise<SubmissionFeatureSubmissionId> {
+    const sqlStatement = SQL`
+      SELECT sf.submission_id
+      FROM submission_feature sf
+      WHERE sf.submission_feature_id = ${submissionFeatureId}
+    `;
+    // The lifecycle fragment is raw, zero-placeholder SQL and must be appended as text.
+    sqlStatement.append(` AND ${isSubmissionFeaturePublished('sf')};`);
+
+    const response = await this.connection.sql(sqlStatement, SubmissionFeatureSubmissionId);
+
+    if (response.rowCount !== 1) {
+      throw new ApiExecuteSQLError('Failed to get submission ID of submission feature', [
+        'SubmissionFeatureRepository->getSubmissionIdBySubmissionFeatureId',
+        `rowCount was ${response.rowCount}, expected rowCount === 1`
+      ]);
+    }
+
+    return response.rows[0];
+  }
+
+  /**
+   * Build the point-read query of one submission feature's metadata, ending in an open `WHERE` for the caller's
+   * predicates.
+   *
+   * Current security metadata comes from the optimized closure path. Because the closure contains only current
+   * features, security metadata for any other feature uses a minimal walk of its immutable parent links. Only the
+   * relationship graph is historical: security assignments are evaluated as they exist now. The recursive CTE is seeded
+   * only for a specific non-current ID, so current point reads remain closure-backed and perform no parent traversal.
+   * An unreviewed feature has no effective date, which makes the current predicate null, so the seed treats null as
+   * not current. Bulk feature reads must never reuse this point-read query.
+   *
+   * @param {'JOIN LATERAL' | 'LEFT JOIN LATERAL'} terminalJoin `JOIN LATERAL` requires the feature to still resolve to a
+   * current feature; `LEFT JOIN LATERAL` also reads features that do not, with a null terminal feature.
+   * @returns {SQLStatement} The query up to and including `WHERE`.
+   * @memberof SubmissionFeatureRepository
+   */
+  private _buildSubmissionFeatureSql(terminalJoin: 'JOIN LATERAL' | 'LEFT JOIN LATERAL'): SQLStatement {
     const terminalFeatureId = 'terminal.terminal_submission_feature_id';
     const sqlStatement = SQL`
       SELECT
@@ -213,7 +256,6 @@ export class SubmissionFeatureRepository extends BaseRepository {
         sf.successor_submission_feature_id,
         terminal.terminal_submission_feature_id,
         ft.name as feature_type_name,
-        s.name as submission_name,
         c.client_id as contributor_name,
     `;
     // The security fragments are raw, zero-placeholder SQL and must be appended as text: interpolating
@@ -244,7 +286,7 @@ export class SubmissionFeatureRepository extends BaseRepository {
         submission s ON s.submission_id = sf.submission_id
       JOIN
         contributor c ON c.contributor_id = s.contributor_id
-      JOIN LATERAL
+      ${terminalJoin}
         ${buildSubmissionFeatureTerminalSubquery('sf.submission_feature_id')} terminal ON true
       JOIN LATERAL (
         WITH RECURSIVE historical_ancestry AS (
@@ -255,7 +297,7 @@ export class SubmissionFeatureRepository extends BaseRepository {
             ARRAY[historical.submission_feature_id]::integer[] AS path
           FROM submission_feature historical
           WHERE historical.submission_feature_id = sf.submission_feature_id
-            AND NOT (${isSubmissionFeatureCurrent('sf')})
+            AND NOT COALESCE((${isSubmissionFeatureCurrent('sf')}), false)
 
           UNION ALL
 
@@ -286,9 +328,25 @@ export class SubmissionFeatureRepository extends BaseRepository {
             ARRAY[]::varchar[]
           ) AS security_reasons
       ) historical_security ON true
-      WHERE
-        sf.submission_feature_id =`);
-    sqlStatement.append(SQL` ${submissionFeatureId}`);
+      WHERE`);
+
+    return sqlStatement;
+  }
+
+  /**
+   * Get a published submission feature by ID.
+   *
+   * Returns metadata for the exact requested feature. Current means published, not ended, and without a successor.
+   * The terminal join ensures the feature still resolves to a current feature; authorization itself is enforced by the
+   * route gate. See `_buildSubmissionFeatureSql` for how security metadata is read.
+   *
+   * @param {number} submissionFeatureId Submission feature ID.
+   * @returns {Promise<SubmissionFeature>} Published submission feature.
+   * @memberof SubmissionFeatureRepository
+   */
+  async getSubmissionFeatureById(submissionFeatureId: number): Promise<SubmissionFeature> {
+    const sqlStatement = this._buildSubmissionFeatureSql('JOIN LATERAL');
+    sqlStatement.append(SQL` sf.submission_feature_id = ${submissionFeatureId}`);
     sqlStatement.append(` AND ${isSubmissionFeaturePublished('sf')};`);
 
     const response = await this.connection.sql(sqlStatement, SubmissionFeature);
@@ -301,5 +359,271 @@ export class SubmissionFeatureRepository extends BaseRepository {
     }
 
     return response.rows[0];
+  }
+
+  /**
+   * Get a submission's feature by ID at any lifecycle stage: unreviewed, current or superseded.
+   *
+   * Serves the submission's own feature routes. Unlike `getSubmissionFeatureById`, the feature need not be published or
+   * still resolve to a current feature, in which case `terminal_submission_feature_id` is null. A superseded feature
+   * carries its `successor_submission_feature_id`. Unreviewed features of a deleted upload are not found.
+   * Authorization is enforced by the caller.
+   *
+   * @param {number} submissionId Submission the feature must belong to.
+   * @param {number} submissionFeatureId Submission feature ID.
+   * @returns {Promise<SubmissionFeature>} The submission feature.
+   * @throws {ApiNotFoundError} If the submission has no feature with the ID.
+   * @memberof SubmissionFeatureRepository
+   */
+  async getSubmissionFeatureBySubmissionId(
+    submissionId: number,
+    submissionFeatureId: number
+  ): Promise<SubmissionFeature> {
+    const sqlStatement = this._buildSubmissionFeatureSql('LEFT JOIN LATERAL');
+    sqlStatement.append(SQL` sf.submission_feature_id = ${submissionFeatureId} AND sf.submission_id = ${submissionId}`);
+    sqlStatement.append(` AND ${isSubmissionFeatureNotWithdrawn('sf')};`);
+
+    const response = await this.connection.sql(sqlStatement, SubmissionFeature);
+
+    if (response.rowCount !== 1) {
+      throw new ApiNotFoundError('Submission feature not found', [
+        'SubmissionFeatureRepository->getSubmissionFeatureBySubmissionId',
+        `submission_feature_id ${submissionFeatureId} does not belong to submission_id ${submissionId}`
+      ]);
+    }
+
+    return response.rows[0];
+  }
+
+  /**
+   * Build the query for a submission's features.
+   *
+   * Applies no security or lifecycle predicate: the submission routes authorize the caller for the whole submission, and
+   * callers add the lifecycle they need.
+   *
+   * @param {Knex} knex Knex instance used to construct the query.
+   * @param {number} submissionId Submission whose features are returned.
+   * @param {string | undefined} featureTypeName Name of the only feature type returned, or undefined for every type.
+   * @returns {Knex.QueryBuilder} Unexecuted query over `submission_feature`, selecting the feature's identifiers and type.
+   * @memberof SubmissionFeatureRepository
+   */
+  private _getSubmissionFeatureRowsQuery(knex: Knex, submissionId: number, featureTypeName: string | undefined) {
+    const rowsQuery = knex('submission_feature')
+      .select(
+        'submission_feature.submission_id',
+        'submission_feature.submission_feature_id',
+        'submission_feature.feature_type_id',
+        knex.raw('feature_type.name AS feature_type_name')
+      )
+      .join('feature_type', 'feature_type.feature_type_id', 'submission_feature.feature_type_id')
+      .where('submission_feature.submission_id', submissionId);
+
+    if (featureTypeName !== undefined) {
+      rowsQuery.where('feature_type.name', featureTypeName);
+    }
+
+    return rowsQuery;
+  }
+
+  /**
+   * Build the query for the distinct feature types of a feature list, ordered by name.
+   *
+   * @param {Knex} knex Knex instance used to construct the query.
+   * @param {Knex.QueryBuilder} featuresQuery Query for the features whose types are returned.
+   * @returns {Knex.QueryBuilder} Query for the feature type names.
+   * @memberof SubmissionFeatureRepository
+   */
+  private _getFeatureTypeNamesQuery(knex: Knex, featuresQuery: Knex.QueryBuilder) {
+    return knex.from(featuresQuery.as('sf_base')).distinct('feature_type_name').orderBy('feature_type_name');
+  }
+
+  /**
+   * Build the query for a submission's published features in a lifecycle.
+   *
+   * @param {Knex} knex Knex instance used to construct the query.
+   * @param {number} submissionId Submission whose features are returned.
+   * @param {SubmissionFeatureListFilters} filters Lifecycle and feature type of the published features returned.
+   * @returns {Knex.QueryBuilder} Query for the submission's published features in the requested lifecycle.
+   * @memberof SubmissionFeatureRepository
+   */
+  private _getSubmissionFeaturesBaseQuery(knex: Knex, submissionId: number, filters: SubmissionFeatureListFilters) {
+    const baseQuery = this._getSubmissionFeatureRowsQuery(knex, submissionId, filters.featureTypeName).whereRaw(
+      isSubmissionFeaturePublished('submission_feature')
+    );
+
+    if (filters.lifecycle === 'current') {
+      baseQuery.whereRaw(isSubmissionFeatureCurrent('submission_feature'));
+    }
+
+    if (filters.lifecycle === 'superseded') {
+      baseQuery.whereRaw(`NOT (${isSubmissionFeatureCurrent('submission_feature')})`);
+    }
+
+    return baseQuery;
+  }
+
+  /**
+   * Build the query for an upload's features, at any lifecycle stage.
+   *
+   * @param {Knex} knex Knex instance used to construct the query.
+   * @param {number} submissionId Submission the upload belongs to.
+   * @param {string} submissionUploadId Upload whose features are returned.
+   * @param {SubmissionUploadFeatureListFilters} filters Feature type of the features returned.
+   * @returns {Knex.QueryBuilder} Query for the upload's features.
+   * @memberof SubmissionFeatureRepository
+   */
+  private _getSubmissionUploadFeaturesBaseQuery(
+    knex: Knex,
+    submissionId: number,
+    submissionUploadId: string,
+    filters: SubmissionUploadFeatureListFilters
+  ) {
+    return this._getSubmissionFeatureRowsQuery(knex, submissionId, filters.featureTypeName).where(
+      'submission_feature.submission_upload_id',
+      submissionUploadId
+    );
+  }
+
+  /**
+   * Get one page of a submission's published features in a lifecycle.
+   *
+   * @param {number} submissionId ID of the submission whose features should be returned.
+   * @param {SubmissionFeatureListFilters} filters Lifecycle and feature type of the published features returned.
+   * @param {ApiPaginationOptions} [pagination] Optional pagination and sorting options.
+   * @returns {Promise<SubmissionFeatureForReview[]>} The page of matching features.
+   * @memberof SubmissionFeatureRepository
+   */
+  async getSubmissionFeatures(
+    submissionId: number,
+    filters: SubmissionFeatureListFilters,
+    pagination?: ApiPaginationOptions
+  ): Promise<SubmissionFeatureForReview[]> {
+    const knex = getKnex();
+
+    const baseQuery = this._getSubmissionFeaturesBaseQuery(knex, submissionId, filters);
+
+    this.applyPagination(baseQuery, pagination);
+    // Requested sorts can tie, so the unique ID keeps pages deterministic.
+    baseQuery.orderBy('submission_feature_id');
+
+    const response = await this.connection.knex(baseQuery, SubmissionFeatureForReview);
+
+    return response.rows;
+  }
+
+  /**
+   * Count a submission's published features in a lifecycle.
+   *
+   * @param {number} submissionId ID of the submission whose features should be counted.
+   * @param {SubmissionFeatureListFilters} filters Lifecycle and feature type of the published features counted.
+   * @returns {Promise<number>} Number of matching features.
+   * @memberof SubmissionFeatureRepository
+   */
+  async getSubmissionFeaturesCount(submissionId: number, filters: SubmissionFeatureListFilters): Promise<number> {
+    const knex = getKnex();
+
+    const baseQuery = this._getSubmissionFeaturesBaseQuery(knex, submissionId, filters);
+    const countQuery = knex.from(baseQuery.as('sf_base')).select(knex.raw('count(*)::integer as count'));
+
+    const response = await this.connection.knex(countQuery, CountResult);
+
+    return response.rows[0].count;
+  }
+
+  /**
+   * List the feature types of a submission's published features in a lifecycle.
+   *
+   * @param {number} submissionId Submission whose feature types are returned.
+   * @param {SubmissionFeatureListFilters} filters Lifecycle of the published features considered.
+   * @returns {Promise<SubmissionFeatureTypeName[]>} The feature types, ordered by name.
+   * @memberof SubmissionFeatureRepository
+   */
+  async getSubmissionFeatureTypes(
+    submissionId: number,
+    filters: SubmissionFeatureListFilters
+  ): Promise<SubmissionFeatureTypeName[]> {
+    const knex = getKnex();
+
+    const baseQuery = this._getSubmissionFeaturesBaseQuery(knex, submissionId, filters);
+    const featureTypesQuery = this._getFeatureTypeNamesQuery(knex, baseQuery);
+
+    const response = await this.connection.knex(featureTypesQuery, SubmissionFeatureTypeName);
+
+    return response.rows;
+  }
+
+  /**
+   * Get one page of an upload's features, at any lifecycle stage.
+   *
+   * @param {number} submissionId Submission the upload belongs to.
+   * @param {string} submissionUploadId Upload whose features are returned.
+   * @param {SubmissionUploadFeatureListFilters} filters Feature type of the features returned.
+   * @param {ApiPaginationOptions} [pagination] Optional pagination and sorting options.
+   * @returns {Promise<SubmissionFeatureForReview[]>} The page of the upload's features.
+   * @memberof SubmissionFeatureRepository
+   */
+  async getSubmissionUploadFeatures(
+    submissionId: number,
+    submissionUploadId: string,
+    filters: SubmissionUploadFeatureListFilters,
+    pagination?: ApiPaginationOptions
+  ): Promise<SubmissionFeatureForReview[]> {
+    const knex = getKnex();
+
+    const baseQuery = this._getSubmissionUploadFeaturesBaseQuery(knex, submissionId, submissionUploadId, filters);
+
+    this.applyPagination(baseQuery, pagination);
+    // Requested sorts can tie, so the unique ID keeps pages deterministic.
+    baseQuery.orderBy('submission_feature_id');
+
+    const response = await this.connection.knex(baseQuery, SubmissionFeatureForReview);
+
+    return response.rows;
+  }
+
+  /**
+   * Count an upload's features, at any lifecycle stage.
+   *
+   * @param {number} submissionId Submission the upload belongs to.
+   * @param {string} submissionUploadId Upload whose features are counted.
+   * @param {SubmissionUploadFeatureListFilters} filters Feature type of the features counted.
+   * @returns {Promise<number>} Number of the upload's features.
+   * @memberof SubmissionFeatureRepository
+   */
+  async getSubmissionUploadFeaturesCount(
+    submissionId: number,
+    submissionUploadId: string,
+    filters: SubmissionUploadFeatureListFilters
+  ): Promise<number> {
+    const knex = getKnex();
+
+    const baseQuery = this._getSubmissionUploadFeaturesBaseQuery(knex, submissionId, submissionUploadId, filters);
+    const countQuery = knex.from(baseQuery.as('sf_base')).select(knex.raw('count(*)::integer as count'));
+
+    const response = await this.connection.knex(countQuery, CountResult);
+
+    return response.rows[0].count;
+  }
+
+  /**
+   * List the feature types of an upload's features, at any lifecycle stage.
+   *
+   * @param {number} submissionId Submission the upload belongs to.
+   * @param {string} submissionUploadId Upload whose feature types are returned.
+   * @returns {Promise<SubmissionFeatureTypeName[]>} The feature types, ordered by name.
+   * @memberof SubmissionFeatureRepository
+   */
+  async getSubmissionUploadFeatureTypes(
+    submissionId: number,
+    submissionUploadId: string
+  ): Promise<SubmissionFeatureTypeName[]> {
+    const knex = getKnex();
+
+    const baseQuery = this._getSubmissionUploadFeaturesBaseQuery(knex, submissionId, submissionUploadId, {});
+    const featureTypesQuery = this._getFeatureTypeNamesQuery(knex, baseQuery);
+
+    const response = await this.connection.knex(featureTypesQuery, SubmissionFeatureTypeName);
+
+    return response.rows;
   }
 }

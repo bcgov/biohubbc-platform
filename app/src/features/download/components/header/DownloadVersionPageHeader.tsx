@@ -8,7 +8,6 @@ import { PORTAL_DOWNLOAD_BASE_PATH } from 'constants/download';
 import { DownloadDetail, DownloadVersion } from 'interfaces/useDownloadApi.interface';
 import { Link as RouterLink } from 'react-router';
 import { getFormattedDate } from 'utils/Utils';
-import { DownloadVersionExportButton } from '../DownloadVersionExportButton';
 
 type DownloadVersionTab = 'features' | 'exports';
 
@@ -22,7 +21,7 @@ interface DownloadVersionPageHeaderProps {
 }
 
 /**
- * Renders the selected version breadcrumb, export action, and content tabs.
+ * Renders the selected version breadcrumb, title, description, and content tabs.
  *
  * The Portal trail is shown only under the Portal route: the open route also serves anonymous
  * download links, whose users cannot open the Portal.
@@ -38,6 +37,7 @@ export const DownloadVersionPageHeader = ({
   onTabChange
 }: DownloadVersionPageHeaderProps) => (
   <PageHeader
+    maxWidth="lg"
     breadcrumbs={
       <Breadcrumbs aria-label="download version breadcrumb">
         {basePath === PORTAL_DOWNLOAD_BASE_PATH && (
@@ -60,13 +60,6 @@ export const DownloadVersionPageHeader = ({
     }
     label={download.name}
     subheader={download.description}
-    buttons={
-      <DownloadVersionExportButton
-        downloadId={download.download_id}
-        downloadVersionId={version.download_version_id}
-        status={version.status}
-      />
-    }
     tabs={
       <Tabs value={activeTab} onChange={(_, value) => onTabChange(value)} aria-label="download version tabs">
         <Tab

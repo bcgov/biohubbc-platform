@@ -2,6 +2,7 @@ import { faker } from '@faker-js/faker';
 import { Knex } from 'knex';
 import fs from 'node:fs';
 import path from 'node:path';
+import { insertSubmissionTeamPolicy } from '../seed-utils';
 
 /**
  * Replay committed golden-snapshot fixtures into the real feature tables (pure knex, no `api` import).
@@ -359,7 +360,7 @@ async function resolveSeedContext(knex: Knex, fixture: SnapshotFixture): Promise
 /**
  * Rebuild the submission/upload/artifact/ticket FK chain the feature rows reference.
  *
- * Only the rows the snapshot's features actually depend on are created (submission, upload,
+ * Only the rows the snapshot's features actually depend on are created (submission and its team policy, upload,
  * submission_upload + its required ticket/team, and one artifact per referenced object_key). The staged
  * tar and upload_archive/upload_artifact bookkeeping the ingestion pipeline produced are not recreated —
  * a pure replay never re-ingests, and raw file download is out of scope (the object is not staged
@@ -391,6 +392,8 @@ async function createFkChain(knex: Knex, fixture: SnapshotFixture, context: Seed
       create_user: context.systemUserId
     })
     .returning('submission_id');
+
+  await insertSubmissionTeamPolicy(knex, submission.submission_id);
 
   const [upload] = await knex('upload')
     .insert({

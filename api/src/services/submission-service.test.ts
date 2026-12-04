@@ -6,6 +6,7 @@ import { getMockDBConnection } from '../__mocks__/db';
 import { ApiNotFoundError } from '../errors/api-error';
 import { HTTP400 } from '../errors/http-error';
 import { Blueprint } from '../models/blueprint';
+import { PolicyEffect } from '../models/policy-statement';
 import { SubmissionSummary } from '../models/submission';
 import { BlueprintRepository } from '../repositories/blueprint-repository';
 import { SECURITY_APPLIED_STATUS } from '../repositories/security-repository';
@@ -15,13 +16,15 @@ import {
   SUBMISSION_STATUS_TYPE,
   SubmissionFeatureRecord,
   SubmissionRecord,
-  SubmissionRecordPublishedForPublic,
   SubmissionRecordWithSecurity,
   SubmissionRepository
 } from '../repositories/submission-repository';
 import { ApiPaginationOptions } from '../zod-schema/pagination';
+import { PolicyService } from './access-policy/policy-service';
+import { TeamPolicyService } from './access-policy/team-policy-service';
 import { TeamService } from './access-policy/team-service';
 import { BlueprintService } from './blueprint-service';
+import { SubmissionFeatureService } from './submission-feature-service';
 import { SubmissionService } from './submission-service';
 
 chai.use(sinonChai);
@@ -32,6 +35,49 @@ describe('SubmissionService', () => {
   });
 
   describe('insertSubmissionRecord', () => {
+    const teamId = '11111111-1111-1111-1111-111111111111';
+    const policyId = '22222222-2222-2222-2222-222222222222';
+
+    const stubPolicyCreation = () => ({
+      createPolicy: sinon
+        .stub(PolicyService.prototype, 'createPolicyWithStatements')
+        .resolves({ policy_id: policyId } as Awaited<ReturnType<PolicyService['createPolicyWithStatements']>>),
+      createTeamPolicy: sinon.stub(TeamPolicyService.prototype, 'createTeamPolicy').resolves({
+        team_policy_id: '33333333-3333-3333-3333-333333333333',
+        team_id: teamId,
+        policy_id: policyId,
+        record_end_date: null
+      })
+    });
+
+    it("grants the submission's team an approved policy over every feature in the submission", async () => {
+      const submissionService = new SubmissionService(getMockDBConnection());
+      sinon.stub(TeamService.prototype, 'createTeam').resolves({
+        team_id: teamId,
+        name: 'Submission Team',
+        description: null,
+        member_count: 1
+      });
+      sinon.stub(SubmissionRepository.prototype, 'insertSubmissionRecord').resolves({ submission_id: 7 });
+      const { createPolicy, createTeamPolicy } = stubPolicyCreation();
+
+      await submissionService.insertSubmissionRecord({
+        uuid: 'submission-uuid',
+        comment: 'comment',
+        description: 'description',
+        name: 'name',
+        contributor_id: 1,
+        system_user_id: 1,
+        default_blueprint_id: 4
+      });
+
+      expect(createPolicy).to.have.been.calledOnceWithExactly(sinon.match({ status: 'approved' }), [
+        { effect: PolicyEffect.ALLOW, submission_feature_urn: 'urn:7:*:*' }
+      ]);
+      expect(createTeamPolicy).to.have.been.calledOnceWithExactly({ team_id: teamId, policy_id: policyId });
+      expect(createTeamPolicy).to.have.been.calledAfter(createPolicy);
+    });
+
     it('should return submission_id on insert', async () => {
       const mockDBConnection = getMockDBConnection();
       const submissionService = new SubmissionService(mockDBConnection);
@@ -43,6 +89,7 @@ describe('SubmissionService', () => {
         member_count: 1
       });
       const repo = sinon.stub(SubmissionRepository.prototype, 'insertSubmissionRecord').resolves({ submission_id: 1 });
+      stubPolicyCreation();
 
       const response = await submissionService.insertSubmissionRecord(
         {
@@ -70,6 +117,42 @@ describe('SubmissionService', () => {
       );
       expect(repo).to.be.calledOnce;
       expect(response).to.be.eql({ submission_id: 1 });
+    });
+  });
+
+  describe('submission feature pages', () => {
+    const pagination: ApiPaginationOptions = { page: 2, limit: 10 };
+
+    it("returns a page of the submission's published features in the lifecycle with its total", async () => {
+      const features = [
+        {
+          submission_id: 7,
+          submission_feature_id: 20,
+          feature_type_name: 'observation',
+          feature_type_id: 3
+        }
+      ];
+      const listStub = sinon.stub(SubmissionFeatureService.prototype, 'getSubmissionFeatures').resolves(features);
+      const countStub = sinon.stub(SubmissionFeatureService.prototype, 'getSubmissionFeaturesCount').resolves(11);
+
+      const filters = { lifecycle: 'superseded' as const, featureTypeName: 'observation' };
+
+      const page = await new SubmissionService(getMockDBConnection()).getSubmissionFeaturePage(7, filters, pagination);
+
+      expect(listStub).to.have.been.calledOnceWithExactly(7, filters, pagination);
+      expect(countStub).to.have.been.calledOnceWithExactly(7, filters);
+      expect(page.features).to.eql(features);
+      expect(page.pagination.total).to.equal(11);
+    });
+
+    it("returns the feature types of the submission's published current features", async () => {
+      const featureTypes = [{ feature_type_name: 'observation' }];
+      const typesStub = sinon
+        .stub(SubmissionFeatureService.prototype, 'getSubmissionFeatureTypes')
+        .resolves(featureTypes);
+
+      expect(await new SubmissionService(getMockDBConnection()).getSubmissionFeatureTypes(7)).to.eql(featureTypes);
+      expect(typesStub).to.have.been.calledOnceWithExactly(7, { lifecycle: 'current' });
     });
   });
 
@@ -407,89 +490,6 @@ describe('SubmissionService', () => {
 
       expect(repo).to.be.calledOnceWith(1, 42);
       expect(response).to.be.eql(mockResponse);
-    });
-  });
-
-  describe('getPublishedSubmissions', () => {
-    it('should return an array of submission records with security property', async () => {
-      const mockSubmissionRecords: SubmissionRecordPublishedForPublic[] = [
-        {
-          submission_id: 1,
-          uuid: '123-456-789',
-          security_review_timestamp: '2023-12-12',
-          submitted_timestamp: '2023-12-12',
-          system_user_id: 3,
-          contributor_id: 1,
-          name: 'name',
-          description: 'description',
-          publish_timestamp: '2023-12-12',
-          record_end_date: '2023-12-12',
-          create_date: '2023-12-12',
-          create_user: 1,
-          update_date: null,
-          update_user: null,
-          revision_count: 0,
-          security: SECURITY_APPLIED_STATUS.SECURED,
-          root_feature_type_id: 1,
-          root_feature_type_name: 'type',
-          root_feature_type_display_name: 'Type'
-        },
-        {
-          submission_id: 2,
-          uuid: '789-456-123',
-          security_review_timestamp: '2023-12-12',
-          submitted_timestamp: '2023-12-12',
-          system_user_id: 3,
-          contributor_id: 1,
-          name: 'name',
-          description: 'description',
-          publish_timestamp: '2023-12-12',
-          record_end_date: '2023-12-12',
-          create_date: '2023-12-12',
-          create_user: 1,
-          update_date: '2023-12-12',
-          update_user: 1,
-          revision_count: 1,
-          security: SECURITY_APPLIED_STATUS.PARTIALLY_SECURED,
-          root_feature_type_id: 1,
-          root_feature_type_name: 'type',
-          root_feature_type_display_name: 'Type'
-        },
-        {
-          submission_id: 3,
-          uuid: '999-456-123',
-          security_review_timestamp: '2023-12-12',
-          submitted_timestamp: '2023-12-12',
-          system_user_id: 3,
-          contributor_id: 1,
-          name: 'name',
-          description: 'description',
-          publish_timestamp: '2023-12-12',
-          record_end_date: '2023-12-12',
-          create_date: '2023-12-12',
-          create_user: 1,
-          update_date: '2023-12-12',
-          update_user: 1,
-          revision_count: 1,
-          security: SECURITY_APPLIED_STATUS.UNSECURED,
-          root_feature_type_id: 1,
-          root_feature_type_name: 'type',
-          root_feature_type_display_name: 'Type'
-        }
-      ];
-
-      const mockDBConnection = getMockDBConnection();
-
-      const getReviewedSubmissionsForAdminsStub = sinon
-        .stub(SubmissionRepository.prototype, 'getPublishedSubmissions')
-        .resolves(mockSubmissionRecords);
-
-      const submissionService = new SubmissionService(mockDBConnection);
-
-      const response = await submissionService.getPublishedSubmissions();
-
-      expect(getReviewedSubmissionsForAdminsStub).to.be.calledOnce;
-      expect(response).to.be.eql(mockSubmissionRecords);
     });
   });
 

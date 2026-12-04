@@ -10,6 +10,7 @@ import {
   isAccessibleToUser,
   isEffectivelySecured,
   isSubmissionFeatureCurrent,
+  isSubmissionFeatureNotWithdrawn,
   isSubmissionFeaturePublished,
   taxonPropertyValueJson
 } from './sql-fragments';
@@ -20,6 +21,16 @@ describe('sql-fragments', () => {
       const sql = isSubmissionFeaturePublished('sf');
 
       expect(sql).to.equal('sf.record_effective_date <= now()');
+    });
+  });
+
+  describe('isSubmissionFeatureNotWithdrawn', () => {
+    it('requires a published feature or an active upload', () => {
+      const sql = isSubmissionFeatureNotWithdrawn('sf');
+
+      expect(sql).to.include('(sf.record_effective_date <= now() OR EXISTS (');
+      expect(sql).to.include('active_upload.submission_upload_id = sf.submission_upload_id');
+      expect(sql).to.include('active_upload.record_end_date IS NULL');
     });
   });
 

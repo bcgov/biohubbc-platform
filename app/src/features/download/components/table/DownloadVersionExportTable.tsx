@@ -3,12 +3,13 @@ import { keepPreviousDataWithin } from 'utils/query-client';
 import Chip from '@mui/material/Chip';
 import Typography from '@mui/material/Typography';
 import { GridColDef } from '@mui/x-data-grid';
-import { useQuery } from '@tanstack/react-query';
+import { skipToken, useQuery } from '@tanstack/react-query';
 import { ServerPaginatedDataGrid } from 'components/data-grid/ServerPaginatedDataGrid';
 import { PageSection } from 'components/section/PageSection';
-import { DOWNLOAD_TABLE_STATUS_CHIP_COLORS } from 'constants/download';
+import { DOWNLOAD_BUILD_POLL_INTERVAL_MS, DOWNLOAD_TABLE_STATUS_CHIP_COLORS } from 'constants/download';
 import { useApi } from 'hooks/useApi';
 import { useServerPaginatedGridState } from 'hooks/useServerPaginatedGridState';
+import { DownloadStatus } from 'interfaces/useDownloadApi.interface';
 import { DownloadExport, DownloadExportStatus } from 'interfaces/useDownloadExportApi.interface';
 import { useMemo } from 'react';
 import { getRelativeTimeLabel } from 'utils/date';
@@ -18,15 +19,30 @@ import { DownloadVersionExportDownloadButton } from '../DownloadVersionExportDow
 interface DownloadVersionExportTableProps {
   downloadId: string;
   downloadVersionId: string;
+  /** Build status of the version, which has no exports until it has been built. */
+  versionStatus: DownloadStatus;
+  /** Time, in milliseconds since the epoch, after which exports that are still being built stop being checked. */
+  pollUntil: number;
 }
 
 /**
- * Renders the paginated exports belonging to one download version.
+ * Renders the paginated exports belonging to one download version, each with its format, time, status, and Download
+ * action.
  *
- * @param {DownloadVersionExportTableProps} props - Parent download and selected version identifiers.
+ * A version gets its first CSV export as it finishes building, so the exports are loaded once the version has been
+ * built, and are checked again while any of them is still being built, until the checks time out, so the Download
+ * action becomes available without a reload.
+ *
+ * @param {DownloadVersionExportTableProps} props - Parent download, selected version, the version's build status,
+ *   and when to stop checking.
  * @return {JSX.Element} The paginated version exports table.
  */
-export const DownloadVersionExportTable = ({ downloadId, downloadVersionId }: DownloadVersionExportTableProps) => {
+export const DownloadVersionExportTable = ({
+  downloadId,
+  downloadVersionId,
+  versionStatus,
+  pollUntil
+}: DownloadVersionExportTableProps) => {
   const api = useApi();
   const exportsGrid = useServerPaginatedGridState({ defaultSort: { field: 'started_at', sort: 'desc' } });
   const exportsPagination = {
@@ -34,25 +50,24 @@ export const DownloadVersionExportTable = ({ downloadId, downloadVersionId }: Do
     sort: exportsGrid.apiPagination.sort ?? 'started_at',
     order: exportsGrid.apiPagination.order ?? 'desc'
   };
+  const isVersionBuilding = versionStatus === 'pending' || versionStatus === 'processing';
   const exportsQuery = useQuery({
     queryKey: downloadQueryKeys.versionExports(downloadId, downloadVersionId, exportsPagination),
-    queryFn: ({ signal }) =>
-      api.downloadExport.listDownloadVersionExports(downloadId, downloadVersionId, exportsPagination, { signal }),
+    queryFn: isVersionBuilding
+      ? skipToken
+      : ({ signal }) =>
+          api.downloadExport.listDownloadVersionExports(downloadId, downloadVersionId, exportsPagination, { signal }),
+    refetchInterval: (query) => {
+      const isExportBuilding = query.state.data?.exports.some(
+        (downloadExport) => downloadExport.status === 'pending' || downloadExport.status === 'processing'
+      );
+
+      return isExportBuilding && Date.now() < pollUntil ? DOWNLOAD_BUILD_POLL_INTERVAL_MS : false;
+    },
     placeholderData: keepPreviousDataWithin(downloadQueryKeys.versionExportsAll(downloadId, downloadVersionId))
   });
   const columns = useMemo<GridColDef<DownloadExport>[]>(
     () => [
-      {
-        field: 'download_version_export_id',
-        headerName: 'Export ID',
-        minWidth: 260,
-        flex: 1.4,
-        renderCell: (params) => (
-          <Typography variant="body2" noWrap title={params.value || ''}>
-            {params.value}
-          </Typography>
-        )
-      },
       {
         field: 'format',
         headerName: 'Format',
@@ -61,11 +76,15 @@ export const DownloadVersionExportTable = ({ downloadId, downloadVersionId }: Do
         renderCell: (params) => <Typography variant="body2">{params.value}</Typography>
       },
       {
-        field: 'mode',
-        headerName: 'Mode',
-        minWidth: 170,
-        flex: 0.9,
-        renderCell: (params) => <Typography variant="body2">{params.value.replaceAll('_', ' ')}</Typography>
+        field: 'started_at',
+        headerName: 'Time',
+        minWidth: 150,
+        flex: 0.8,
+        renderCell: (params) => (
+          <Typography variant="body2" noWrap title={params.value || ''}>
+            {getRelativeTimeLabel(typeof params.value === 'string' ? params.value : undefined)}
+          </Typography>
+        )
       },
       {
         field: 'status',
@@ -79,47 +98,6 @@ export const DownloadVersionExportTable = ({ downloadId, downloadVersionId }: Do
             color={DOWNLOAD_TABLE_STATUS_CHIP_COLORS[params.value as DownloadExportStatus]}
             sx={{ fontWeight: 700, textTransform: 'capitalize' }}
           />
-        )
-      },
-      {
-        field: 'part_count',
-        headerName: 'Parts',
-        minWidth: 100,
-        flex: 0.5,
-        renderCell: (params) => <Typography variant="body2">{params.value}</Typography>
-      },
-      {
-        field: 'started_at',
-        headerName: 'Started',
-        minWidth: 150,
-        flex: 0.8,
-        renderCell: (params) => (
-          <Typography variant="body2" noWrap title={params.value || ''}>
-            {getRelativeTimeLabel(typeof params.value === 'string' ? params.value : undefined)}
-          </Typography>
-        )
-      },
-      {
-        field: 'completed_at',
-        headerName: 'Completed',
-        minWidth: 150,
-        flex: 0.8,
-        renderCell: (params) => (
-          <Typography variant="body2" noWrap title={params.value || ''}>
-            {getRelativeTimeLabel(typeof params.value === 'string' ? params.value : undefined)}
-          </Typography>
-        )
-      },
-      {
-        field: 'error_message',
-        headerName: 'Error',
-        minWidth: 180,
-        flex: 1,
-        sortable: false,
-        renderCell: (params) => (
-          <Typography variant="body2" noWrap title={params.value || ''}>
-            {params.value}
-          </Typography>
         )
       },
       {

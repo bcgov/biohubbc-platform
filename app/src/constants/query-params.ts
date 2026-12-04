@@ -7,7 +7,8 @@ export const URL_PARAMS = {
   SORT: 'sort',
   ORDER: 'order',
   CURSOR: 'cursor',
-  EXPR: 'expr'
+  EXPR: 'expr',
+  UPLOAD: 'upload'
 } as const;
 
 /** Type-safe keys: the values, not the object keys */

@@ -10,6 +10,7 @@ import { DownloadStatusEnum } from '../../models/download-status';
 import { PolicyEffect } from '../../models/policy-statement';
 import { DownloadRepository } from '../../repositories/download/download-repository';
 import { DownloadVersionRepository } from '../../repositories/download/download-version-repository';
+import { DownloadExportService } from '../../services/download/download-export-service';
 import { DownloadPipelineService } from '../../services/download/download-pipeline-service';
 import { CsvPropertyDefinition } from '../../utils/csv-utils';
 import { publisherDependencies } from '../publisher';
@@ -22,6 +23,12 @@ import {
 chai.use(sinonChai);
 
 describe('process-download-job', () => {
+  let ensureExportStub: sinon.SinonStub;
+
+  beforeEach(() => {
+    ensureExportStub = sinon.stub(DownloadExportService.prototype, 'ensureFirstDownloadVersionExport').resolves();
+  });
+
   afterEach(() => {
     sinon.restore();
   });
@@ -53,6 +60,7 @@ describe('process-download-job', () => {
   const createMockStatement = (urn_feature_type: string, expression_id: string | null = null) => ({
     policy_statement_id: `psid-${urn_feature_type}`,
     effect: PolicyEffect.ALLOW,
+    urn_submission_id: '*',
     urn_feature_type,
     expression_id
   });
@@ -121,6 +129,11 @@ describe('process-download-job', () => {
       expect(transitionStub.secondCall.args[0]).to.equal(DOWNLOAD_VERSION_ID);
       expect(transitionStub.secondCall.args[1]).to.equal(DownloadStatusEnum.READY);
       expect(transitionStub.secondCall.args[2]).to.deep.equal([DownloadStatusEnum.PROCESSING]);
+
+      // The first export is created once the version's files are written, with the READY transition
+      expect(ensureExportStub).to.have.been.calledOnceWithExactly(DOWNLOAD_ID, DOWNLOAD_VERSION_ID);
+      expect(ensureExportStub).to.have.been.calledAfter(transitionStub);
+      expect(ensureExportStub).to.have.been.calledAfter(writeStub);
 
       // writeFeatureTypeParquet called once per statement, in statements order. Each payload
       // threads the version id and the owning download id (derived from the version's download_id).
@@ -554,6 +567,7 @@ describe('process-download-job', () => {
         expect(error).to.equal(testError);
       }
 
+      expect(ensureExportStub).not.to.have.been.called;
       // Only the first transition (to PROCESSING) was called; the READY transition never runs
       expect(transitionStub).to.have.been.calledOnce;
       expect(transitionStub.firstCall.args[1]).to.equal(DownloadStatusEnum.PROCESSING);

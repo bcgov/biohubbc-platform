@@ -1,8 +1,8 @@
 import { IDBConnection } from '../../database/db';
-import { ApiNotFoundError } from '../../errors/api-error';
 import { HTTP500 } from '../../errors/http-error';
 import {
   ReconciliationCounts,
+  ReconciliationFeatureDataFilters,
   ReconciliationFeatureDataPage,
   ReconciliationFeatureScope
 } from '../../models/reconciliation';
@@ -100,14 +100,7 @@ export class SubmissionUploadReconciliationService extends DBService {
     submissionId: number,
     submissionUploadId: string
   ): Promise<ReconciliationCounts> {
-    const upload = await this.submissionUploadService.getSubmissionUpload(submissionUploadId);
-
-    if (upload.submission_id !== submissionId) {
-      throw new ApiNotFoundError('Submission upload not found', [
-        'SubmissionUploadReconciliationService->getSubmissionFeatureReconciliationCounts',
-        { submissionId, submissionUploadId }
-      ]);
-    }
+    await this.submissionUploadService.getSubmissionUploadBySubmissionId(submissionId, submissionUploadId);
 
     return this.submissionFeatureReconciliationRepository.getSubmissionFeatureReconciliationOverviewCounts(
       submissionUploadId
@@ -117,9 +110,10 @@ export class SubmissionUploadReconciliationService extends DBService {
   /**
    * Get one page of an upload's features with one reconciliation outcome and their raw submitted data.
    *
-   * The total is the outcome's stored overview count, which covers the same complete feature lifecycle as the page.
+   * The total counts the same outcome, feature type and complete feature lifecycle as the page.
    *
    * @param {ReconciliationFeatureScope} scope Submission, upload, and outcome boundary.
+   * @param {ReconciliationFeatureDataFilters} filters Feature type of the features returned.
    * @param {ApiPaginationOptions} pagination Page size, offset and sort order.
    * @returns {Promise<ReconciliationFeatureDataPage>} Raw feature data and pagination totals.
    * @throws {ApiNotFoundError} When the upload does not belong to the submission.
@@ -127,15 +121,22 @@ export class SubmissionUploadReconciliationService extends DBService {
    */
   async getReconciliationFeatureData(
     scope: ReconciliationFeatureScope,
+    filters: ReconciliationFeatureDataFilters,
     pagination: ApiPaginationOptions
   ): Promise<ReconciliationFeatureDataPage> {
-    const counts = await this.getSubmissionFeatureReconciliationCounts(scope.submissionId, scope.submissionUploadId);
+    await this.submissionUploadService.getSubmissionUploadBySubmissionId(scope.submissionId, scope.submissionUploadId);
+
     const features = await this.submissionFeatureReconciliationRepository.getReconciliationFeatureData(
       scope,
+      filters,
       pagination
     );
+    const total = await this.submissionFeatureReconciliationRepository.getReconciliationFeatureDataCount(
+      scope,
+      filters
+    );
 
-    return { features, pagination: makePaginationResponse(counts[scope.reconciliation], pagination) };
+    return { features, pagination: makePaginationResponse(total, pagination) };
   }
 
   /**

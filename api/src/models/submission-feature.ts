@@ -77,3 +77,15 @@ export const SubmissionRecordSchema = z.object({
 });
 
 export type SubmissionRecord = z.infer<typeof SubmissionRecordSchema>;
+
+/** Submission that owns a feature. */
+export const SubmissionFeatureSubmissionId = z.object({
+  submission_id: z.number().int()
+});
+export type SubmissionFeatureSubmissionId = z.infer<typeof SubmissionFeatureSubmissionId>;
+
+/**
+ * Scope of a feature properties read that also admits unpublished features: the upload or the submission the feature
+ * belongs to. Public reads take no scope and require published features.
+ */
+export type SubmissionFeaturePropertyScope = { submissionUploadId: string } | { submissionId: number };
