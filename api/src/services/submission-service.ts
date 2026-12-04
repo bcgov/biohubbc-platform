@@ -3,10 +3,13 @@ import { IDBConnection } from '../database/db';
 import { ApiNotFoundError } from '../errors/api-error';
 import { HTTP400, HTTP403 } from '../errors/http-error';
 import { Blueprint } from '../models/blueprint';
+import { PolicyEffect } from '../models/policy-statement';
 import {
   AdminSubmissionListFilters,
   AdminSubmissionListResponse,
-  SubmissionFeatureForReview,
+  SubmissionFeatureListFilters,
+  SubmissionFeaturePage,
+  SubmissionFeatureTypeName,
   SubmissionFilters,
   SubmissionSummary
 } from '../models/submission';
@@ -19,15 +22,17 @@ import {
   SubmissionFeatureRecord,
   SubmissionMessageRecord,
   SubmissionRecord,
-  SubmissionRecordPublishedForPublic,
   SubmissionRecordWithSecurity,
   SubmissionRepository
 } from '../repositories/submission-repository';
 import { makePaginationResponse } from '../utils/pagination';
 import { ApiPaginationOptions } from '../zod-schema/pagination';
+import { PolicyService } from './access-policy/policy-service';
+import { TeamPolicyService } from './access-policy/team-policy-service';
 import { TeamService } from './access-policy/team-service';
 import { BlueprintService } from './blueprint-service';
 import { DBService } from './db-service';
+import { SubmissionFeatureService } from './submission-feature-service';
 import { UserService } from './user-service';
 
 export class SubmissionService extends DBService {
@@ -35,7 +40,10 @@ export class SubmissionService extends DBService {
   blueprintRepository: BlueprintRepository;
   blueprintService: BlueprintService;
   teamService: TeamService;
+  policyService: PolicyService;
+  teamPolicyService: TeamPolicyService;
   userService: UserService;
+  submissionFeatureService: SubmissionFeatureService;
 
   constructor(connection: IDBConnection) {
     super(connection);
@@ -44,7 +52,10 @@ export class SubmissionService extends DBService {
     this.blueprintRepository = new BlueprintRepository(connection);
     this.blueprintService = new BlueprintService(connection);
     this.teamService = new TeamService(connection);
+    this.policyService = new PolicyService(connection);
+    this.teamPolicyService = new TeamPolicyService(connection);
     this.userService = new UserService(connection);
+    this.submissionFeatureService = new SubmissionFeatureService(connection);
   }
 
   /**
@@ -83,7 +94,11 @@ export class SubmissionService extends DBService {
   }
 
   /**
-   * Insert a new submission record.
+   * Insert a new submission record with its team and the team's access policy.
+   *
+   * The submitter and the additional users form the submission's team, which can read the submission, with every one of
+   * its uploads and features, and upload to it. Search, downloads and the public feature routes do not read team
+   * membership, so an approved policy linked to the team grants it the submission's secured features there.
    *
    * @param {ICreateSubmission} submissionData
    * @param {number[]} [additionalSystemUserIds] Additional users to add to the submission team
@@ -100,10 +115,23 @@ export class SubmissionService extends DBService {
       system_user_ids: [...new Set([submissionData.system_user_id, ...additionalSystemUserIds])]
     });
 
-    return this.submissionRepository.insertSubmissionRecord({
+    const submission = await this.submissionRepository.insertSubmissionRecord({
       ...submissionData,
       team_id: team.team_id
     });
+
+    const policy = await this.policyService.createPolicyWithStatements(
+      {
+        name: `Submission Policy ${submissionData.uuid}`,
+        description: `Auto-generated policy granting the team of submission ${submissionData.uuid} access to its features.`,
+        status: 'approved'
+      },
+      [{ effect: PolicyEffect.ALLOW, submission_feature_urn: `urn:${submission.submission_id}:*:*` }]
+    );
+
+    await this.teamPolicyService.createTeamPolicy({ team_id: team.team_id, policy_id: policy.policy_id });
+
+    return submission;
   }
 
   /**
@@ -395,44 +423,39 @@ export class SubmissionService extends DBService {
   }
 
   /**
-   * Get all published submissions.
+   * Get one page of a submission's published (approved) features in a lifecycle, with the total.
    *
-   * Note: This method is used by the public API. Sensitive data should not be included in the response.
-   *
-   * @returns {Promise<SubmissionRecordPublishedForPublic[]>}
-   * @memberof SubmissionService
-   */
-  async getPublishedSubmissions(): Promise<SubmissionRecordPublishedForPublic[]> {
-    return this.submissionRepository.getPublishedSubmissions();
-  }
-
-  /**
-   * Fetch the flattened array of features in the given submission with optional pagination
+   * Security does not filter the list: the route authorizes the caller for the whole submission. Unreviewed features
+   * are not published, so they appear only in their upload's feature list until the upload is approved.
    *
    * @param {number} submissionId ID of the submission whose features should be returned.
-   * @param {number | null} systemUserId Caller identity, or null for anonymous (unsecured features only).
-   * @param {ApiPaginationOptions} [pagination] Optional pagination and sorting options.
-   * @returns {Promise<SubmissionFeatureForReview[]>} Current submission features visible to the requesting user.
+   * @param {SubmissionFeatureListFilters} filters Lifecycle and feature type of the published features returned.
+   * @param {ApiPaginationOptions} pagination Page, page size and sort.
+   * @returns {Promise<SubmissionFeaturePage>} The page of features and its pagination totals.
    * @memberof SubmissionService
    */
-  async getSubmissionFeatures(
+  async getSubmissionFeaturePage(
     submissionId: number,
-    systemUserId: number | null,
-    pagination?: ApiPaginationOptions
-  ): Promise<SubmissionFeatureForReview[]> {
-    return this.submissionRepository.getSubmissionFeatures(submissionId, systemUserId, pagination);
+    filters: SubmissionFeatureListFilters,
+    pagination: ApiPaginationOptions
+  ): Promise<SubmissionFeaturePage> {
+    const features = await this.submissionFeatureService.getSubmissionFeatures(submissionId, filters, pagination);
+    const total = await this.submissionFeatureService.getSubmissionFeaturesCount(submissionId, filters);
+
+    return { features, pagination: makePaginationResponse(total, pagination) };
   }
 
   /**
-   * Fetch the total count of features in the given submission
+   * Get the feature types of a submission's published (approved), current features: the types its feature list holds.
    *
-   * @param {number} submissionId ID of the submission whose features should be counted.
-   * @param {number | null} systemUserId Caller identity, or null for anonymous (unsecured features only).
-   * @returns {Promise<number>} Number of current submission features visible to the requesting user.
+   * Security does not filter the list: the route authorizes the caller for the whole submission.
+   *
+   * @param {number} submissionId Submission whose feature types are returned.
+   * @returns {Promise<SubmissionFeatureTypeName[]>} The feature types, ordered by name.
    * @memberof SubmissionService
    */
-  async getSubmissionFeaturesCount(submissionId: number, systemUserId: number | null): Promise<number> {
-    return this.submissionRepository.getSubmissionFeaturesCount(submissionId, systemUserId);
+  async getSubmissionFeatureTypes(submissionId: number): Promise<SubmissionFeatureTypeName[]> {
+    return this.submissionFeatureService.getSubmissionFeatureTypes(submissionId, { lifecycle: 'current' });
   }
 
   /**

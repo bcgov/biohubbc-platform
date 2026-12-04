@@ -1,7 +1,6 @@
 import Breadcrumbs from '@mui/material/Breadcrumbs';
 import Chip from '@mui/material/Chip';
 import Link from '@mui/material/Link';
-import Stack from '@mui/material/Stack';
 import Tab from '@mui/material/Tab';
 import Tabs from '@mui/material/Tabs';
 import { PageHeader } from 'components/header/PageHeader';
@@ -14,7 +13,6 @@ import {
 import { DownloadDetail, DownloadVersion } from 'interfaces/useDownloadApi.interface';
 import { Link as RouterLink } from 'react-router';
 import { getFormattedDate } from 'utils/Utils';
-import { DownloadVersionExportButton } from '../DownloadVersionExportButton';
 
 type DownloadVersionTab = 'features' | 'exports';
 
@@ -28,8 +26,8 @@ interface DownloadVersionPageHeaderProps {
 }
 
 /**
- * Renders the selected version breadcrumb, export action, and content tabs. A version that is not approved, which
- * only a system administrator can open, names its decision beside the export action.
+ * Renders the selected version breadcrumb, title, description, and content tabs. A version that is not approved,
+ * which only a system administrator can open, names its decision in the header.
  *
  * The Portal trail is shown only under the Portal route: the open route also serves anonymous
  * download links, whose users cannot open the Portal.
@@ -45,6 +43,7 @@ export const DownloadVersionPageHeader = ({
   onTabChange
 }: DownloadVersionPageHeaderProps) => (
   <PageHeader
+    maxWidth="lg"
     breadcrumbs={
       <Breadcrumbs aria-label="download version breadcrumb">
         {basePath === PORTAL_DOWNLOAD_BASE_PATH && (
@@ -68,21 +67,14 @@ export const DownloadVersionPageHeader = ({
     label={download.name}
     subheader={download.description}
     buttons={
-      <Stack direction="row" spacing={1.5} alignItems="center">
-        {version.decision !== 'approved' && (
-          <Chip
-            label={DOWNLOAD_VERSION_DECISION_LABELS[version.decision]}
-            size="small"
-            color={DOWNLOAD_VERSION_DECISION_CHIP_COLORS[version.decision]}
-            sx={{ fontWeight: 700 }}
-          />
-        )}
-        <DownloadVersionExportButton
-          downloadId={download.download_id}
-          downloadVersionId={version.download_version_id}
-          status={version.status}
+      version.decision !== 'approved' && (
+        <Chip
+          label={DOWNLOAD_VERSION_DECISION_LABELS[version.decision]}
+          size="small"
+          color={DOWNLOAD_VERSION_DECISION_CHIP_COLORS[version.decision]}
+          sx={{ fontWeight: 700 }}
         />
-      </Stack>
+      )
     }
     tabs={
       <Tabs value={activeTab} onChange={(_, value) => onTabChange(value)} aria-label="download version tabs">

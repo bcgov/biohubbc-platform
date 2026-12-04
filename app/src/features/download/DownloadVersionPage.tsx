@@ -4,6 +4,7 @@ import { skipToken, useQuery } from '@tanstack/react-query';
 import { LoadingGuard } from 'components/loading/LoadingGuard';
 import { SkeletonPage } from 'components/loading/SkeletonPage';
 import { ComponentSwitch } from 'components/switch/ComponentSwitch';
+import { DOWNLOAD_BUILD_POLL_INTERVAL_MS, DOWNLOAD_BUILD_POLL_TIMEOUT_MS } from 'constants/download';
 import { APIError } from 'hooks/api/useAxios';
 import { useApi } from 'hooks/useApi';
 import { useState } from 'react';
@@ -22,7 +23,10 @@ interface DownloadVersionPageProps {
 }
 
 /**
- * Detail page for one materialized version of a download.
+ * Detail page for one materialized version of a download, listing its features and its exports.
+ *
+ * A version that is still being built is checked again until it finishes or the checks time out, so its features
+ * and exports appear without a reload.
  *
  * @param {DownloadVersionPageProps} props - Base route used for the page's links and breadcrumbs.
  * @return {JSX.Element} The version detail page, loading state, or unavailable state.
@@ -31,6 +35,7 @@ export const DownloadVersionPage = ({ basePath }: DownloadVersionPageProps) => {
   const { downloadId, downloadVersionId } = useParams<{ downloadId: string; downloadVersionId: string }>();
   const api = useApi();
   const [activeTab, setActiveTab] = useState<DownloadVersionTab>('features');
+  const [pollUntil] = useState(() => Date.now() + DOWNLOAD_BUILD_POLL_TIMEOUT_MS);
   const downloadQuery = useQuery({
     queryKey: downloadQueryKeys.detail(downloadId ?? ''),
     queryFn:
@@ -41,7 +46,13 @@ export const DownloadVersionPage = ({ basePath }: DownloadVersionPageProps) => {
     queryFn:
       downloadId && downloadVersionId
         ? ({ signal }) => api.download.getDownloadVersion(downloadId, downloadVersionId, { signal })
-        : skipToken
+        : skipToken,
+    refetchInterval: (query) => {
+      const status = query.state.data?.status;
+      const isVersionBuilding = status === 'pending' || status === 'processing';
+
+      return isVersionBuilding && Date.now() < pollUntil ? DOWNLOAD_BUILD_POLL_INTERVAL_MS : false;
+    }
   });
 
   const download = downloadQuery.data;
@@ -58,7 +69,7 @@ export const DownloadVersionPage = ({ basePath }: DownloadVersionPageProps) => {
       <QueryErrorDialog error={versionQuery.error} label="download version" />
       <LoadingGuard
         isLoading={(downloadQuery.isFetching || versionQuery.isFetching) && (!download || !version)}
-        isLoadingFallback={<SkeletonPage />}>
+        isLoadingFallback={<SkeletonPage maxWidth="lg" />}>
         {download && version ? (
           <>
             <DownloadVersionPageHeader
@@ -84,6 +95,8 @@ export const DownloadVersionPage = ({ basePath }: DownloadVersionPageProps) => {
                     <DownloadVersionExportTable
                       downloadId={download.download_id}
                       downloadVersionId={version.download_version_id}
+                      versionStatus={version.status}
+                      pollUntil={pollUntil}
                     />
                   )
                 }}

@@ -16,6 +16,11 @@ const mockGetDownload = vi.fn();
 const mockListDownloadVersions = vi.fn();
 const mockGetDownloadVersionFeatureTypes = vi.fn();
 const mockCreateExport = vi.fn();
+const mockGetExport = vi.fn();
+const mockListDownloadVersionExports = vi.fn();
+
+const { mockTriggerIframeDownload } = vi.hoisted(() => ({ mockTriggerIframeDownload: vi.fn() }));
+vi.mock('utils/download', () => ({ triggerIframeDownload: mockTriggerIframeDownload }));
 
 vi.mock('hooks/useApi', () => ({
   useApi: () => ({
@@ -25,7 +30,9 @@ vi.mock('hooks/useApi', () => ({
     },
     downloadExport: {
       getDownloadVersionFeatureTypes: mockGetDownloadVersionFeatureTypes,
-      createExport: mockCreateExport
+      createExport: mockCreateExport,
+      getExport: mockGetExport,
+      listDownloadVersionExports: mockListDownloadVersionExports
     }
   })
 }));
@@ -96,11 +103,34 @@ describe('DownloadPage', () => {
     mockGetDownload.mockResolvedValue(makeDownload());
     mockListDownloadVersions.mockResolvedValue(makeVersionsResponse());
     mockGetDownloadVersionFeatureTypes.mockResolvedValue([{ feature_type: 'observation', columns: ['uuid'] }]);
-    mockCreateExport.mockResolvedValue({});
+    mockCreateExport.mockResolvedValue({ download_version_export_id: 'export-1', status: 'ready' });
+    mockListDownloadVersionExports.mockResolvedValue({
+      exports: [],
+      pagination: { total: 0, current_page: 1, last_page: 1 }
+    });
+    mockGetExport.mockResolvedValue({ status: 'ready', parts: [{ url: 'https://store.example/1' }] });
   });
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
+  });
+
+  it('enables Export for a version that is still being built once it is ready, without a reload', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mockListDownloadVersions.mockResolvedValueOnce(makeVersionsResponse([makeVersion({ status: 'processing' })]));
+    const { findByRole } = renderAt(`/download/${DOWNLOAD_ID}`);
+
+    expect(await findByRole('button', { name: 'Export' })).toBeDisabled();
+    expect(mockListDownloadVersionExports).not.toHaveBeenCalled();
+
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+
+    await waitFor(async () => expect(await findByRole('button', { name: 'Export' })).toBeEnabled());
+
+    // Built versions are not checked again.
+    await act(() => vi.advanceTimersByTimeAsync(15000));
+    expect(mockListDownloadVersions).toHaveBeenCalledTimes(2);
   });
 
   it('does not export a previous download version under the new download', async () => {
@@ -218,7 +248,7 @@ describe('DownloadPage', () => {
     );
   });
 
-  it('starts an export for the selected version without navigating the row', async () => {
+  it('exports and downloads the selected version without navigating the row', async () => {
     const { findByRole, queryByText } = renderAt(`/download/${DOWNLOAD_ID}`);
 
     fireEvent.click(await findByRole('button', { name: 'Export' }));
@@ -230,6 +260,7 @@ describe('DownloadPage', () => {
         expect.objectContaining({ feature_types: ['observation'] })
       );
     });
+    await waitFor(() => expect(mockTriggerIframeDownload).toHaveBeenCalledWith('https://store.example/1'));
     expect(queryByText('Version detail destination')).not.toBeInTheDocument();
   });
 

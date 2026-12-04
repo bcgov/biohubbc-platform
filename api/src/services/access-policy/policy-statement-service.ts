@@ -1,5 +1,5 @@
 import { IDBConnection } from '../../database/db';
-import { isUrnNarrowedToSubmissionOrFeature } from '../../database/urn-utils';
+import { isUrnNarrowedToSubmissionOrFeature, normalizeFeatureUrn } from '../../database/urn-utils';
 import { ApiConflictError, ApiValidationError } from '../../errors/api-error';
 import {
   CreatePolicyStatement,
@@ -235,7 +235,7 @@ export class PolicyStatementService extends DBService {
       (policyStatementData.policy_id !== undefined && policyStatementData.policy_id !== existingStatement.policy_id) ||
       (policyStatementData.effect !== undefined && policyStatementData.effect !== existingStatement.effect) ||
       (policyStatementData.submission_feature_urn !== undefined &&
-        policyStatementData.submission_feature_urn !== existingStatement.submission_feature_urn) ||
+        normalizeFeatureUrn(policyStatementData.submission_feature_urn) !== existingStatement.submission_feature_urn) ||
       policyStatementData.record_end_date !== undefined
     );
   }

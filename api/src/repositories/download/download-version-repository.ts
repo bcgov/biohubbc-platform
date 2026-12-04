@@ -17,7 +17,6 @@ import {
 } from '../../models/download-version';
 import { ApiPaginationOptions } from '../../zod-schema/pagination';
 import { BaseRepository } from '../base-repository';
-import { isSubmissionFeaturePublished } from '../sql-fragments';
 
 /**
  * A repository class for accessing download version data.
@@ -258,11 +257,9 @@ export class DownloadVersionRepository extends BaseRepository {
    * The bitmap is read once per query and the page is cut from it with `rb_select`, so only the
    * page's ids are expanded and the join to `submission_feature` (by primary key) is one page.
    *
-   * The list reads by id with the published predicate (`isSubmissionFeaturePublished`), as the
-   * ticket specifies. Every member of a built set was current when the set was stored, so
-   * published, and nothing clears a publication date, so the predicate excludes no member. No
-   * current, closure or security predicate is applied: a feature stays listed after it is
-   * superseded or secured. A version with no stored set returns no rows.
+   * The list reads by id with no current, closure, published or security predicate, so a page is
+   * never cut short and a feature stays listed after it is superseded or secured. A version with
+   * no stored set returns no rows.
    *
    * The order is always ascending `submission_feature_id` (the bitmap's own order); `sort` and
    * `order` in `pagination` are ignored.
@@ -294,9 +291,8 @@ export class DownloadVersionRepository extends BaseRepository {
       ))) AS page_feature(submission_feature_id)
       INNER JOIN submission_feature sf ON sf.submission_feature_id = page_feature.submission_feature_id
       INNER JOIN feature_type ft ON sf.feature_type_id = ft.feature_type_id
-      WHERE `.append(isSubmissionFeaturePublished('sf')).append(SQL`
       ORDER BY sf.submission_feature_id;
-    `);
+    `;
 
     const response = await this.connection.sql(sql, DownloadVersionFeature);
 

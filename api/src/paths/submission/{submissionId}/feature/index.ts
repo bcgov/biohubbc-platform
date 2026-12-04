@@ -1,21 +1,43 @@
 import { RequestHandler } from 'express';
 import { Operation } from 'express-openapi';
-import { getAPIUserDBConnection, getDBConnection } from '../../../../database/db';
+import { SYSTEM_ROLE } from '../../../../constants/roles';
+import { getDBConnection } from '../../../../database/db';
+import { SubmissionFeatureLifecycle } from '../../../../models/submission';
 import { defaultErrorResponses } from '../../../../openapi/schemas/http-responses';
-import { paginationRequestQueryParamSchema, paginationResponseSchema } from '../../../../openapi/schemas/pagination';
+import { paginationRequestQueryParamSchema } from '../../../../openapi/schemas/pagination';
+import {
+  featureTypeQueryParamSchema,
+  SubmissionFeatureListResponseSchema
+} from '../../../../openapi/schemas/submission';
+import { authorizeRequestHandler } from '../../../../request-handlers/security/authorization';
 import { SubmissionService } from '../../../../services/submission-service';
 import { getLogger } from '../../../../utils/logger';
-import { makePaginationOptionsFromRequest, makePaginationResponse } from '../../../../utils/pagination';
-import { getActiveSystemUserId } from '../../../../utils/system-user-context';
+import { makePaginationOptionsFromRequest } from '../../../../utils/pagination';
 
 const defaultLog = getLogger('paths/submission/{submissionId}/feature');
 
-export const GET: Operation = [getSubmissionFeatures()];
+export const GET: Operation = [
+  authorizeRequestHandler((req) => ({
+    or: [
+      {
+        discriminator: 'Team',
+        entity: 'submission',
+        submissionId: Number(req.params.submissionId)
+      },
+      {
+        discriminator: 'SystemRole',
+        validSystemRoles: [SYSTEM_ROLE.DATA_ADMINISTRATOR]
+      }
+    ]
+  })),
+  getSubmissionFeatures()
+];
 
 GET.apiDoc = {
-  description: 'Retrieves the submission features visible to the requesting user.',
+  description:
+    "Retrieves one page of the submission's published (approved) features. Unreviewed features are returned by the upload's feature list instead. Available to active members of the submission's team and to data and system administrators, regardless of the features' security.",
   tags: ['submission'],
-  security: [{ OptionalBearer: [] }],
+  security: [{ Bearer: [] }],
   parameters: [
     {
       description: 'Submission ID.',
@@ -24,42 +46,28 @@ GET.apiDoc = {
       schema: { type: 'integer', minimum: 1 },
       required: true
     },
-    ...paginationRequestQueryParamSchema
+    {
+      description:
+        'Lifecycle of the published features returned: current (not ended or superseded), superseded (ended or superseded), or all.',
+      in: 'query',
+      name: 'lifecycle',
+      required: false,
+      schema: { type: 'string', enum: ['current', 'superseded', 'all'], default: 'current' }
+    },
+    featureTypeQueryParamSchema,
+    ...paginationRequestQueryParamSchema.filter((parameter) => parameter.name !== 'sort'),
+    {
+      in: 'query',
+      name: 'sort',
+      schema: { type: 'string', enum: ['submission_feature_id', 'feature_type_name'] }
+    }
   ],
   responses: {
     200: {
-      description: 'A paginated list of visible submission features.',
+      description: "A paginated list of the submission's features.",
       content: {
         'application/json': {
-          schema: {
-            type: 'object',
-            required: ['features', 'pagination'],
-            additionalProperties: false,
-            properties: {
-              features: {
-                type: 'array',
-                items: {
-                  type: 'object',
-                  required: [
-                    'submission_id',
-                    'submission_feature_id',
-                    'feature_type_name',
-                    'feature_type_id',
-                    'secured'
-                  ],
-                  additionalProperties: false,
-                  properties: {
-                    submission_id: { type: 'integer', minimum: 1 },
-                    submission_feature_id: { type: 'integer', minimum: 1 },
-                    feature_type_name: { type: 'string' },
-                    feature_type_id: { type: 'integer', minimum: 1 },
-                    secured: { type: 'boolean' }
-                  }
-                }
-              },
-              pagination: paginationResponseSchema
-            }
-          }
+          schema: SubmissionFeatureListResponseSchema
         }
       }
     },
@@ -68,32 +76,31 @@ GET.apiDoc = {
 };
 
 /**
- * Retrieves paginated submission features visible to the requesting user.
+ * Retrieves one page of the submission's published features in the requested lifecycle, optionally of one feature type.
  *
  * @returns {RequestHandler}
  */
 export function getSubmissionFeatures(): RequestHandler {
   return async (req, res) => {
-    const connection = req.keycloak_token ? getDBConnection(req.keycloak_token) : getAPIUserDBConnection();
+    const connection = getDBConnection(req.keycloak_token!);
     const submissionId = Number(req.params.submissionId);
+    const lifecycle = (req.query.lifecycle ?? 'current') as SubmissionFeatureLifecycle;
+    const featureTypeName = req.query.feature_type as string | undefined;
     const paginationOptions = makePaginationOptionsFromRequest(req);
 
     try {
       await connection.open();
 
-      const systemUserId = await getActiveSystemUserId(connection);
       const submissionService = new SubmissionService(connection);
-      const [features, count] = await Promise.all([
-        submissionService.getSubmissionFeatures(submissionId, systemUserId, paginationOptions),
-        submissionService.getSubmissionFeaturesCount(submissionId, systemUserId)
-      ]);
+      const page = await submissionService.getSubmissionFeaturePage(
+        submissionId,
+        { lifecycle, featureTypeName },
+        paginationOptions
+      );
 
       await connection.commit();
 
-      return res.status(200).json({
-        features,
-        pagination: makePaginationResponse(count, paginationOptions)
-      });
+      return res.status(200).json(page);
     } catch (error) {
       defaultLog.error({ label: 'getSubmissionFeatures', message: 'error', error });
       await connection.rollback();

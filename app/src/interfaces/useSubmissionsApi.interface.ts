@@ -110,13 +110,6 @@ export type SubmissionSummary = Pick<
   regions: string[];
 };
 
-export type SubmissionRecordPublishedForPublic = Omit<SubmissionRecord, 'comment'> & {
-  security: SECURITY_APPLIED_STATUS;
-  root_feature_type_id: number;
-  root_feature_type_name: string;
-  root_feature_type_display_name: string;
-};
-
 export interface ISubmissionFeature {
   submission_id: number;
   uuid: string;
@@ -160,19 +153,28 @@ export interface IGetSubmissionGroupedFeatureResponse {
   features: SubmissionFeatureRecordWithTypeAndSecurity[];
 }
 
+/** One of a submission's features, identified by id and type, as its team's feature lists show it. */
 export type ISubmissionFeatureForReview = {
   submission_feature_id: number;
-  uuid: string;
   submission_id: number;
   feature_type_id: number;
   feature_type_name: string;
-  secured: boolean;
-  submission_feature_security_ids: number[];
 };
 
 export interface ISubmissionFeatureForReviewResponse {
   features: ISubmissionFeatureForReview[];
   pagination: ApiPaginationResponseParams;
+}
+
+/** Filters of a feature list, sent as query parameters. */
+export interface SubmissionFeatureListFilters {
+  /** Name of the only feature type returned; every type when omitted. */
+  feature_type?: string;
+}
+
+/** The feature types present in a submission's or an upload's feature list. */
+export interface SubmissionFeatureTypesResponse {
+  feature_types: { feature_type_name: string }[];
 }
 
 export interface IGetSubmissionsForUserResponse {
@@ -207,4 +209,18 @@ export interface ICreateSubmission {
   name: string;
   description: string;
   comment: string;
+}
+
+/** One of a submission's uploads, as its team sees it. */
+export interface ISubmissionUploadResponse {
+  submission_upload_id: string;
+  status: SubmissionUploadJobStatus;
+  decision: SubmissionUploadDecision;
+  create_date: string;
+}
+
+/** One page of a submission's uploads, as its team sees them. */
+export interface ISubmissionUploadsResponse {
+  uploads: ISubmissionUploadResponse[];
+  pagination: ApiPaginationResponseParams;
 }

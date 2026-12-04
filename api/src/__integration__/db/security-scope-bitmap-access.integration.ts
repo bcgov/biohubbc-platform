@@ -11,7 +11,6 @@
 //   - counts:           SearchFeatureRepository.countFeaturesByExpressionTree (broad, and with an expression)
 //   - feature page:     TeamAuthorizationRepository.isSubmissionFeatureAccessibleToUser
 //   - search summary:   SearchRepository.findFeatureSummary
-//   - submission list:  SubmissionRepository.getSubmissionFeatures
 //
 // pg-boss is not running in the make test-db environment, so the scope job publishers are stubbed.
 //
@@ -33,7 +32,6 @@ import { SecurityScopeRepository } from '../../repositories/authorization/securi
 import { TeamAuthorizationRepository } from '../../repositories/authorization/team-authorization-repository';
 import { SearchFeatureRepository } from '../../repositories/search-feature-repository';
 import { SearchRepository } from '../../repositories/search-repository';
-import { SubmissionRepository } from '../../repositories/submission-repository';
 import { PolicyService } from '../../services/access-policy/policy-service';
 import { SecurityScopeService } from '../../services/access-policy/security-scope-service';
 import { SubmissionFeatureClosureService } from '../../services/submission-feature-closure-service';
@@ -444,8 +442,8 @@ describe('Security scope bitmap access (integration)', function () {
   }
 
   /** The single-feature check behind the feature page. */
-  async function canOpen(caller: Caller, featureId: number, submissionId: number): Promise<boolean> {
-    return authRepo.isSubmissionFeatureAccessibleToUser(caller, featureId, submissionId);
+  async function canOpen(caller: Caller, featureId: number): Promise<boolean> {
+    return authRepo.isSubmissionFeatureAccessibleToUser(caller, featureId);
   }
 
   // ── AC1 ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -470,15 +468,14 @@ describe('Security scope bitmap access (integration)', function () {
     const countsAfter = await readCounts(submissionId, expression, userId);
 
     expect(searchAfter, 'search still returns A').to.include(featureA);
-    expect(await canOpen(userId, featureA, submissionId), "A's single-feature check").to.be.true;
+    expect(await canOpen(userId, featureA), "A's single-feature check").to.be.true;
 
     expect(searchAfter, 'search no longer returns B once its id is out of the bitmap').to.not.include(featureB);
     expect(countsAfter.broad, 'broad count is one lower once B is out of the bitmap').to.equal(countsBefore.broad - 1);
     expect(countsAfter.expression, 'expression count is one lower once B is out of the bitmap').to.equal(
       countsBefore.expression - 1
     );
-    expect(await canOpen(userId, featureB, submissionId), "B's single-feature check once out of the bitmap").to.be
-      .false;
+    expect(await canOpen(userId, featureB), "B's single-feature check once out of the bitmap").to.be.false;
   });
 
   // ── AC2 ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -504,10 +501,10 @@ describe('Security scope bitmap access (integration)', function () {
         });
 
         for (const featureId of unsecuredIds) {
-          expect(await canOpen(caller, featureId, submissionId), `unsecured feature ${featureId}`).to.be.true;
+          expect(await canOpen(caller, featureId), `unsecured feature ${featureId}`).to.be.true;
         }
         for (const featureId of securedIds) {
-          expect(await canOpen(caller, featureId, submissionId), `secured feature ${featureId}`).to.be.false;
+          expect(await canOpen(caller, featureId), `secured feature ${featureId}`).to.be.false;
         }
       });
     }
@@ -647,10 +644,10 @@ describe('Security scope bitmap access (integration)', function () {
 
     for (let i = 0; i < 10; i++) {
       const featureId = grantedIds[i * 100];
-      expect(await canOpen(userId, featureId, submissionId), `granted feature ${featureId}`).to.be.true;
+      expect(await canOpen(userId, featureId), `granted feature ${featureId}`).to.be.true;
     }
     for (const featureId of ungrantedIds) {
-      expect(await canOpen(userId, featureId, submissionId), `ungranted secured feature ${featureId}`).to.be.false;
+      expect(await canOpen(userId, featureId), `ungranted secured feature ${featureId}`).to.be.false;
     }
   });
 
@@ -681,7 +678,7 @@ describe('Security scope bitmap access (integration)', function () {
         broad: 2,
         expression: 2
       });
-      expect(await canOpen(userId, grantedId, submissionId), 'before: single-feature check').to.be.true;
+      expect(await canOpen(userId, grantedId), 'before: single-feature check').to.be.true;
 
       return counts;
     }
@@ -701,7 +698,7 @@ describe('Security scope bitmap access (integration)', function () {
       );
       expect(countsAfter.broad, 'after: broad count is one lower').to.equal(countsBefore.broad - 1);
       expect(countsAfter.expression, 'after: expression count is one lower').to.equal(countsBefore.expression - 1);
-      expect(await canOpen(userId, grantedId, submissionId), 'after: single-feature check').to.be.false;
+      expect(await canOpen(userId, grantedId), 'after: single-feature check').to.be.false;
     }
 
     it('AC6a: ending the team membership revokes on the next query', async () => {
@@ -773,24 +770,19 @@ describe('Security scope bitmap access (integration)', function () {
   // ── AC8 ──────────────────────────────────────────────────────────────────────────────────────────────
 
   it("AC8: stale ids don't bring feature pages back", async () => {
-    const { submissionId, supersededId, successorId, endedId, noClosureId, userId, scopeId } =
-      await seedUnavailableFeatures();
+    const { supersededId, successorId, endedId, noClosureId, userId, scopeId } = await seedUnavailableFeatures();
     await putInBitmap(scopeId, [supersededId, endedId, noClosureId]);
 
-    expect(await canOpen(userId, endedId, submissionId), 'the ended feature').to.be.false;
-    expect(await canOpen(userId, noClosureId, submissionId), 'the feature with no closure rows').to.be.false;
+    expect(await canOpen(userId, endedId), 'the ended feature').to.be.false;
+    expect(await canOpen(userId, noClosureId), 'the feature with no closure rows').to.be.false;
 
     expect(await bitmapHolds(scopeId, successorId), "fixture: the bitmap holds the successor's id").to.be.true;
-    expect(
-      await canOpen(userId, supersededId, submissionId),
-      "the superseded feature while its successor's id is in the bitmap"
-    ).to.be.true;
+    expect(await canOpen(userId, supersededId), "the superseded feature while its successor's id is in the bitmap").to
+      .be.true;
 
     await takeOutOfBitmap(scopeId, successorId);
-    expect(
-      await canOpen(userId, supersededId, submissionId),
-      "the superseded feature once its successor's id is out of the bitmap"
-    ).to.be.false;
+    expect(await canOpen(userId, supersededId), "the superseded feature once its successor's id is out of the bitmap")
+      .to.be.false;
   });
 
   // ── AC9 ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -824,16 +816,12 @@ describe('Security scope bitmap access (integration)', function () {
     expect(await anchorCount(scopeId, [featureId]), 'fixture: the feature is its own anchor').to.equal(1);
 
     const summaryRepo = new SearchRepository(connection);
-    const submissionRepo = new SubmissionRepository(connection);
-    const listedIds = async () =>
-      (await submissionRepo.getSubmissionFeatures(submissionId, userId)).map((row) => row.submission_feature_id);
 
-    // Control: with the self-loop present the feature is in all three.
+    // Control: with the self-loop present the feature is in both.
     expect(await summaryRepo.findFeatureSummary({ keyword }, userId), 'control: search summary').to.deep.equal([
       { feature_type_name: FEATURE_TYPE, total: 1 }
     ]);
-    expect(await listedIds(), 'control: submission feature list').to.include(featureId);
-    expect(await canOpen(userId, featureId, submissionId), 'control: single-feature check').to.be.true;
+    expect(await canOpen(userId, featureId), 'control: single-feature check').to.be.true;
 
     // Delete only its self-loop row; the bitmap stays as built.
     const deleted = await connection.sql(SQL`
@@ -848,8 +836,7 @@ describe('Security scope bitmap access (integration)', function () {
       await summaryRepo.findFeatureSummary({ keyword }, userId),
       'search summary without the self-loop'
     ).to.deep.equal([]);
-    expect(await listedIds(), 'submission feature list without the self-loop').to.not.include(featureId);
-    expect(await canOpen(userId, featureId, submissionId), 'single-feature check without the self-loop').to.be.false;
+    expect(await canOpen(userId, featureId), 'single-feature check without the self-loop').to.be.false;
   });
 
   // ── AC10 ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -866,8 +853,8 @@ describe('Security scope bitmap access (integration)', function () {
     // Every call resolves without error (a rejection fails the test here).
     const returned = await searchIds(submissionId, userId);
     const counts = await readCounts(submissionId, expression, userId);
-    const openA = await canOpen(userId, featureA, submissionId);
-    const openB = await canOpen(userId, featureB, submissionId);
+    const openA = await canOpen(userId, featureA);
+    const openB = await canOpen(userId, featureB);
 
     expect(returned, 'search returns exactly the unsecured features under a NULL bitmap').to.have.members(unsecuredIds);
     expect(counts, 'neither secured feature is counted under a NULL bitmap').to.deep.equal({
@@ -929,20 +916,17 @@ describe('Security scope bitmap access (integration)', function () {
     ];
 
     for (const { name, featureId } of olderVersions) {
-      expect(await canOpen(holderId, featureId, submissionId), `${name}, scope holder, C in the bitmap`).to.be.true;
-      expect(await canOpen(outsiderId, featureId, submissionId), `${name}, user in no team, C in the bitmap`).to.be
-        .false;
-      expect(await canOpen(null, featureId, submissionId), `${name}, anonymous, C in the bitmap`).to.be.false;
+      expect(await canOpen(holderId, featureId), `${name}, scope holder, C in the bitmap`).to.be.true;
+      expect(await canOpen(outsiderId, featureId), `${name}, user in no team, C in the bitmap`).to.be.false;
+      expect(await canOpen(null, featureId), `${name}, anonymous, C in the bitmap`).to.be.false;
     }
 
     await takeOutOfBitmap(scopeId, versionC);
 
     for (const { name, featureId } of olderVersions) {
-      expect(await canOpen(holderId, featureId, submissionId), `${name}, scope holder, C out of the bitmap`).to.be
-        .false;
-      expect(await canOpen(outsiderId, featureId, submissionId), `${name}, user in no team, C out of the bitmap`).to.be
-        .false;
-      expect(await canOpen(null, featureId, submissionId), `${name}, anonymous, C out of the bitmap`).to.be.false;
+      expect(await canOpen(holderId, featureId), `${name}, scope holder, C out of the bitmap`).to.be.false;
+      expect(await canOpen(outsiderId, featureId), `${name}, user in no team, C out of the bitmap`).to.be.false;
+      expect(await canOpen(null, featureId), `${name}, anonymous, C out of the bitmap`).to.be.false;
     }
   });
 });

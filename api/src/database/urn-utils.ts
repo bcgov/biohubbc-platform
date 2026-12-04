@@ -1,3 +1,4 @@
+import { normalizeCase } from '../utils/normalize';
 import { FeatureUrn } from './urn-utils.interface';
 
 /**
@@ -36,4 +37,21 @@ export const isUrnNarrowedToSubmissionOrFeature = (urn: string): boolean => {
   const { submissionId, submissionFeatureId } = parseFeatureUrn(urn);
 
   return submissionId !== '*' || submissionFeatureId !== '*';
+};
+
+/**
+ * Normalize the feature type segment of a submission feature URN, so it matches the stored feature type name.
+ *
+ * Feature type names are stored trimmed and lowercase, so `urn:*:Telemetry:*` and `urn:*:telemetry:*` name the same
+ * scope. The submission and feature segments, and a `*` feature type, are kept as given.
+ *
+ * Format: "urn:<submissionId>:<featureTypeName>:<submissionFeatureId>"
+ *
+ * @param {string} urn - The submission feature URN to normalize
+ * @return {string} - The URN with its feature type segment trimmed and lowercased
+ */
+export const normalizeFeatureUrn = (urn: string): string => {
+  const { submissionId, featureTypeName, submissionFeatureId } = parseFeatureUrn(urn);
+
+  return `urn:${submissionId}:${normalizeCase(featureTypeName)}:${submissionFeatureId}`;
 };
