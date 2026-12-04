@@ -74,6 +74,25 @@ export interface DownloadVersionListResponse {
 }
 
 /**
+ * One feature of a download version, as listed by
+ * GET /api/download/:downloadId/version/:downloadVersionId/features.
+ */
+export interface DownloadVersionFeature {
+  submission_feature_id: number;
+  uuid: string;
+  submission_id: number;
+  feature_type_name: string;
+}
+
+/**
+ * One page of a download version's features, in ascending `submission_feature_id`.
+ */
+export interface DownloadVersionFeatureListResponse {
+  features: DownloadVersionFeature[];
+  pagination: ApiPaginationResponseParams;
+}
+
+/**
  * Body for POST /api/download.
  *
  * `expression` is nullable. `null` means materialize the full visible graph.

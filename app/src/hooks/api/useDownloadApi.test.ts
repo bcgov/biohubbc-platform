@@ -6,6 +6,7 @@ import {
   DownloadDetail,
   DownloadListResponse,
   DownloadVersion,
+  DownloadVersionFeatureListResponse,
   DownloadVersionListResponse
 } from 'interfaces/useDownloadApi.interface';
 import { useDownloadApi } from './useDownloadApi';
@@ -207,6 +208,34 @@ describe('useDownloadApi', () => {
 
       expect(result).toEqual(mockResponse);
       expect(mock.history.get[0].url).toBe(`/api/download/${downloadId}/version/${downloadVersionId}`);
+    });
+  });
+
+  describe('listDownloadVersionFeatures', () => {
+    it('should send GET to the version features resource with only page and limit', async () => {
+      const downloadId = '550e8400-e29b-41d4-a716-446655440099';
+      const downloadVersionId = '660e8400-e29b-41d4-a716-446655440099';
+      const mockResponse: DownloadVersionFeatureListResponse = {
+        features: [
+          {
+            submission_feature_id: 7,
+            uuid: '770e8400-e29b-41d4-a716-446655440099',
+            submission_id: 3,
+            feature_type_name: 'observation'
+          }
+        ],
+        pagination: { total: 1, per_page: 10, current_page: 2, last_page: 1 }
+      };
+
+      mock.onGet(`/api/download/${downloadId}/version/${downloadVersionId}/features`).reply(200, mockResponse);
+
+      const result = await useDownloadApi(axios).listDownloadVersionFeatures(downloadId, downloadVersionId, {
+        page: 2,
+        limit: 10
+      });
+
+      expect(result).toEqual(mockResponse);
+      expect(mock.history.get[0].params).toEqual({ page: 2, limit: 10 });
     });
   });
 });

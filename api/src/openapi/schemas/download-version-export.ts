@@ -238,6 +238,34 @@ export const DownloadVersionListResponseSchema: OpenAPIV3.SchemaObject = {
 };
 
 /**
+ * Response schema for `GET /api/download/:downloadId/version/:downloadVersionId/features`.
+ *
+ * Each item mirrors `DownloadVersionFeature` (the model).
+ */
+export const DownloadVersionFeatureListResponseSchema: OpenAPIV3.SchemaObject = {
+  type: 'object',
+  required: ['features', 'pagination'],
+  additionalProperties: false,
+  properties: {
+    features: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['submission_feature_id', 'uuid', 'submission_id', 'feature_type_name'],
+        additionalProperties: false,
+        properties: {
+          submission_feature_id: { type: 'integer' },
+          uuid: { type: 'string', format: 'uuid' },
+          submission_id: { type: 'integer' },
+          feature_type_name: { type: 'string' }
+        }
+      }
+    },
+    pagination: paginationResponseSchema
+  }
+};
+
+/**
  * Response schema for the detail endpoint. Adds `parts[]` populated only when
  * `status === 'ready'`; all other statuses return an empty array so clients
  * don't accidentally attempt to download from stale URLs.

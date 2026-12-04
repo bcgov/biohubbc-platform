@@ -10,7 +10,12 @@ import {
   DownloadListRecord,
   DownloadParquetPart
 } from '../../models/download';
-import { DownloadVersionRecord, DownloadVersionStatusRecord } from '../../models/download-version';
+import { DownloadStatusEnum } from '../../models/download-status';
+import {
+  DownloadVersionFeature,
+  DownloadVersionRecord,
+  DownloadVersionStatusRecord
+} from '../../models/download-version';
 import { DownloadVersionExportListRow } from '../../models/download-version-export';
 import { ExpressionTree } from '../../models/expression-tree';
 import { publishProcessDownloadJob } from '../../queue/publisher';
@@ -332,6 +337,44 @@ export class DownloadService extends DBService {
     }
 
     return version;
+  }
+
+  /**
+   * List one page of the features of a download version, cut from the feature set stored when it
+   * was built. The count is the version's `feature_count`, so the set is read once per page. The list is fixed at build time and does not move when features are later superseded
+   * or secured.
+   *
+   * Does not enforce authorization — the route's `Download` authorization does. The order is always
+   * ascending `submission_feature_id`; `sort` and `order` in `pagination` are ignored.
+   *
+   * @param {string} downloadId - The parent download ID.
+   * @param {string} downloadVersionId - The download version ID.
+   * @param {ApiPaginationOptions} pagination - The page and page size.
+   * @return {Promise<{ features: DownloadVersionFeature[]; count: number }>} The page and the set's size.
+   * @throws {ApiNotFoundError} When the download version does not exist.
+   * @throws {HTTP404} When the download version does not belong to the parent download.
+   * @throws {HTTP409} When the download version is not ready, or was built before feature sets were stored.
+   * @memberof DownloadService
+   */
+  async listDownloadVersionFeatures(
+    downloadId: string,
+    downloadVersionId: string,
+    pagination: ApiPaginationOptions
+  ): Promise<{ features: DownloadVersionFeature[]; count: number }> {
+    const version = await this.getDownloadVersion(downloadId, downloadVersionId);
+
+    if (version.status !== DownloadStatusEnum.READY) {
+      throw new HTTP409('Download version is not ready — cannot list features');
+    }
+
+    if (!(await this.downloadVersionRepository.hasDownloadVersionFeatureSet(downloadVersionId))) {
+      throw new HTTP409('Download version was built before its feature list was recorded — cannot list features');
+    }
+
+    const features = await this.downloadVersionRepository.listDownloadVersionFeatures(downloadVersionId, pagination);
+
+    // The build sets feature_count from the stored set when it marks the version ready.
+    return { features, count: version.feature_count ?? 0 };
   }
 
   /**
