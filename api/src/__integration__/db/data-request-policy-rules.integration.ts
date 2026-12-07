@@ -3,13 +3,14 @@
 //   - A request approved before requests were fulfilled through downloads still has a `team_policy`
 //     row. When it leaves `approved` its search grant is withdrawn for good: the row is ended, so
 //     approving it again grants nothing in search and stages a release.
-//   - A download applies allow statements only, so a policy a download owns cannot hold a deny
+//   - A release applies allow statements only, so a data request's policy cannot hold a deny
 //     statement.
 //   - A request created before that rule can already hold a deny statement. A release would not
 //     apply it, so the request cannot be approved until the statement is removed.
-//   - A download applies a statement by feature type and expression only, so a policy a download
-//     owns cannot hold a statement whose URN names a submission or a feature, and a request that
-//     already holds one cannot be approved until the statement is removed.
+//   - A release applies a statement by feature type and expression only, so a data request's
+//     policy cannot hold a statement whose URN names a submission or a feature, and a request that
+//     already holds one cannot be approved until the statement is removed. The policy of a
+//     download that is not a data request's is not held to either rule.
 //   - A request's team receives data through a release, so a request's policy cannot be linked to a
 //     team through the service.
 //
@@ -246,7 +247,7 @@ describe('Data request policy rules (integration)', function () {
 
   // ── Deny statements ──────────────────────────────────────────────────
 
-  describe('a deny statement on a policy a download owns', () => {
+  describe('a deny statement on a data request’s policy', () => {
     it('is refused with a 409 when created on a data request’s policy, and no row is written', async () => {
       const dataRequest = await createRequest();
       const before = await statements(dataRequest.policy_id);
@@ -306,10 +307,10 @@ describe('Data request policy rules (integration)', function () {
       ).to.have.members(['urn:*:survey:*', 'urn:*:telemetry:*']);
     });
 
-    it('is still created on a policy no download owns', async () => {
+    it('is still created on a policy no data request owns', async () => {
       // A request exists alongside, so the guard's answer is this policy's own.
       await createRequest();
-      const policyId = await createPolicy(connection, `dr-rules-no-download-${randomUUID().slice(0, 8)}`, 'requested');
+      const policyId = await createPolicy(connection, `dr-rules-no-request-${randomUUID().slice(0, 8)}`, 'requested');
 
       const created = await new PolicyStatementService(connection).createPolicyStatement({
         policy_id: policyId,
@@ -374,7 +375,7 @@ describe('Data request policy rules (integration)', function () {
 
   // ── Statements narrowed to a submission or a feature ─────────────────
 
-  describe('a statement narrowed to a submission or a feature on a policy a download owns', () => {
+  describe('a statement narrowed to a submission or a feature on a data request’s policy', () => {
     /** How many statement rows, active or ended, a policy has. */
     async function countStatementRows(policyId: string): Promise<number> {
       const result = await connection.sql(SQL`
@@ -464,11 +465,11 @@ describe('Data request policy rules (integration)', function () {
       ).to.have.members(['urn:*:survey:*', 'urn:*:telemetry:*']);
     });
 
-    it('is still created on a policy no download owns', async () => {
+    it('is still created on a policy no data request owns', async () => {
       // A request exists alongside, so the guard's answer is this policy's own.
       await createRequest();
       const submissionId = await createTestSubmission(connection);
-      const policyId = await createPolicy(connection, `dr-rules-no-download-${randomUUID().slice(0, 8)}`, 'requested');
+      const policyId = await createPolicy(connection, `dr-rules-no-request-${randomUUID().slice(0, 8)}`, 'requested');
 
       const created = await new PolicyStatementService(connection).createPolicyStatement({
         policy_id: policyId,
@@ -480,6 +481,32 @@ describe('Data request policy rules (integration)', function () {
       expect((await statements(policyId)).map((statement) => statement.policy_statement_id)).to.deep.equal([
         created.policy_statement_id
       ]);
+    });
+
+    it('is still saved on the policy of a download that is not a data request’s, as the statement dialog saves it', async () => {
+      // A submission download's policy: one statement naming its submission, owned by a download.
+      await createRequest();
+      const submissionId = await createTestSubmission(connection);
+      const policyId = await createPolicy(connection, `dr-rules-download-${randomUUID().slice(0, 8)}`, 'approved');
+      const statementService = new PolicyStatementService(connection);
+      const created = await statementService.createPolicyStatement({
+        policy_id: policyId,
+        effect: PolicyEffect.ALLOW,
+        submission_feature_urn: `urn:${submissionId}:*:*`
+      });
+      await new DownloadService(connection).createDownload({
+        policyId,
+        format: 'parquet',
+        requestedBy: connection.systemUserId()
+      });
+
+      // The dialog resubmits the effect and URN with every save.
+      const saved = await statementService.updatePolicyStatement(created.policy_statement_id, {
+        effect: PolicyEffect.ALLOW,
+        submission_feature_urn: `urn:${submissionId}:*:*`
+      });
+
+      expect(saved.submission_feature_urn).to.equal(`urn:${submissionId}:*:*`);
     });
   });
 

@@ -435,6 +435,10 @@ export class DataRequestService extends DBService {
    * on the request's ticket; its insert and the publish of its build job ride the caller's
    * transaction. No other move stages a release, and none changes a release already staged.
    *
+   * A request is approved from `reviewed` only. Approving one that is `requested` or `denied` is
+   * refused, so a page that is out of date cannot show a request as approved with no release, or
+   * overturn another administrator's denial. Approving an approved request changes nothing.
+   *
    * Approving grants nothing in search: nothing links a request's policy to a team. A request
    * approved before requests were fulfilled through downloads still has such a link and the search
    * grant it gave. When it leaves `approved` the grant is withdrawn and the link is ended, so a
@@ -450,8 +454,9 @@ export class DataRequestService extends DBService {
    * @param {PolicyStatus} status - The status to set. The status route accepts `reviewed`, `approved` and `denied`.
    * @return {Promise<DataRequest>} The data request with the status set.
    * @throws {ApiNotFoundError} If no active data request exists for the ID.
-   * @throws {ApiConflictError} If the move would stage a release and the policy has a deny statement, or a
-   *   statement whose URN names a submission or a feature.
+   * @throws {ApiConflictError} If the request is being approved and is `requested` or `denied`, or if the move
+   *   would stage a release and the policy has a deny statement, or a statement whose URN names a submission or
+   *   a feature.
    * @memberof DataRequestService
    */
   async updateDataRequestStatus(dataRequestId: string, status: PolicyStatus): Promise<DataRequest> {
@@ -459,6 +464,13 @@ export class DataRequestService extends DBService {
 
     const current = await this.policyService.getPolicyWithLock(dataRequest.policy_id);
     const stagesRelease = current.status === 'reviewed' && status === 'approved';
+
+    if (status === 'approved' && current.status !== 'reviewed' && current.status !== 'approved') {
+      throw new ApiConflictError('A data request can be approved only after it is reviewed.', [
+        'DataRequestService->updateDataRequestStatus',
+        { dataRequestId, currentStatus: current.status }
+      ]);
+    }
 
     if (stagesRelease) {
       await this.assertPolicyStatementsApplyToRelease(dataRequest.policy_id);

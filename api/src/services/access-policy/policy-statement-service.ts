@@ -17,11 +17,11 @@ import { PolicyExpressionRepository } from '../../repositories/policy-expression
 import { DBService } from '../db-service';
 import { SecurityScopeService } from './security-scope-service';
 
-const DENY_STATEMENT_ON_DOWNLOAD_POLICY_MESSAGE =
-  "A download's policy cannot have a deny statement. Narrow it with allow statements and expressions.";
+const DENY_STATEMENT_ON_DATA_REQUEST_POLICY_MESSAGE =
+  "A data request's policy cannot have a deny statement. Narrow it with allow statements and expressions.";
 
-const NARROWED_STATEMENT_ON_DOWNLOAD_POLICY_MESSAGE =
-  "A download's policy applies statements by feature type only. Use urn:*:<feature type>:* and narrow it with an expression.";
+const NARROWED_STATEMENT_ON_DATA_REQUEST_POLICY_MESSAGE =
+  "A data request's policy applies statements by feature type only. Use urn:*:<feature type>:* and narrow it with an expression.";
 
 export class PolicyStatementService extends DBService {
   policyStatementRepository: PolicyStatementRepository;
@@ -48,22 +48,22 @@ export class PolicyStatementService extends DBService {
    * access.
    *
    * A deny statement, and a statement whose URN names a submission or a feature, are refused on a
-   * policy a download owns: a download applies allow statements only, by feature type and
-   * expression.
+   * data request's policy: its release is built with no requester access filter and applies allow
+   * statements only, by feature type and expression.
    *
    * @param {CreatePolicyStatement} policyStatementData - Data required to create a new policy statement.
    * @return {Promise<PolicyStatement>} - The created policy statement record.
-   * @throws {ApiConflictError} When a download owns the policy and the effect is deny, or the URN
+   * @throws {ApiConflictError} When a data request owns the policy and the effect is deny, or the URN
    *   has a submission or feature part other than `*`.
    * @memberof PolicyStatementService
    */
   async createPolicyStatement(policyStatementData: CreatePolicyStatement): Promise<PolicyStatement> {
-    const downloadRefusalMessage = this.getDownloadRefusalMessage(
+    const dataRequestRefusalMessage = this.getDataRequestRefusalMessage(
       policyStatementData.effect,
       policyStatementData.submission_feature_urn
     );
-    if (downloadRefusalMessage) {
-      await this.assertPolicyNotOwnedByDownload(policyStatementData.policy_id, downloadRefusalMessage);
+    if (dataRequestRefusalMessage) {
+      await this.assertPolicyNotOwnedByDataRequest(policyStatementData.policy_id, dataRequestRefusalMessage);
     }
 
     if (policyStatementData.policy_expression_id) {
@@ -136,14 +136,14 @@ export class PolicyStatementService extends DBService {
    * refreshed. Scope anchors are retained as reusable cache rows.
    *
    * An update that sets the effect to deny, or sets a URN that names a submission or a feature, is
-   * refused on a policy a download owns: a download applies allow statements only, by feature type
+   * refused on a data request's policy: its release applies allow statements only, by feature type
    * and expression. An update that includes neither the effect nor the URN is not refused,
    * whatever is stored.
    *
    * @param {string} policyStatementId - The ID of the policy statement to update.
    * @param {UpdatePolicyStatement} policyStatementData - Partial data to update the policy statement record.
    * @return {Promise<PolicyStatement>} - The updated policy statement record.
-   * @throws {ApiConflictError} When a download owns the policy and the update sets the effect to
+   * @throws {ApiConflictError} When a data request owns the policy and the update sets the effect to
    *   deny, or sets a URN with a submission or feature part other than `*`.
    * @memberof PolicyStatementService
    */
@@ -156,12 +156,12 @@ export class PolicyStatementService extends DBService {
     const scopeFieldsChanged = this.hasScopeDefiningStatementChange(existingStatement, policyStatementData);
     const targetPolicyId = policyStatementData.policy_id ?? existingStatement.policy_id;
 
-    const downloadRefusalMessage = this.getDownloadRefusalMessage(
+    const dataRequestRefusalMessage = this.getDataRequestRefusalMessage(
       policyStatementData.effect,
       policyStatementData.submission_feature_urn
     );
-    if (downloadRefusalMessage) {
-      await this.assertPolicyNotOwnedByDownload(targetPolicyId, downloadRefusalMessage);
+    if (dataRequestRefusalMessage) {
+      await this.assertPolicyNotOwnedByDataRequest(targetPolicyId, dataRequestRefusalMessage);
     }
 
     if (policyStatementData.policy_expression_id) {
@@ -257,52 +257,54 @@ export class PolicyStatementService extends DBService {
   }
 
   /**
-   * The reason a download could not apply a statement with the given effect and URN, or null when
-   * it could.
+   * The reason a data request's release could not apply a statement with the given effect and URN,
+   * or null when it could.
    *
-   * A download is built from its policy's allow statements only, by feature type and expression.
-   * A deny statement, or a URN that names a submission or a feature, would be stored and shown
-   * but not applied, so the data it was meant to keep out would still be in the download.
+   * A release is built from the request's policy with no requester access filter, from allow
+   * statements only, by feature type and expression. A deny statement, or a URN that names a
+   * submission or a feature, would be stored and shown but not applied, so the data it was meant
+   * to keep out would still be in the release. Other downloads keep the requester's access filter,
+   * and a submission download's own statement names its submission, so they are not refused.
    *
    * @private
    * @param {PolicyEffect} [effect] - The statement's effect, when the write sets it.
    * @param {string} [submissionFeatureUrn] - The statement's URN, when the write sets it.
-   * @return {string | null} The refusal message, or null when a download applies the statement.
+   * @return {string | null} The refusal message, or null when a release applies the statement.
    * @memberof PolicyStatementService
    */
-  private getDownloadRefusalMessage(effect?: PolicyEffect, submissionFeatureUrn?: string): string | null {
+  private getDataRequestRefusalMessage(effect?: PolicyEffect, submissionFeatureUrn?: string): string | null {
     if (effect === PolicyEffect.DENY) {
-      return DENY_STATEMENT_ON_DOWNLOAD_POLICY_MESSAGE;
+      return DENY_STATEMENT_ON_DATA_REQUEST_POLICY_MESSAGE;
     }
 
     if (submissionFeatureUrn !== undefined && isUrnNarrowedToSubmissionOrFeature(submissionFeatureUrn)) {
-      return NARROWED_STATEMENT_ON_DOWNLOAD_POLICY_MESSAGE;
+      return NARROWED_STATEMENT_ON_DATA_REQUEST_POLICY_MESSAGE;
     }
 
     return null;
   }
 
   /**
-   * Assert that no download owns a policy, before a statement a download cannot apply is stored
-   * on it.
+   * Assert that no data request owns a policy, before a statement its release cannot apply is
+   * stored on it.
    *
    * @private
    * @param {string} policyId - Policy UUID the statement would belong to.
-   * @param {string} message - Why a download cannot apply the statement, shown to the caller.
+   * @param {string} message - Why a release cannot apply the statement, shown to the caller.
    * @return {Promise<void>}
-   * @throws {ApiConflictError} When a download owns the policy.
+   * @throws {ApiConflictError} When a data request owns the policy.
    * @memberof PolicyStatementService
    */
-  private async assertPolicyNotOwnedByDownload(policyId: string, message: string): Promise<void> {
-    const download = await this.policyRepository.findPolicyDownload(policyId);
+  private async assertPolicyNotOwnedByDataRequest(policyId: string, message: string): Promise<void> {
+    const dataRequest = await this.policyRepository.findPolicyDataRequest(policyId);
 
-    if (!download) {
+    if (!dataRequest) {
       return;
     }
 
     throw new ApiConflictError(message, [
-      'PolicyStatementService->assertPolicyNotOwnedByDownload',
-      { policyId, downloadId: download.download_id }
+      'PolicyStatementService->assertPolicyNotOwnedByDataRequest',
+      { policyId, dataRequestId: dataRequest.data_request_id }
     ]);
   }
 

@@ -30,9 +30,3 @@ export const PolicyDataRequest = z.object({
   data_request_id: z.guid()
 });
 export type PolicyDataRequest = z.infer<typeof PolicyDataRequest>;
-
-// The download that owns a policy. A policy is owned by at most one: `download.policy_id` is unique.
-export const PolicyDownload = z.object({
-  download_id: z.guid()
-});
-export type PolicyDownload = z.infer<typeof PolicyDownload>;

@@ -513,15 +513,28 @@ describe('Data request status (integration)', function () {
       expect(read.status).to.equal('approved');
     });
 
-    it('AC5 — approving stages one pending release: requested -> approved adds no release and publishes no job', async () => {
-      const dataRequest = await createRequest();
+    for (const currentStatus of ['requested', 'denied'] as const) {
+      it(`AC5 — approving stages one pending release: ${currentStatus} -> approved is refused, adds no release and publishes no job`, async () => {
+        const dataRequest = await createRequest();
+        if (currentStatus === 'denied') {
+          await moveStatus(dataRequest.data_request_id, 'denied');
+        }
 
-      await moveStatusAllowingRefusal(dataRequest.data_request_id, 'approved');
+        let refusal: unknown;
+        try {
+          await moveStatus(dataRequest.data_request_id, 'approved');
+        } catch (error) {
+          refusal = error;
+        }
 
-      expect(await releasesOnTicket(dataRequest.ticket_id)).to.deep.equal([]);
-      expect(await versionIds(dataRequest.download_id)).to.deep.equal([]);
-      expect(publishDownloadJobStub.callCount).to.equal(0);
-    });
+        expect(ensureHTTPError(refusal).status).to.equal(409);
+        const read = await new DataRequestService(connection).getDataRequestById(dataRequest.data_request_id);
+        expect(read.status).to.equal(currentStatus);
+        expect(await releasesOnTicket(dataRequest.ticket_id)).to.deep.equal([]);
+        expect(await versionIds(dataRequest.download_id)).to.deep.equal([]);
+        expect(publishDownloadJobStub.callCount).to.equal(0);
+      });
+    }
   });
 
   // ── AC6 ──────────────────────────────────────────────────────────────

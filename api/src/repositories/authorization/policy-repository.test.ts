@@ -169,31 +169,6 @@ describe('PolicyRepository', () => {
     });
   });
 
-  describe('findPolicyDownload', () => {
-    it('finds the active download that owns the policy', async () => {
-      const row = { download_id: 'a1b2c3d4-e5f6-7890-abcd-ef1234567890' };
-      const sqlStub = sinon.stub().resolves(mockQueryResult([row], 1));
-      const repository = new PolicyRepository(getMockDBConnection({ sql: sqlStub }));
-
-      const result = await repository.findPolicyDownload('1');
-
-      expect(result).to.equal(row);
-
-      const sqlText: string = sqlStub.firstCall.args[0].text.replace(/\s+/g, ' ');
-      expect(sqlText).to.include('SELECT download_id FROM download');
-      expect(sqlText).to.include('policy_id = $1');
-      expect(sqlText).to.include('record_end_date IS NULL');
-      expect(sqlStub.firstCall.args[0].values).to.eql(['1']);
-    });
-
-    it('returns null when no download owns the policy', async () => {
-      const sqlStub = sinon.stub().resolves(mockQueryResult([], 0));
-      const repository = new PolicyRepository(getMockDBConnection({ sql: sqlStub }));
-
-      expect(await repository.findPolicyDownload('1')).to.be.null;
-    });
-  });
-
   describe('getPolicies', () => {
     it('returns multiple policies', async () => {
       const mockRows = [

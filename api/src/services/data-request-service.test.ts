@@ -1260,10 +1260,28 @@ describe('DataRequestService', () => {
       expect(rerunStub).to.have.been.calledOnce;
     });
 
+    for (const currentStatus of ['requested', 'denied'] as const) {
+      it(`${currentStatus} -> approved is refused before anything is written`, async () => {
+        const { lockStub, updateStatusStub, getTeamsStub, rerunStub } = stubStatusChange(currentStatus, 'approved');
+        const service = new DataRequestService(getMockDBConnection());
+
+        try {
+          await service.updateDataRequestStatus(mockDataRequest.data_request_id, 'approved');
+          expect.fail();
+        } catch (error) {
+          expect(error).to.be.instanceOf(ApiConflictError);
+        }
+
+        expect(lockStub).to.have.been.calledOnceWithExactly(mockDataRequest.policy_id);
+        expect(updateStatusStub).not.to.have.been.called;
+        expect(getTeamsStub).not.to.have.been.called;
+        expect(rerunStub).not.to.have.been.called;
+      });
+    }
+
     const movesThatStageNothing: [PolicyStatus, PolicyStatus][] = [
       ['requested', 'reviewed'],
-      ['requested', 'approved'],
-      ['denied', 'approved'],
+      ['denied', 'reviewed'],
       ['approved', 'approved'],
       ['reviewed', 'denied'],
       ['reviewed', 'reviewed'],
@@ -1316,7 +1334,6 @@ describe('DataRequestService', () => {
     const movesThatKeepTeamLinks: [PolicyStatus, PolicyStatus][] = [
       ['requested', 'reviewed'],
       ['reviewed', 'approved'],
-      ['denied', 'approved'],
       ['approved', 'approved'],
       ['reviewed', 'denied']
     ];

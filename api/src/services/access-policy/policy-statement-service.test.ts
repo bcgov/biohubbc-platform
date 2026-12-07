@@ -40,10 +40,10 @@ describe('PolicyStatementService', () => {
   });
 
   const DENY_REFUSAL =
-    "A download's policy cannot have a deny statement. Narrow it with allow statements and expressions.";
-  const policyDownload = { download_id: '66666666-6666-6666-6666-666666666666' };
+    "A data request's policy cannot have a deny statement. Narrow it with allow statements and expressions.";
+  const policyDataRequest = { data_request_id: '66666666-6666-6666-6666-666666666666' };
 
-  describe('deny statements on a policy a download owns', () => {
+  describe('deny statements on a data request’s policy', () => {
     const policyId = '22222222-2222-2222-2222-222222222222';
     const statementOf = (effect: PolicyEffect): PolicyStatement => ({
       policy_statement_id: '11111111-1111-1111-1111-111111111111',
@@ -55,7 +55,9 @@ describe('PolicyStatementService', () => {
     });
 
     it('createPolicyStatement refuses a deny statement before anything is written', async () => {
-      const findDownloadStub = sinon.stub(PolicyRepository.prototype, 'findPolicyDownload').resolves(policyDownload);
+      const findDataRequestStub = sinon
+        .stub(PolicyRepository.prototype, 'findPolicyDataRequest')
+        .resolves(policyDataRequest);
       const insertStub = sinon.stub(PolicyStatementRepository.prototype, 'insertPolicyStatement');
       const refreshStub = sinon.stub(SecurityScopeService.prototype, 'refreshAccessForPolicy');
 
@@ -71,13 +73,13 @@ describe('PolicyStatementService', () => {
         expect((error as ApiConflictError).message).to.equal(DENY_REFUSAL);
       }
 
-      expect(findDownloadStub).to.have.been.calledOnceWithExactly(policyId);
+      expect(findDataRequestStub).to.have.been.calledOnceWithExactly(policyId);
       expect(insertStub).not.to.have.been.called;
       expect(refreshStub).not.to.have.been.called;
     });
 
-    it('createPolicyStatement stores a deny statement on a policy no download owns', async () => {
-      sinon.stub(PolicyRepository.prototype, 'findPolicyDownload').resolves(null);
+    it('createPolicyStatement stores a deny statement on a policy no data request owns', async () => {
+      sinon.stub(PolicyRepository.prototype, 'findPolicyDataRequest').resolves(null);
       const insertStub = sinon
         .stub(PolicyStatementRepository.prototype, 'insertPolicyStatement')
         .resolves(statementOf(PolicyEffect.DENY));
@@ -93,8 +95,8 @@ describe('PolicyStatementService', () => {
       expect(insertStub).to.have.been.calledOnce;
     });
 
-    it('createPolicyStatement does not look for a download when the effect is allow', async () => {
-      const findDownloadStub = sinon.stub(PolicyRepository.prototype, 'findPolicyDownload');
+    it('createPolicyStatement does not look for a data request when the effect is allow', async () => {
+      const findDataRequestStub = sinon.stub(PolicyRepository.prototype, 'findPolicyDataRequest');
       sinon
         .stub(PolicyStatementRepository.prototype, 'insertPolicyStatement')
         .resolves(statementOf(PolicyEffect.ALLOW));
@@ -106,13 +108,15 @@ describe('PolicyStatementService', () => {
         submission_feature_urn: 'urn:*:survey:*'
       });
 
-      expect(findDownloadStub).not.to.have.been.called;
+      expect(findDataRequestStub).not.to.have.been.called;
     });
 
     for (const storedEffect of [PolicyEffect.ALLOW, PolicyEffect.DENY]) {
       it(`updatePolicyStatement refuses a payload that sets deny on a stored ${storedEffect} statement, before anything is written`, async () => {
         sinon.stub(PolicyStatementRepository.prototype, 'getPolicyStatement').resolves(statementOf(storedEffect));
-        const findDownloadStub = sinon.stub(PolicyRepository.prototype, 'findPolicyDownload').resolves(policyDownload);
+        const findDataRequestStub = sinon
+          .stub(PolicyRepository.prototype, 'findPolicyDataRequest')
+          .resolves(policyDataRequest);
         const updateStub = sinon.stub(PolicyStatementRepository.prototype, 'updatePolicyStatement');
         const refreshStub = sinon.stub(SecurityScopeService.prototype, 'refreshAccessForPolicy');
 
@@ -124,29 +128,31 @@ describe('PolicyStatementService', () => {
           expect((error as ApiConflictError).message).to.equal(DENY_REFUSAL);
         }
 
-        expect(findDownloadStub).to.have.been.calledOnceWithExactly(policyId);
+        expect(findDataRequestStub).to.have.been.calledOnceWithExactly(policyId);
         expect(updateStub).not.to.have.been.called;
         expect(refreshStub).not.to.have.been.called;
       });
     }
 
-    it('updatePolicyStatement saves an update that does not include the effect of a stored deny statement, without looking for a download', async () => {
+    it('updatePolicyStatement saves an update that does not include the effect of a stored deny statement, without looking for a data request', async () => {
       const stored = statementOf(PolicyEffect.DENY);
       sinon.stub(PolicyStatementRepository.prototype, 'getPolicyStatement').resolves(stored);
-      const findDownloadStub = sinon.stub(PolicyRepository.prototype, 'findPolicyDownload').resolves(policyDownload);
+      const findDataRequestStub = sinon
+        .stub(PolicyRepository.prototype, 'findPolicyDataRequest')
+        .resolves(policyDataRequest);
       const updateStub = sinon.stub(PolicyStatementRepository.prototype, 'updatePolicyStatement').resolves(stored);
 
       const result = await service.updatePolicyStatement(stored.policy_statement_id, { policy_expression_id: null });
 
       expect(result).to.eql(stored);
-      expect(findDownloadStub).not.to.have.been.called;
+      expect(findDataRequestStub).not.to.have.been.called;
       expect(updateStub).to.have.been.calledOnce;
     });
 
-    it('updatePolicyStatement does not look for a download when the payload sets allow', async () => {
+    it('updatePolicyStatement does not look for a data request when the payload sets allow', async () => {
       const stored = statementOf(PolicyEffect.DENY);
       sinon.stub(PolicyStatementRepository.prototype, 'getPolicyStatement').resolves(stored);
-      const findDownloadStub = sinon.stub(PolicyRepository.prototype, 'findPolicyDownload');
+      const findDataRequestStub = sinon.stub(PolicyRepository.prototype, 'findPolicyDataRequest');
       sinon
         .stub(PolicyStatementRepository.prototype, 'updatePolicyStatement')
         .resolves(statementOf(PolicyEffect.ALLOW));
@@ -154,13 +160,13 @@ describe('PolicyStatementService', () => {
 
       await service.updatePolicyStatement(stored.policy_statement_id, { effect: PolicyEffect.ALLOW });
 
-      expect(findDownloadStub).not.to.have.been.called;
+      expect(findDataRequestStub).not.to.have.been.called;
     });
   });
 
-  describe('statements narrowed to a submission or a feature on a policy a download owns', () => {
+  describe('statements narrowed to a submission or a feature on a data request’s policy', () => {
     const NARROWED_REFUSAL =
-      "A download's policy applies statements by feature type only. Use urn:*:<feature type>:* and narrow it with an expression.";
+      "A data request's policy applies statements by feature type only. Use urn:*:<feature type>:* and narrow it with an expression.";
     const policyId = '22222222-2222-2222-2222-222222222222';
     const statementOf = (urn: string): PolicyStatement => ({
       policy_statement_id: '11111111-1111-1111-1111-111111111111',
@@ -174,7 +180,9 @@ describe('PolicyStatementService', () => {
 
     for (const urn of narrowedUrns) {
       it(`createPolicyStatement refuses an allow statement for ${urn} before anything is written`, async () => {
-        const findDownloadStub = sinon.stub(PolicyRepository.prototype, 'findPolicyDownload').resolves(policyDownload);
+        const findDataRequestStub = sinon
+          .stub(PolicyRepository.prototype, 'findPolicyDataRequest')
+          .resolves(policyDataRequest);
         const insertStub = sinon.stub(PolicyStatementRepository.prototype, 'insertPolicyStatement');
         const refreshStub = sinon.stub(SecurityScopeService.prototype, 'refreshAccessForPolicy');
 
@@ -190,14 +198,16 @@ describe('PolicyStatementService', () => {
           expect((error as ApiConflictError).message).to.equal(NARROWED_REFUSAL);
         }
 
-        expect(findDownloadStub).to.have.been.calledOnceWithExactly(policyId);
+        expect(findDataRequestStub).to.have.been.calledOnceWithExactly(policyId);
         expect(insertStub).not.to.have.been.called;
         expect(refreshStub).not.to.have.been.called;
       });
 
       it(`updatePolicyStatement refuses a payload that sets the URN to ${urn}, before anything is written`, async () => {
         sinon.stub(PolicyStatementRepository.prototype, 'getPolicyStatement').resolves(statementOf('urn:*:survey:*'));
-        const findDownloadStub = sinon.stub(PolicyRepository.prototype, 'findPolicyDownload').resolves(policyDownload);
+        const findDataRequestStub = sinon
+          .stub(PolicyRepository.prototype, 'findPolicyDataRequest')
+          .resolves(policyDataRequest);
         const updateStub = sinon.stub(PolicyStatementRepository.prototype, 'updatePolicyStatement');
         const refreshStub = sinon.stub(SecurityScopeService.prototype, 'refreshAccessForPolicy');
 
@@ -211,14 +221,14 @@ describe('PolicyStatementService', () => {
           expect((error as ApiConflictError).message).to.equal(NARROWED_REFUSAL);
         }
 
-        expect(findDownloadStub).to.have.been.calledOnceWithExactly(policyId);
+        expect(findDataRequestStub).to.have.been.calledOnceWithExactly(policyId);
         expect(updateStub).not.to.have.been.called;
         expect(refreshStub).not.to.have.been.called;
       });
     }
 
     it('createPolicyStatement gives the deny refusal when the statement is both deny and narrowed', async () => {
-      sinon.stub(PolicyRepository.prototype, 'findPolicyDownload').resolves(policyDownload);
+      sinon.stub(PolicyRepository.prototype, 'findPolicyDataRequest').resolves(policyDataRequest);
 
       try {
         await service.createPolicyStatement({
@@ -233,8 +243,8 @@ describe('PolicyStatementService', () => {
       }
     });
 
-    it('createPolicyStatement stores a narrowed statement on a policy no download owns', async () => {
-      const findDownloadStub = sinon.stub(PolicyRepository.prototype, 'findPolicyDownload').resolves(null);
+    it('createPolicyStatement stores a narrowed statement on a policy no data request owns', async () => {
+      const findDataRequestStub = sinon.stub(PolicyRepository.prototype, 'findPolicyDataRequest').resolves(null);
       const insertStub = sinon
         .stub(PolicyStatementRepository.prototype, 'insertPolicyStatement')
         .resolves(statementOf('urn:42:survey:7'));
@@ -247,13 +257,13 @@ describe('PolicyStatementService', () => {
       });
 
       expect(result.submission_feature_urn).to.equal('urn:42:survey:7');
-      expect(findDownloadStub).to.have.been.calledOnceWithExactly(policyId);
+      expect(findDataRequestStub).to.have.been.calledOnceWithExactly(policyId);
       expect(insertStub).to.have.been.calledOnce;
     });
 
-    it('updatePolicyStatement saves a narrowed URN on a policy no download owns', async () => {
+    it('updatePolicyStatement saves a narrowed URN on a policy no data request owns', async () => {
       sinon.stub(PolicyStatementRepository.prototype, 'getPolicyStatement').resolves(statementOf('urn:*:survey:*'));
-      sinon.stub(PolicyRepository.prototype, 'findPolicyDownload').resolves(null);
+      sinon.stub(PolicyRepository.prototype, 'findPolicyDataRequest').resolves(null);
       const updateStub = sinon
         .stub(PolicyStatementRepository.prototype, 'updatePolicyStatement')
         .resolves(statementOf('urn:42:survey:*'));
@@ -267,9 +277,9 @@ describe('PolicyStatementService', () => {
       expect(updateStub).to.have.been.calledOnce;
     });
 
-    it('updatePolicyStatement does not look for a download when the payload sets a URN of a feature type only', async () => {
+    it('updatePolicyStatement does not look for a data request when the payload sets a URN of a feature type only', async () => {
       sinon.stub(PolicyStatementRepository.prototype, 'getPolicyStatement').resolves(statementOf('urn:*:survey:*'));
-      const findDownloadStub = sinon.stub(PolicyRepository.prototype, 'findPolicyDownload');
+      const findDataRequestStub = sinon.stub(PolicyRepository.prototype, 'findPolicyDataRequest');
       sinon
         .stub(PolicyStatementRepository.prototype, 'updatePolicyStatement')
         .resolves(statementOf('urn:*:telemetry:*'));
@@ -279,19 +289,21 @@ describe('PolicyStatementService', () => {
         submission_feature_urn: 'urn:*:telemetry:*'
       });
 
-      expect(findDownloadStub).not.to.have.been.called;
+      expect(findDataRequestStub).not.to.have.been.called;
     });
 
-    it('updatePolicyStatement saves an update that does not include the URN of a stored narrowed statement, without looking for a download', async () => {
+    it('updatePolicyStatement saves an update that does not include the URN of a stored narrowed statement, without looking for a data request', async () => {
       const stored = statementOf('urn:42:survey:7');
       sinon.stub(PolicyStatementRepository.prototype, 'getPolicyStatement').resolves(stored);
-      const findDownloadStub = sinon.stub(PolicyRepository.prototype, 'findPolicyDownload').resolves(policyDownload);
+      const findDataRequestStub = sinon
+        .stub(PolicyRepository.prototype, 'findPolicyDataRequest')
+        .resolves(policyDataRequest);
       const updateStub = sinon.stub(PolicyStatementRepository.prototype, 'updatePolicyStatement').resolves(stored);
 
       const result = await service.updatePolicyStatement(stored.policy_statement_id, { policy_expression_id: null });
 
       expect(result).to.eql(stored);
-      expect(findDownloadStub).not.to.have.been.called;
+      expect(findDataRequestStub).not.to.have.been.called;
       expect(updateStub).to.have.been.calledOnce;
     });
   });
@@ -306,8 +318,8 @@ describe('PolicyStatementService', () => {
         security_scope_id: '55555555-5555-5555-5555-555555555555',
         policy_expression_id: null
       };
-      // The URN names a submission and a feature, so the service looks for an owning download.
-      sinon.stub(PolicyRepository.prototype, 'findPolicyDownload').resolves(null);
+      // The URN names a submission and a feature, so the service looks for an owning data request.
+      sinon.stub(PolicyRepository.prototype, 'findPolicyDataRequest').resolves(null);
       const stub = sinon.stub(PolicyStatementRepository.prototype, 'insertPolicyStatement').resolves(mockStatement);
       const refreshStub = sinon.stub(SecurityScopeService.prototype, 'refreshAccessForPolicy').resolves();
 
@@ -338,8 +350,8 @@ describe('PolicyStatementService', () => {
         security_scope_id: '55555555-5555-5555-5555-555555555555',
         policy_expression_id: '33333333-3333-3333-3333-333333333333'
       };
-      // The URN names a submission and a feature, so the service looks for an owning download.
-      sinon.stub(PolicyRepository.prototype, 'findPolicyDownload').resolves(null);
+      // The URN names a submission and a feature, so the service looks for an owning data request.
+      sinon.stub(PolicyRepository.prototype, 'findPolicyDataRequest').resolves(null);
       const insertStub = sinon
         .stub(PolicyStatementRepository.prototype, 'insertPolicyStatement')
         .resolves(linkedStatement);
@@ -441,8 +453,8 @@ describe('PolicyStatementService', () => {
       };
       const stub = sinon.stub(PolicyStatementRepository.prototype, 'updatePolicyStatement').resolves(mockStatement);
       sinon.stub(PolicyStatementRepository.prototype, 'getPolicyStatement').resolves(mockStatement);
-      // No download owns the policy, so a deny effect is not refused.
-      sinon.stub(PolicyRepository.prototype, 'findPolicyDownload').resolves(null);
+      // No data request owns the policy, so a deny effect is not refused.
+      sinon.stub(PolicyRepository.prototype, 'findPolicyDataRequest').resolves(null);
       const refreshStub = sinon.stub(SecurityScopeService.prototype, 'refreshAccessForPolicy').resolves();
 
       const updateData: UpdatePolicyStatement = {
@@ -540,8 +552,8 @@ describe('PolicyStatementService', () => {
         ...existingStatement,
         submission_feature_urn: 'urn:1:survey:2'
       };
-      // The new URN names a submission and a feature, so the service looks for an owning download.
-      sinon.stub(PolicyRepository.prototype, 'findPolicyDownload').resolves(null);
+      // The new URN names a submission and a feature, so the service looks for an owning data request.
+      sinon.stub(PolicyRepository.prototype, 'findPolicyDataRequest').resolves(null);
       sinon.stub(PolicyStatementRepository.prototype, 'getPolicyStatement').resolves(existingStatement);
       sinon.stub(PolicyStatementRepository.prototype, 'updatePolicyStatement').resolves(updatedStatement);
       const refreshStub = sinon.stub(SecurityScopeService.prototype, 'refreshAccessForPolicy').resolves();

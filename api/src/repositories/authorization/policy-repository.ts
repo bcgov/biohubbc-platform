@@ -4,7 +4,7 @@ import { getKnex } from '../../database/db';
 import { FeatureUrn } from '../../database/urn-utils.interface';
 import { ApiExecuteSQLError, ApiNotFoundError } from '../../errors/api-error';
 import { CountResult } from '../../models/count';
-import { CreatePolicy, Policy, PolicyDataRequest, PolicyDownload, UpdatePolicy } from '../../models/policy';
+import { CreatePolicy, Policy, PolicyDataRequest, UpdatePolicy } from '../../models/policy';
 import { PolicyEffect } from '../../models/policy-statement';
 import { PolicyFilters } from '../../services/access-policy/policy-service.interface';
 import { ApiPaginationOptions } from '../../zod-schema/pagination';
@@ -159,29 +159,6 @@ export class PolicyRepository extends BaseRepository {
     const response = await this.connection.sql(sql, PolicyDataRequest);
 
     return response.rows;
-  }
-
-  /**
-   * Find the active download that owns a policy. `download.policy_id` is unique, so a policy is
-   * owned by at most one download. A data request's policy is owned by the request's download.
-   *
-   * @param {string} policyId - Policy UUID.
-   * @return {Promise<PolicyDownload | null>} The download's identifier, or null when no download
-   *   owns the policy.
-   * @memberof PolicyRepository
-   */
-  async findPolicyDownload(policyId: string): Promise<PolicyDownload | null> {
-    const sql = SQL`
-      SELECT
-        download_id
-      FROM download
-      WHERE policy_id = ${policyId}
-        AND record_end_date IS NULL;
-    `;
-
-    const response = await this.connection.sql(sql, PolicyDownload);
-
-    return response.rows[0] ?? null;
   }
 
   /**

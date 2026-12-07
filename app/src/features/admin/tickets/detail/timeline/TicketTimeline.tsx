@@ -6,6 +6,7 @@ import { TicketCommentEditForm } from './comment/edit/TicketCommentEditForm';
 import { ITicketCommentEditFormValues } from './comment/edit/TicketCommentEditForm.interface';
 import { TicketCommentEditFormYupSchema } from './comment/edit/TicketCommentEditFormYupSchema';
 import { useTicketTimelineCommentActions } from './hooks/comment/useTicketTimelineCommentActions';
+import { useTicketDataReleaseBuildRefresh } from './hooks/data-release/useTicketDataReleaseBuildRefresh';
 import { useTicketTimelineDataReleaseActions } from './hooks/data-release/useTicketTimelineDataReleaseActions';
 import { useTicketTimelineDataRequestActions } from './hooks/data-request/useTicketTimelineDataRequestActions';
 import { useTicketTimelineUploadActions } from './hooks/upload/useTicketTimelineUploadActions';
@@ -54,6 +55,7 @@ export const TicketTimeline = (props: ITicketTimelineProps) => {
   const { handleConfirmDownloadVersionDecisionUpdate, handleConfirmDownloadVersionDecisionReset } =
     useTicketTimelineDataReleaseActions();
   useTicketUploadApprovalRefresh(ticket);
+  useTicketDataReleaseBuildRefresh(ticket);
   const authStateContext = useAuthStateContext();
   const canViewSubmissionUploadStatusHistory = hasAtLeastOneValidValue(
     [SYSTEM_ROLE.SYSTEM_ADMIN],

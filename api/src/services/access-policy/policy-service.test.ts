@@ -1173,8 +1173,8 @@ describe('PolicyService', () => {
         policy_expression_id: null
       };
       const insertPolicyStub = sinon.stub(PolicyRepository.prototype, 'insertPolicy').resolves(mockPolicy);
-      // The second statement names a submission, so the statement service looks for an owning download.
-      sinon.stub(PolicyRepository.prototype, 'findPolicyDownload').resolves(null);
+      // The second statement names a submission, so the statement service looks for an owning data request.
+      sinon.stub(PolicyRepository.prototype, 'findPolicyDataRequest').resolves(null);
       const insertStatementStub = sinon.stub(PolicyStatementRepository.prototype, 'insertPolicyStatement');
       insertStatementStub.onCall(0).resolves(mockStatement1);
       insertStatementStub.onCall(1).resolves(mockStatement2);
