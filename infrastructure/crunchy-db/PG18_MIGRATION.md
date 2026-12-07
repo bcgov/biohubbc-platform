@@ -75,13 +75,36 @@ The Crunchy image has no `roaringbitmap`, so the clusters run an image built fro
    The new cluster requests 5Gi volumes (`values-$ENV.yaml`): one in DEV, two in TEST and PROD. The namespace
    quota is 32Gi. In DEV, confirm 5Gi is free; in TEST and PROD, confirm 10Gi will be free once step A5 has
    released one of the old cluster's volumes. Raise the request before step A6 if the database is over 2Gi.
-2. **Old cluster health.** `oc exec $(primary $OLD) -c database -- patronictl list` shows a running leader and
-   streaming replicas.
-3. **Full backup** of the old cluster, and note its label:
+2. **Old cluster health and access.** `oc exec $(primary $OLD) -c database -- patronictl list` shows a running
+   leader and streaming replicas. The migration copies access exactly, gaps included, so check that
+   `biohub_api` can use every table it should before copying it. This returns no rows apart from `migration`,
+   `migration_lock` and `spatial_ref_sys`:
    ```bash
-   oc exec $OLD-repo-host-0 -c pgbackrest -- pgbackrest backup --stanza=db --repo=2 --type=full
-   oc exec $OLD-repo-host-0 -c pgbackrest -- pgbackrest info --stanza=db
+   oc exec -i $(primary $OLD) -c database -- psql -d $OLD -At <<'SQL'
+   SELECT schemaname, tablename FROM pg_tables
+   WHERE schemaname IN ('biohub', 'public')
+     AND NOT (has_table_privilege('biohub_api', format('%I.%I', schemaname, tablename), 'SELECT')
+          AND has_table_privilege('biohub_api', format('%I.%I', schemaname, tablename), 'INSERT')
+          AND has_table_privilege('biohub_api', format('%I.%I', schemaname, tablename), 'UPDATE')
+          AND has_table_privilege('biohub_api', format('%I.%I', schemaname, tablename), 'DELETE'));
+   SQL
    ```
+   Grant anything it lists on the old cluster first, so the copy has it too.
+3. **Full backup** of the old cluster. Its backups go straight to S3 and run as Jobs from one CronJob per repo,
+   so start a one-off Job from the daily CronJob (repo2). It runs the same image, configuration and command as
+   the nightly backup.
+   ```bash
+   oc create job $OLD-repo2-full-pg18-premigration --from=cronjob/$OLD-repo2-full --dry-run=client -o json \
+     | jq '.spec.template.spec.containers[0].command += ["--archive-timeout=600"] | .spec.backoffLimit = 1' \
+     | oc apply -f -
+   oc wait --for=condition=complete job/$OLD-repo2-full-pg18-premigration --timeout=60m
+   ```
+   A full backup ends by waiting for its last WAL segment to reach S3, and pgBackRest's default wait of 60
+   seconds is shorter than a single push takes when the object store is slow (up to 2.5 minutes each in DEV).
+   `--archive-timeout=600` gives it 10 minutes, and the 60-minute `oc wait` covers a slow copy of the data files:
+   SIMS DEV's 571 MB took 28 minutes on that store. `oc wait` returns once the Job succeeds; note the time,
+   which is when the backup finished. If it fails, `oc logs job/$OLD-repo2-full-pg18-premigration` shows why.
+   Delete the Job once the migration is done.
 4. **App user secret.** The migration job and the platform chart both read `$NEW-pguser-biohub-api`. Copy the
    old one so the app keeps its credentials:
    ```bash
@@ -137,25 +160,16 @@ The Crunchy image has no `roaringbitmap`, so the clusters run an image built fro
    oc logs -f job/biohub-platform-db-migration
    oc get job biohub-platform-db-migration -o jsonpath='{.status.succeeded}'   # 1
    ```
-3. **Verify.** Run each query on both clusters (swap `$OLD` for `$NEW`) and diff the output.
-   - Row counts per table:
-     ```bash
-     oc exec -i $(primary $OLD) -c database -- psql -d $OLD -At <<'SQL' > counts-old.txt
-     SELECT format('SELECT %L, count(*) FROM %I.%I', schemaname || '.' || tablename, schemaname, tablename)
-     FROM pg_tables WHERE schemaname = 'biohub' ORDER BY 1 \gexec
-     SQL
-     ```
-   - `SELECT postgis_full_version()` reports PostGIS 3.6 on the new cluster.
-   - Grants: this returns no rows on the new cluster apart from `migration`, `migration_lock` and
-     `spatial_ref_sys`:
-     ```sql
-     SELECT schemaname, tablename FROM pg_tables
-     WHERE schemaname IN ('biohub', 'public')
-       AND NOT (has_table_privilege('biohub_api', format('%I.%I', schemaname, tablename), 'SELECT')
-            AND has_table_privilege('biohub_api', format('%I.%I', schemaname, tablename), 'INSERT')
-            AND has_table_privilege('biohub_api', format('%I.%I', schemaname, tablename), 'UPDATE')
-            AND has_table_privilege('biohub_api', format('%I.%I', schemaname, tablename), 'DELETE'));
-     ```
+3. **Check the job's comparison.** The job ends by comparing the two databases, and fails if anything
+   differs. It compares every owner, table, column, schema, function and type privilege, default privilege,
+   database privilege, role attribute, role setting (`search_path`, `statement_timeout`) and role membership,
+   plus every table's exact row count. A pass ends with:
+   ```text
+   Match: <n> access-control entries and <n> tables' row counts are identical.
+   ```
+   A difference prints as a diff (`<` old database, `>` new database) and the job exits 1. The apps still point
+   at the old cluster then, so stop and fix it; nothing users see has changed. Then confirm by hand that
+   `SELECT postgis_full_version()` on the new database reports PostGIS 3.6.
 
 ## C. Switch the apps
 
