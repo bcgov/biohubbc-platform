@@ -166,10 +166,9 @@ export class DownloadScheduleService extends DBService {
    *   version on a ticket waits for its own review.
    * A download with no version has nothing to follow, so it is skipped with a warning.
    *
-   * The newest version is read under the row lock a decision takes, and the lock is held until the
-   * tick commits, so a decision cannot land between the read and the new version's insert. A
-   * decision made after the tick commits applies to the version it names, not to the one the tick
-   * just created.
+   * The newest version is read without a lock, so a tick never waits for a build or a decision in
+   * flight on it. A decision that commits after the read applies to the version it names, not to
+   * the one the tick creates; a system administrator decides that one on its own.
    *
    * @return {Promise<void>}
    * @memberof DownloadScheduleService
@@ -181,7 +180,7 @@ export class DownloadScheduleService extends DBService {
       const nextRunDate = computeNextRunDate(schedule.cron_expression, schedule.timezone, new Date());
       await this.downloadScheduleRepository.markRun(schedule.download_schedule_id, nextRunDate); // advance BEFORE rerun
 
-      const latestVersion = await this.downloadService.findLatestDownloadVersionWithLock(schedule.download_id);
+      const latestVersion = await this.downloadService.findLatestDownloadVersion(schedule.download_id);
 
       if (!latestVersion) {
         defaultLog.warn({

@@ -290,10 +290,10 @@ describe('Download version approved reads (integration)', function () {
   // ── AC4, non-admin ───────────────────────────────────────────────────
 
   describe('AC4 — as a non-admin', () => {
-    it('AC4 — non-admin: listDownloadVersions and listDownloadVersionsCount hold exactly the two approved versions', async () => {
+    it('AC4 — non-admin: listDownloadVersions holds and counts exactly the two approved versions', async () => {
       const mixed = await seedMixedDownload();
 
-      const versions = await downloadService.listDownloadVersions(mixed.downloadId);
+      const { versions, count } = await downloadService.listDownloadVersions(mixed.downloadId);
       expect(versions.map((version) => version.download_version_id)).to.have.members([
         mixed.olderApproved.downloadVersionId,
         mixed.newerApproved.downloadVersionId
@@ -302,7 +302,7 @@ describe('Download version approved reads (integration)', function () {
         expect(version.decision).to.equal('approved');
       }
 
-      expect(await downloadService.listDownloadVersionsCount(mixed.downloadId)).to.equal(2);
+      expect(count).to.equal(2);
     });
 
     it('AC4 — non-admin: getDownloadVersion returns both approved versions and answers 404 for the pending and denied ones', async () => {
@@ -417,13 +417,13 @@ describe('Download version approved reads (integration)', function () {
     it('AC4 — non-admin: listDownloadVersionExports holds the exports of approved versions only', async () => {
       const mixed = await seedMixedDownload();
 
-      const exports = await exportService.listDownloadVersionExports(mixed.downloadId);
+      const { exports } = await exportService.listDownloadVersionExports(mixed.downloadId);
       expect(exports.map((row) => row.download_version_export_id)).to.have.members([
         mixed.olderApproved.exportId,
         mixed.newerApproved.exportId
       ]);
 
-      const olderOnly = await exportService.listDownloadVersionExports(
+      const { exports: olderOnly } = await exportService.listDownloadVersionExports(
         mixed.downloadId,
         undefined,
         mixed.olderApproved.downloadVersionId
@@ -490,18 +490,18 @@ describe('Download version approved reads (integration)', function () {
   // ── AC4, system admin ────────────────────────────────────────────────
 
   describe('AC4 — as a system admin', () => {
-    it('AC4 — admin: listDownloadVersions, listDownloadVersionsCount, getDownloadVersion and listDownloadVersionFeatures return all four versions', async () => {
+    it('AC4 — admin: listDownloadVersions, getDownloadVersion and listDownloadVersionFeatures return all four versions', async () => {
       const mixed = await seedMixedDownload();
       await becomeSystemAdmin();
 
       const all = [mixed.olderApproved, mixed.newerApproved, mixed.pending, mixed.denied];
       const decisions = ['approved', 'approved', 'pending', 'denied'];
 
-      const versions = await downloadService.listDownloadVersions(mixed.downloadId);
+      const { versions, count } = await downloadService.listDownloadVersions(mixed.downloadId);
       expect(versions.map((version) => version.download_version_id)).to.have.members(
         all.map((version) => version.downloadVersionId)
       );
-      expect(await downloadService.listDownloadVersionsCount(mixed.downloadId)).to.equal(4);
+      expect(count).to.equal(4);
 
       for (const [index, seeded] of all.entries()) {
         const version = await downloadService.getDownloadVersion(mixed.downloadId, seeded.downloadVersionId);
@@ -549,7 +549,7 @@ describe('Download version approved reads (integration)', function () {
 
       const all = [mixed.olderApproved, mixed.newerApproved, mixed.pending, mixed.denied];
 
-      const exports = await exportService.listDownloadVersionExports(mixed.downloadId);
+      const { exports } = await exportService.listDownloadVersionExports(mixed.downloadId);
       expect(exports.map((row) => row.download_version_export_id)).to.have.members(
         all.map((version) => version.exportId)
       );

@@ -323,47 +323,38 @@ export class DownloadService extends DBService {
   }
 
   /**
-   * List versions belonging to a download: every version for a system admin, the approved ones
-   * for anyone else.
+   * List one page of a download's versions and count all of them: every version for a system
+   * admin, the approved ones for anyone else. The caller is looked up once for the page and the
+   * count.
    *
    * @param {string} downloadId - The parent download ID.
    * @param {ApiPaginationOptions} [pagination] - Optional pagination and sorting parameters.
-   * @return {Promise<DownloadVersionStatusRecord[]>} The matching download versions.
+   * @return {Promise<{ versions: DownloadVersionStatusRecord[]; count: number }>} The page and the total.
    */
   async listDownloadVersions(
     downloadId: string,
     pagination?: ApiPaginationOptions
-  ): Promise<DownloadVersionStatusRecord[]> {
+  ): Promise<{ versions: DownloadVersionStatusRecord[]; count: number }> {
     const approvedOnly = !(await this.userService.isSystemAdministrator());
 
-    return this.downloadVersionRepository.listDownloadVersions(downloadId, approvedOnly, pagination);
+    const [versions, count] = await Promise.all([
+      this.downloadVersionRepository.listDownloadVersions(downloadId, approvedOnly, pagination),
+      this.downloadVersionRepository.listDownloadVersionsCount(downloadId, approvedOnly)
+    ]);
+
+    return { versions, count };
   }
 
   /**
-   * Count versions for a download, under the same rule as `listDownloadVersions`.
-   *
-   * The count method follows its paired list method's name: `listDownloadVersionsCount`.
-   *
-   * @param {string} downloadId - The parent download ID.
-   * @return {Promise<number>} The number of matching download versions.
-   */
-  async listDownloadVersionsCount(downloadId: string): Promise<number> {
-    const approvedOnly = !(await this.userService.isSystemAdministrator());
-
-    return this.downloadVersionRepository.listDownloadVersionsCount(downloadId, approvedOnly);
-  }
-
-  /**
-   * Find a download's newest version, whatever its decision, and lock its row until the
-   * transaction ends, so a decision on it cannot land before the caller acts on what it read.
+   * Find a download's newest version, whatever its decision.
    *
    * @param {string} downloadId - The parent download ID.
    * @return {Promise<DownloadVersionReviewRecord | null>} The newest version's review state, or
    *   null when the download has none.
    * @memberof DownloadService
    */
-  async findLatestDownloadVersionWithLock(downloadId: string): Promise<DownloadVersionReviewRecord | null> {
-    return this.downloadVersionRepository.findLatestDownloadVersionWithLock(downloadId);
+  async findLatestDownloadVersion(downloadId: string): Promise<DownloadVersionReviewRecord | null> {
+    return this.downloadVersionRepository.findLatestDownloadVersion(downloadId);
   }
 
   /**
@@ -532,11 +523,17 @@ export class DownloadService extends DBService {
    *
    * @param {string} downloadId - The download ID.
    * @param {number | null} systemUserId - The authenticated user's ID, or null if unauthenticated.
+   * @param {boolean} [isSystemAdministrator] - Whether the caller is a system admin, when the caller
+   *   of this method has already looked it up; looked up here when omitted.
    * @return {Promise<DownloadDetailRecord>} The download record (avoids a second fetch by the caller).
    * @memberof DownloadService
    */
-  async getAuthorizedDownload(downloadId: string, systemUserId: number | null): Promise<DownloadDetailRecord> {
-    const isSystemAdministrator = await this.userService.isSystemAdministrator();
+  async getAuthorizedDownload(
+    downloadId: string,
+    systemUserId: number | null,
+    isSystemAdministrator?: boolean
+  ): Promise<DownloadDetailRecord> {
+    isSystemAdministrator ??= await this.userService.isSystemAdministrator();
 
     // Anonymous downloads have no team associations — UUID is the credential
     if (!isSystemAdministrator && (await this.downloadRepository.isDownloadClaimedByTeam(downloadId))) {

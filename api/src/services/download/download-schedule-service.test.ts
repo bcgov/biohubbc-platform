@@ -222,7 +222,7 @@ describe('DownloadScheduleService', () => {
       sinon.stub(DownloadScheduleRepository.prototype, 'claimDueSchedules').resolves([rowA, rowB]);
       const markRunStub = sinon.stub(DownloadScheduleRepository.prototype, 'markRun').resolves();
       const rerunStub = sinon.stub(DownloadService.prototype, 'rerunDownload').resolves(createMockDownloadVersion());
-      sinon.stub(DownloadService.prototype, 'findLatestDownloadVersionWithLock').resolves({
+      sinon.stub(DownloadService.prototype, 'findLatestDownloadVersion').resolves({
         download_version_id: 'dddd0000-0000-0000-0000-000000000001',
         decision: 'approved',
         ticket_id: null
@@ -297,7 +297,7 @@ describe('DownloadScheduleService', () => {
         sinon.stub(DownloadScheduleRepository.prototype, 'claimDueSchedules').resolves([row]);
         sinon.stub(DownloadScheduleRepository.prototype, 'markRun').resolves();
         const latestStub = sinon
-          .stub(DownloadService.prototype, 'findLatestDownloadVersionWithLock')
+          .stub(DownloadService.prototype, 'findLatestDownloadVersion')
           .resolves({ download_version_id: LATEST_VERSION_ID, ...rerunCase.latest });
         const rerunStub = sinon.stub(DownloadService.prototype, 'rerunDownload').resolves(createMockDownloadVersion());
 
@@ -314,7 +314,7 @@ describe('DownloadScheduleService', () => {
       sinon.stub(DownloadScheduleRepository.prototype, 'claimDueSchedules').resolves([rowA, rowB]);
       const markRunStub = sinon.stub(DownloadScheduleRepository.prototype, 'markRun').resolves();
       sinon
-        .stub(DownloadService.prototype, 'findLatestDownloadVersionWithLock')
+        .stub(DownloadService.prototype, 'findLatestDownloadVersion')
         .withArgs('dl-a')
         .resolves(null)
         .withArgs('dl-b')

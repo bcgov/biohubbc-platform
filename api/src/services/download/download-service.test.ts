@@ -68,56 +68,43 @@ describe('DownloadService', () => {
   });
 
   describe('listDownloadVersions', () => {
-    it('lists versions without applying route-level authorization', async () => {
-      const mockDBConnection = getMockDBConnection();
-      const service = new DownloadService(mockDBConnection);
-      const downloadId = 'aaaa0000-0000-0000-0000-000000000001';
+    const downloadId = 'aaaa0000-0000-0000-0000-000000000001';
+
+    it('returns the page and the count without applying route-level authorization', async () => {
+      const service = new DownloadService(getMockDBConnection());
       const rows = [createMockDownloadVersionStatusRecord({ download_id: downloadId })];
 
       const listStub = sinon.stub(DownloadVersionRepository.prototype, 'listDownloadVersions').resolves(rows);
+      const countStub = sinon.stub(DownloadVersionRepository.prototype, 'listDownloadVersionsCount').resolves(3);
 
       const result = await service.listDownloadVersions(downloadId, { page: 1, limit: 10 });
 
       expect(listStub).to.have.been.calledOnceWithExactly(downloadId, true, { page: 1, limit: 10 });
-      expect(result).to.eql(rows);
+      expect(countStub).to.have.been.calledOnceWithExactly(downloadId, true);
+      expect(result).to.eql({ versions: rows, count: 3 });
     });
 
-    it('lists versions of every decision for a system admin', async () => {
+    it('lists and counts versions of every decision for a system admin', async () => {
       isSystemAdministratorStub.resolves(true);
       const service = new DownloadService(getMockDBConnection());
-      const downloadId = 'aaaa0000-0000-0000-0000-000000000001';
 
       const listStub = sinon.stub(DownloadVersionRepository.prototype, 'listDownloadVersions').resolves([]);
-
-      await service.listDownloadVersions(downloadId);
-
-      expect(listStub).to.have.been.calledOnceWithExactly(downloadId, false, undefined);
-    });
-  });
-
-  describe('listDownloadVersionsCount', () => {
-    it('counts versions without applying route-level authorization', async () => {
-      const mockDBConnection = getMockDBConnection();
-      const service = new DownloadService(mockDBConnection);
-      const downloadId = 'aaaa0000-0000-0000-0000-000000000001';
-
-      const countStub = sinon.stub(DownloadVersionRepository.prototype, 'listDownloadVersionsCount').resolves(3);
-
-      const result = await service.listDownloadVersionsCount(downloadId);
-
-      expect(countStub).to.have.been.calledOnceWithExactly(downloadId, true);
-      expect(result).to.equal(3);
-    });
-
-    it('counts versions of every decision for a system admin', async () => {
-      isSystemAdministratorStub.resolves(true);
-      const service = new DownloadService(getMockDBConnection());
-      const downloadId = 'aaaa0000-0000-0000-0000-000000000001';
-
       const countStub = sinon.stub(DownloadVersionRepository.prototype, 'listDownloadVersionsCount').resolves(4);
 
-      expect(await service.listDownloadVersionsCount(downloadId)).to.equal(4);
+      const result = await service.listDownloadVersions(downloadId);
+
+      expect(listStub).to.have.been.calledOnceWithExactly(downloadId, false, undefined);
       expect(countStub).to.have.been.calledOnceWithExactly(downloadId, false);
+      expect(result.count).to.equal(4);
+    });
+
+    it('looks the caller up once for the page and the count', async () => {
+      sinon.stub(DownloadVersionRepository.prototype, 'listDownloadVersions').resolves([]);
+      sinon.stub(DownloadVersionRepository.prototype, 'listDownloadVersionsCount').resolves(0);
+
+      await new DownloadService(getMockDBConnection()).listDownloadVersions(downloadId);
+
+      expect(isSystemAdministratorStub).to.have.been.calledOnce;
     });
   });
 
@@ -907,6 +894,21 @@ describe('DownloadService', () => {
   });
 
   describe('getAuthorizedDownload', () => {
+    it('uses the admin flag it is given and does not look the caller up again', async () => {
+      const service = new DownloadService(getMockDBConnection());
+      const mockDownload = createMockDownloadRecord();
+      const claimedStub = sinon.stub(DownloadRepository.prototype, 'isDownloadClaimedByTeam').resolves(true);
+      const findStub = sinon.stub(DownloadRepository.prototype, 'findDownloadById').resolves(mockDownload);
+
+      const result = await service.getAuthorizedDownload(mockDownload.download_id, 99, true);
+
+      expect(result).to.eql(mockDownload);
+      expect(isSystemAdministratorStub).not.to.have.been.called;
+      // A system admin skips the team check and reads the newest version of any decision.
+      expect(claimedStub).not.to.have.been.called;
+      expect(findStub).to.have.been.calledOnceWithExactly(mockDownload.download_id, false);
+    });
+
     it('returns download when anonymous (no teams)', async () => {
       const mockDBConnection = getMockDBConnection();
       const service = new DownloadService(mockDBConnection);

@@ -855,9 +855,11 @@ describe('DownloadExportService', () => {
       await service.getAuthorizedExport(DOWNLOAD_ID, EXPORT_ID, SYSTEM_USER_ID);
 
       // Step 3: Verify auth ran against the parent download with the export id, BEFORE the fetch
-      expect(authStub).to.have.been.calledOnceWith(DOWNLOAD_ID, SYSTEM_USER_ID);
+      expect(authStub).to.have.been.calledOnceWithExactly(DOWNLOAD_ID, SYSTEM_USER_ID, false);
       expect(getStub).to.have.been.calledOnceWithExactly(EXPORT_ID, true);
       expect(authStub).to.have.been.calledBefore(getStub);
+      // The caller is looked up once and handed to the download check.
+      expect(isSystemAdministratorStub).to.have.been.calledOnce;
     });
 
     it('loads an export of a version of any decision for a system admin', async () => {
@@ -920,54 +922,44 @@ describe('DownloadExportService', () => {
   });
 
   describe('listDownloadVersionExports', () => {
-    it('lists exports without applying route-level authorization', async () => {
+    it('returns the page and the count without applying route-level authorization', async () => {
       const rows = [createMockDownloadVersionExportListRow({ download_id: DOWNLOAD_ID })];
       const listStub = sinon
         .stub(DownloadVersionExportRepository.prototype, 'listDownloadVersionExports')
         .resolves(rows);
-
-      const service = new DownloadExportService(getMockDBConnection());
-      const result = await service.listDownloadVersionExports(DOWNLOAD_ID);
-
-      expect(listStub).to.have.been.calledOnce;
-      expect(listStub.firstCall.args).to.eql([DOWNLOAD_ID, true, undefined, undefined]);
-      expect(result).to.eql(rows);
-    });
-
-    it('lists exports of versions of any decision for a system admin', async () => {
-      isSystemAdministratorStub.resolves(true);
-      const listStub = sinon.stub(DownloadVersionExportRepository.prototype, 'listDownloadVersionExports').resolves([]);
-
-      const service = new DownloadExportService(getMockDBConnection());
-      await service.listDownloadVersionExports(DOWNLOAD_ID, { page: 1, limit: 10 }, 'version-1');
-
-      expect(listStub).to.have.been.calledOnceWithExactly(DOWNLOAD_ID, false, { page: 1, limit: 10 }, 'version-1');
-    });
-  });
-
-  describe('listDownloadVersionExportsCount', () => {
-    it('counts exports without applying route-level authorization', async () => {
       const countStub = sinon
         .stub(DownloadVersionExportRepository.prototype, 'listDownloadVersionExportsCount')
         .resolves(2);
 
       const service = new DownloadExportService(getMockDBConnection());
-      const result = await service.listDownloadVersionExportsCount(DOWNLOAD_ID);
+      const result = await service.listDownloadVersionExports(DOWNLOAD_ID);
 
+      expect(listStub).to.have.been.calledOnceWithExactly(DOWNLOAD_ID, true, undefined, undefined);
       expect(countStub).to.have.been.calledOnceWithExactly(DOWNLOAD_ID, true, undefined);
-      expect(result).to.equal(2);
+      expect(result).to.eql({ exports: rows, count: 2 });
     });
 
-    it('counts exports of versions of any decision for a system admin', async () => {
+    it('lists and counts exports of versions of any decision for a system admin', async () => {
       isSystemAdministratorStub.resolves(true);
+      const listStub = sinon.stub(DownloadVersionExportRepository.prototype, 'listDownloadVersionExports').resolves([]);
       const countStub = sinon
         .stub(DownloadVersionExportRepository.prototype, 'listDownloadVersionExportsCount')
         .resolves(4);
 
       const service = new DownloadExportService(getMockDBConnection());
-      await service.listDownloadVersionExportsCount(DOWNLOAD_ID, 'version-1');
+      await service.listDownloadVersionExports(DOWNLOAD_ID, { page: 1, limit: 10 }, 'version-1');
 
+      expect(listStub).to.have.been.calledOnceWithExactly(DOWNLOAD_ID, false, { page: 1, limit: 10 }, 'version-1');
       expect(countStub).to.have.been.calledOnceWithExactly(DOWNLOAD_ID, false, 'version-1');
+    });
+
+    it('looks the caller up once for the page and the count', async () => {
+      sinon.stub(DownloadVersionExportRepository.prototype, 'listDownloadVersionExports').resolves([]);
+      sinon.stub(DownloadVersionExportRepository.prototype, 'listDownloadVersionExportsCount').resolves(0);
+
+      await new DownloadExportService(getMockDBConnection()).listDownloadVersionExports(DOWNLOAD_ID);
+
+      expect(isSystemAdministratorStub).to.have.been.calledOnce;
     });
   });
 

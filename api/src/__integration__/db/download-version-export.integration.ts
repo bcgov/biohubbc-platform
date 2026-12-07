@@ -931,7 +931,7 @@ describe('Download version export state machine (integration)', function () {
       // The export table has no status column — status + part_count are JOINed
       // from the group, so both exports read `ready` with part_count 2 despite
       // no per-export status write ever happening.
-      const exports = await exportService.listDownloadVersionExports(downloadId);
+      const { exports } = await exportService.listDownloadVersionExports(downloadId);
       expect(exports).to.have.length(2);
       for (const row of exports) {
         expect(row.status).to.equal(DownloadStatusEnum.READY);
