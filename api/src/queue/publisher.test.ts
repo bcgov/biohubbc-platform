@@ -9,7 +9,7 @@ import type { SubmissionUpload } from '../models/submission-upload';
 import type { SubmissionValidationRecord } from '../models/submission-validation';
 import { DownloadVersionRepository } from '../repositories/download/download-version-repository';
 import { SubmissionValidationService } from '../services/submission-validation-service';
-import { JobQueues } from './jobs';
+import { JobQueues, TICKET_CREATED_NOTIFICATION_QUEUE_OPTIONS } from './jobs';
 import {
   publishComputeScopeAnchorsJob,
   publishComputeScopeFeatureBitmapJob,
@@ -21,7 +21,8 @@ import {
   publishProcessDownloadJob,
   publishProcessDownloadVersionExportJob,
   publishProcessSubmissionFeaturesJob,
-  publishReconcileSubmissionFeaturesJob
+  publishReconcileSubmissionFeaturesJob,
+  publishTicketCreatedNotificationJob
 } from './publisher';
 
 type MockPgBoss = Pick<PgBoss, 'send' | 'createQueue'>;
@@ -1308,6 +1309,68 @@ describe('publisher', () => {
 
       try {
         await publishEvaluateTicketTagRulesJob(getMockDBConnection(), { ticketId: 'ticket-1' });
+        expect.fail('Expected error');
+      } catch (error) {
+        expect((error as Error).message).to.equal('boom');
+      }
+    });
+  });
+
+  describe('publishTicketCreatedNotificationJob', () => {
+    it('creates both queues with the shared options and queues the job inside the caller transaction', async () => {
+      const mockConnection = getMockDBConnection({ query: sinon.stub().resolves({ rows: [] }) });
+      const sendStub = sinon.stub().resolves('notification-job-id');
+      const createQueueStub = sinon.stub().resolves();
+      const mockBoss: MockPgBoss = { send: sendStub, createQueue: createQueueStub };
+      sinon.stub(publisherDependencies, 'getPgBoss').returns(mockBoss as unknown as PgBoss);
+
+      const result = await publishTicketCreatedNotificationJob(mockConnection, { ticketId: 'ticket-1' });
+
+      expect(createQueueStub.args).to.deep.equal([
+        [JobQueues.TICKET_CREATED_NOTIFICATION_FAILED],
+        [
+          JobQueues.TICKET_CREATED_NOTIFICATION,
+          {
+            deadLetter: JobQueues.TICKET_CREATED_NOTIFICATION_FAILED,
+            retryLimit: 3,
+            retryDelay: 60,
+            retryBackoff: true
+          }
+        ]
+      ]);
+      expect(createQueueStub.secondCall.args[1]).not.to.equal(TICKET_CREATED_NOTIFICATION_QUEUE_OPTIONS);
+
+      const [queue, data, { db, ...options }] = sendStub.firstCall.args;
+      expect(queue).to.equal(JobQueues.TICKET_CREATED_NOTIFICATION);
+      expect(data).to.deep.equal({ ticketId: 'ticket-1' });
+      expect(options).to.deep.equal({ retryLimit: 3, retryDelay: 60, retryBackoff: true, expireInSeconds: 120 });
+
+      await db.executeSql('SELECT 1', []);
+      expect((mockConnection.query as sinon.SinonStub).calledOnceWithExactly('SELECT 1', [])).to.be.true;
+      expect(result).to.deep.equal({ status: 'published', jobId: 'notification-job-id' });
+    });
+
+    it('throws when pg-boss inserts no job, so the ticket is never committed without one', async () => {
+      const mockBoss: MockPgBoss = { send: sinon.stub().resolves(null), createQueue: sinon.stub().resolves() };
+      sinon.stub(publisherDependencies, 'getPgBoss').returns(mockBoss as unknown as PgBoss);
+
+      try {
+        await publishTicketCreatedNotificationJob(getMockDBConnection(), { ticketId: 'ticket-1' });
+        expect.fail('Expected error');
+      } catch (error) {
+        expect((error as Error).message).to.equal('pg-boss did not insert the ticket created notification job');
+      }
+    });
+
+    it('rethrows pg-boss errors so the caller transaction rolls back', async () => {
+      const mockBoss: MockPgBoss = {
+        send: sinon.stub().resolves('job-id'),
+        createQueue: sinon.stub().rejects(new Error('boom'))
+      };
+      sinon.stub(publisherDependencies, 'getPgBoss').returns(mockBoss as unknown as PgBoss);
+
+      try {
+        await publishTicketCreatedNotificationJob(getMockDBConnection(), { ticketId: 'ticket-1' });
         expect.fail('Expected error');
       } catch (error) {
         expect((error as Error).message).to.equal('boom');
