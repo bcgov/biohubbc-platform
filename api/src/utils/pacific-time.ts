@@ -21,12 +21,12 @@ const PACIFIC_TIME_FORMAT = new Intl.DateTimeFormat('en-CA', {
  * offset applies on the date.
  *
  * @param {Date} date The instant to format.
- * @throws {Error} If the date is invalid.
+ * @throws {TypeError} If the date is invalid.
  * @return {*}  {string}
  */
 export const formatPacificTime = (date: Date): string => {
   if (Number.isNaN(date.getTime())) {
-    throw new Error('Cannot format an invalid date');
+    throw new TypeError('Cannot format an invalid date');
   }
 
   const parts = Object.fromEntries(PACIFIC_TIME_FORMAT.formatToParts(date).map(({ type, value }) => [type, value]));

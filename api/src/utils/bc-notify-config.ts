@@ -46,7 +46,13 @@ const parseApiUrl = (raw: string): string => {
     throw invalid;
   }
 
-  return `${url.origin}${url.pathname}`.replace(/\/+$/, '');
+  let pathname = url.pathname;
+
+  while (pathname.endsWith('/')) {
+    pathname = pathname.slice(0, -1);
+  }
+
+  return `${url.origin}${pathname}`;
 };
 
 /**

@@ -16,6 +16,6 @@ describe('formatPacificTime', () => {
   });
 
   it('rejects an invalid date', () => {
-    expect(() => formatPacificTime(new Date('not a date'))).to.throw(Error, 'Cannot format an invalid date');
+    expect(() => formatPacificTime(new Date('not a date'))).to.throw(TypeError, 'Cannot format an invalid date');
   });
 });
