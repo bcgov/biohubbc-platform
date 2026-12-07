@@ -934,7 +934,8 @@ describe('DownloadExportService', () => {
       const service = new DownloadExportService(getMockDBConnection());
       const result = await service.listDownloadVersionExports(DOWNLOAD_ID);
 
-      expect(listStub).to.have.been.calledOnceWithExactly(DOWNLOAD_ID, true, undefined, undefined);
+      expect(listStub).to.have.been.calledOnce;
+      expect(listStub.firstCall.args).to.eql([DOWNLOAD_ID, true, undefined, undefined]);
       expect(countStub).to.have.been.calledOnceWithExactly(DOWNLOAD_ID, true, undefined);
       expect(result).to.eql({ exports: rows, count: 2 });
     });
