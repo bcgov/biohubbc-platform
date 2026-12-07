@@ -450,14 +450,14 @@ describe('DownloadVersionRepository', () => {
     });
   });
 
-  describe('findLatestDownloadVersionWithLock', () => {
+  describe('findLatestDownloadVersion', () => {
     it('returns the newest active version of the download, whatever its decision', async () => {
-      // Verifies: newest-first with the id tie-break, active rows only, no decision filter, row locked
+      // Verifies: newest-first with the id tie-break, active rows only, no decision filter, no row lock
       const row = { download_version_id: VERSION_ID, decision: 'denied', ticket_id: TICKET_ID };
       const sqlStub = sinon.stub().resolves(mockQueryResult([row], 1));
       const repo = new DownloadVersionRepository(getMockDBConnection({ sql: sqlStub }));
 
-      const result = await repo.findLatestDownloadVersionWithLock(DOWNLOAD_ID);
+      const result = await repo.findLatestDownloadVersion(DOWNLOAD_ID);
 
       expect(result).to.equal(row);
 
@@ -465,7 +465,7 @@ describe('DownloadVersionRepository', () => {
       expect(sqlText).to.include('record_end_date IS NULL');
       expect(sqlText).to.include('ORDER BY create_date DESC, download_version_id DESC');
       expect(sqlText).to.include('LIMIT 1');
-      expect(sqlText).to.include('FOR NO KEY UPDATE');
+      expect(sqlText).to.not.include('FOR NO KEY UPDATE');
       expect(sqlText).to.not.include('decision =');
       expect(sqlStub.firstCall.args[0].values).to.deep.equal([DOWNLOAD_ID]);
     });
@@ -475,7 +475,7 @@ describe('DownloadVersionRepository', () => {
       const sqlStub = sinon.stub().resolves(mockQueryResult([], 0));
       const repo = new DownloadVersionRepository(getMockDBConnection({ sql: sqlStub }));
 
-      expect(await repo.findLatestDownloadVersionWithLock(DOWNLOAD_ID)).to.be.null;
+      expect(await repo.findLatestDownloadVersion(DOWNLOAD_ID)).to.be.null;
     });
   });
 

@@ -214,7 +214,7 @@ describe('Download version decision (integration)', function () {
     });
 
     // The version the request created.
-    const created = await downloadService.listDownloadVersions(download_id);
+    const { versions: created } = await downloadService.listDownloadVersions(download_id);
     expect(created).to.have.length(1);
     expect(created[0].decision).to.equal('approved');
 
@@ -230,7 +230,7 @@ describe('Download version decision (integration)', function () {
     expect(secondVersion.download_version_id).to.equal(rerun.download_version_id);
     expect(secondVersion.decision).to.equal('approved');
 
-    const versions = await downloadService.listDownloadVersions(download_id);
+    const { versions } = await downloadService.listDownloadVersions(download_id);
     expect(versions).to.have.length(2);
     for (const version of versions) {
       expect(version.decision).to.equal('approved');

@@ -393,20 +393,19 @@ export class DownloadVersionRepository extends BaseRepository {
   }
 
   /**
-   * Find a download's newest active version, whatever its decision, and lock its row until the
-   * transaction ends.
+   * Find a download's newest active version, whatever its decision.
    *
    * The scheduler reads it to decide the ticket and decision of the next scheduled version, so it
-   * must see a pending or denied version too. `FOR NO KEY UPDATE` is the lock a decision write
-   * takes (`getDownloadVersionWithLock`), so a decision in flight on the version is committed
-   * before this read returns it, and none can land between this read and the caller's insert.
+   * must see a pending or denied version too. The row is not locked: a build holds the version's
+   * row lock while it stores the feature set, and a locking read would make the scheduler wait for
+   * it.
    *
    * @param {string} downloadId - The parent download ID.
    * @return {Promise<DownloadVersionReviewRecord | null>} The newest version's review state, or null when the
    *   download has none.
    * @memberof DownloadVersionRepository
    */
-  async findLatestDownloadVersionWithLock(downloadId: string): Promise<DownloadVersionReviewRecord | null> {
+  async findLatestDownloadVersion(downloadId: string): Promise<DownloadVersionReviewRecord | null> {
     const sql = SQL`
       SELECT
         download_version_id,
@@ -416,8 +415,7 @@ export class DownloadVersionRepository extends BaseRepository {
       WHERE download_id = ${downloadId}
         AND record_end_date IS NULL
       ORDER BY create_date DESC, download_version_id DESC
-      LIMIT 1
-      FOR NO KEY UPDATE;
+      LIMIT 1;
     `;
 
     const response = await this.connection.sql(sql, DownloadVersionReviewRecord);

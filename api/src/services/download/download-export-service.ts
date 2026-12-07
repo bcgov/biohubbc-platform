@@ -345,44 +345,33 @@ export class DownloadExportService extends DBService {
   }
 
   /**
-   * List exports for a download, newest first, with `part_count` per row. Anyone but a system
-   * admin gets the exports of approved versions only.
+   * List one page of a download's exports, newest first, with `part_count` per row, and count all
+   * of them. Anyone but a system admin gets the exports of approved versions only; the caller is
+   * looked up once for the page and the count.
    *
    * @param {string} downloadId - The parent download ID.
    * @param {ApiPaginationOptions} [pagination] - Optional pagination and sorting parameters.
    * @param {string} [downloadVersionId] - Optional version ID used to scope the collection.
-   * @return {Promise<DownloadVersionExportListRow[]>} The matching export rows.
+   * @return {Promise<{ exports: DownloadVersionExportListRow[]; count: number }>} The page and the total.
    */
   async listDownloadVersionExports(
     downloadId: string,
     pagination?: ApiPaginationOptions,
     downloadVersionId?: string
-  ): Promise<DownloadVersionExportListRow[]> {
+  ): Promise<{ exports: DownloadVersionExportListRow[]; count: number }> {
     const approvedOnly = !(await this.userService.isSystemAdministrator());
 
-    return this.downloadVersionExportRepository.listDownloadVersionExports(
-      downloadId,
-      approvedOnly,
-      pagination,
-      downloadVersionId
-    );
-  }
+    const [exports, count] = await Promise.all([
+      this.downloadVersionExportRepository.listDownloadVersionExports(
+        downloadId,
+        approvedOnly,
+        pagination,
+        downloadVersionId
+      ),
+      this.downloadVersionExportRepository.listDownloadVersionExportsCount(downloadId, approvedOnly, downloadVersionId)
+    ]);
 
-  /**
-   * Count exports for a download, under the same rule as `listDownloadVersionExports`.
-   *
-   * @param {string} downloadId - The parent download ID.
-   * @param {string} [downloadVersionId] - Optional version ID used to scope the count.
-   * @return {Promise<number>} The number of matching exports.
-   */
-  async listDownloadVersionExportsCount(downloadId: string, downloadVersionId?: string): Promise<number> {
-    const approvedOnly = !(await this.userService.isSystemAdministrator());
-
-    return this.downloadVersionExportRepository.listDownloadVersionExportsCount(
-      downloadId,
-      approvedOnly,
-      downloadVersionId
-    );
+    return { exports, count };
   }
 
   /**
@@ -449,10 +438,15 @@ export class DownloadExportService extends DBService {
     exportId: string,
     systemUserId: number | null
   ): Promise<DownloadVersionExportRecord> {
-    await this.downloadService.getAuthorizedDownload(downloadId, systemUserId);
+    // Looked up once and handed to the download check, which would otherwise ask again.
+    const isSystemAdministrator = await this.userService.isSystemAdministrator();
 
-    const approvedOnly = !(await this.userService.isSystemAdministrator());
-    const exportRecord = await this.downloadVersionExportRepository.getDownloadVersionExport(exportId, approvedOnly);
+    await this.downloadService.getAuthorizedDownload(downloadId, systemUserId, isSystemAdministrator);
+
+    const exportRecord = await this.downloadVersionExportRepository.getDownloadVersionExport(
+      exportId,
+      !isSystemAdministrator
+    );
 
     if (exportRecord.download_id !== downloadId) {
       throw new HTTP403('Access denied');
