@@ -21,8 +21,8 @@ const makeDownloadVersion = (overrides: Partial<TicketDownloadVersion> = {}): Ti
   decision: 'pending',
   create_date: '2026-11-20T12:00:00.000Z',
   feature_type_counts: [
-    { feature_type_name: 'Animal', feature_count: 12 },
-    { feature_type_name: 'Observation', feature_count: 340 }
+    { feature_type_name: 'animal', feature_count: 12 },
+    { feature_type_name: 'species_observation', feature_count: 340 }
   ],
   ...overrides
 });
@@ -51,7 +51,7 @@ describe('TicketTimelineDataReleaseItem', () => {
     );
     expect(screen.getByText('Ready')).toBeVisible();
     expect(screen.getByText('Animal: 12 features')).toBeVisible();
-    expect(screen.getByText('Observation: 340 features')).toBeVisible();
+    expect(screen.getByText('Species Observation: 340 features')).toBeVisible();
   });
 
   it('shows the build status of a version that is still building, apart from its decision', () => {
