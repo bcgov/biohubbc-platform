@@ -1,9 +1,9 @@
 import { defaultPoolConfig, initDBPool } from './database/db';
 import { initDBConstants } from './database/db-constants';
+import { validateTicketCreatedNotificationConfig } from './queue/jobs/ticket-created-notification-job';
 import { initPgBoss, stopPgBoss } from './queue/pg-boss-service';
 import { registerWorkers } from './queue/worker';
-import { getAppBaseUrl } from './utils/app-url';
-import { getBcNotifyAdminRecipients, validateBcNotifyConfig } from './utils/bc-notify-config';
+import { validateBcNotifyConfig } from './utils/bc-notify-config';
 import { getLogger } from './utils/logger';
 
 const defaultLog = getLogger('queue');
@@ -20,9 +20,7 @@ const startQueue = async (): Promise<void> => {
   // than by every send. Ticket notifications link to the frontend, so emailing administrators needs
   // a usable APP_HOST.
   validateBcNotifyConfig();
-  if (getBcNotifyAdminRecipients().length > 0) {
-    getAppBaseUrl();
-  }
+  validateTicketCreatedNotificationConfig();
 
   // Initialize database pool
   initDBPool(defaultPoolConfig);

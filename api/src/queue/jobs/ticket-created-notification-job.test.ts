@@ -15,7 +15,8 @@ import {
   ITicketCreatedNotificationJobData,
   ticketCreatedNotificationFailedHandler,
   ticketCreatedNotificationJobDependencies,
-  ticketCreatedNotificationJobHandler
+  ticketCreatedNotificationJobHandler,
+  validateTicketCreatedNotificationConfig
 } from './ticket-created-notification-job';
 
 const RECIPIENTS = ['admin-one@example.com', 'admin-two@example.com'];
@@ -81,6 +82,7 @@ const captureRejection = async (promise: Promise<unknown>): Promise<unknown> => 
 describe('ticket-created-notification-job', () => {
   let connection: ReturnType<typeof getMockDBConnection>;
   let getRecipientsStub: sinon.SinonStub;
+  let getAppBaseUrlStub: sinon.SinonStub;
   let findTicketStub: sinon.SinonStub;
   let sendEmailStub: sinon.SinonStub;
 
@@ -95,7 +97,9 @@ describe('ticket-created-notification-job', () => {
     getRecipientsStub = sinon
       .stub(ticketCreatedNotificationJobDependencies, 'getBcNotifyAdminRecipients')
       .returns(RECIPIENTS);
-    sinon.stub(ticketCreatedNotificationJobDependencies, 'getAppBaseUrl').returns('https://biohub.example.gov.bc.ca');
+    getAppBaseUrlStub = sinon
+      .stub(ticketCreatedNotificationJobDependencies, 'getAppBaseUrl')
+      .returns('https://biohub.example.gov.bc.ca');
     findTicketStub = sinon.stub(TicketService.prototype, 'findTicketById').resolves(TICKET);
     sendEmailStub = sinon.stub(BcNotifyService.prototype, 'sendEmail').resolves('notify-1');
   });
@@ -180,6 +184,17 @@ describe('ticket-created-notification-job', () => {
       expect(inspect(entries, { depth: null })).not.to.include('@example.com');
     });
 
+    it('logs a failure that is not an Error with an unknown reason', async () => {
+      sendEmailStub.rejects({ code: 'ECONNRESET' });
+
+      const entries = await captureLogs(async () => {
+        await captureRejection(ticketCreatedNotificationJobHandler([JOB]));
+      });
+
+      const failure = entries.find((entry) => entry.message === 'Ticket created notification failed');
+      expect(failure?.reason).to.equal('unknown error');
+    });
+
     it('logs a sent notification by its notifyId and address count only', async () => {
       const entries = await captureLogs(() => ticketCreatedNotificationJobHandler([JOB]));
 
@@ -189,6 +204,32 @@ describe('ticket-created-notification-job', () => {
         addressCount: 2
       });
       expect(inspect(entries, { depth: null })).not.to.include('@example.com');
+    });
+  });
+
+  describe('validateTicketCreatedNotificationConfig', () => {
+    it('reads APP_HOST when administrator recipients are configured', () => {
+      validateTicketCreatedNotificationConfig();
+
+      expect(getAppBaseUrlStub.calledOnce).to.be.true;
+    });
+
+    it('rejects an unusable APP_HOST when administrator recipients are configured', () => {
+      getAppBaseUrlStub.throws(new Error('APP_HOST must be set to build links to the BioHub frontend'));
+
+      expect(() => validateTicketCreatedNotificationConfig()).to.throw(
+        Error,
+        'APP_HOST must be set to build links to the BioHub frontend'
+      );
+    });
+
+    it('leaves APP_HOST unread when no recipients are configured', () => {
+      getRecipientsStub.returns([]);
+      getAppBaseUrlStub.throws(new Error('APP_HOST must be set to build links to the BioHub frontend'));
+
+      validateTicketCreatedNotificationConfig();
+
+      expect(getAppBaseUrlStub.callCount).to.equal(0);
     });
   });
 

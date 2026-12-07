@@ -26,6 +26,22 @@ export const ticketCreatedNotificationJobDependencies = {
 };
 
 /**
+ * Check that the queue can build ticket created notifications, so a misconfigured deployment fails
+ * on start rather than on its first ticket.
+ *
+ * Every notification links to the frontend, so while administrator recipients are configured
+ * `APP_HOST` must be usable. With no recipients the job sends nothing and never reads `APP_HOST`.
+ *
+ * @throws {Error} If recipients are configured and `APP_HOST` is unset or unusable.
+ * @return {*}  {void}
+ */
+export const validateTicketCreatedNotificationConfig = (): void => {
+  if (ticketCreatedNotificationJobDependencies.getBcNotifyAdminRecipients().length > 0) {
+    ticketCreatedNotificationJobDependencies.getAppBaseUrl();
+  }
+};
+
+/**
  * Email the configured administrators about one created ticket.
  *
  * The ticket is read and its connection released before the email is sent, so a slow BC Notify
