@@ -75,62 +75,23 @@ jobs:
           echo Git Labels: "$LABELS"
           echo PR in Draft: ${{ github.event.pull_request.draft || 'false' }}
 
-  # Checkout the repo once and cache it for use in subsequent jobs
-  checkoutRepo:
-    name: Checkout and cache target branch
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    # Every later job depends on this one, so when the gate says there is nothing to deploy they
-    # are all skipped with it.
-    if: ${{ (github.event.pull_request.merged == true || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') &&
-      needs.checkEnv.outputs.deploy == 'true' }}
-    outputs:
-      timestamp: ${{ needs.checkEnv.outputs.timestamp }}
-    needs:
-      - checkEnv
-    steps:
-      - name: Checkout Target Branch
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      # Cache the repo
-      - name: Cache repo
-        uses: actions/cache@v6
-        id: cache-repo
-        env:
-          cache-name: cache-repo
-        with:
-          # Cache repo based on the commit sha that triggered the workflow
-          path: ${{ github.workspace }}
-          key: ${{ runner.os }}-build-${{ env.cache-name }}-${{ github.event.pull_request.head.sha || github.sha }}
-
   # Build the web frontend app image
   buildAndPushApp:
     name: Build App Image
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    if: ${{ github.event.pull_request.merged == true || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
+    # The deploy and prune jobs depend on the builds, so when checkEnv finds nothing to deploy
+    # they are all skipped together.
+    if: ${{ (github.event.pull_request.merged == true || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') &&
+      needs.checkEnv.outputs.deploy == 'true' }}
     env:
-      IMAGE_TAG: build-1.0.0-${{ needs.checkoutRepo.outputs.timestamp }}-${{ github.base_ref || github.ref_name }}
+      IMAGE_TAG: build-1.0.0-${{ needs.checkEnv.outputs.timestamp }}-${{ github.base_ref || github.ref_name }}
       BRANCH: ${{ github.base_ref || github.ref_name }}
       APP_NAME: "biohub-platform-app"
     needs:
-      - checkoutRepo
+      - checkEnv
     steps:
-      # Load repo from cache
-      - name: Cache repo
-        uses: actions/cache@v6
-        id: cache-repo
-        env:
-          cache-name: cache-repo
-        with:
-          path: ${{ github.workspace }}
-          key: ${{ runner.os }}-build-${{ env.cache-name }}-${{ github.event.pull_request.head.sha || github.sha }}
-
-      # Checkout the branch if not restored via cache
       - name: Checkout Target Branch
-        if: steps.cache-repo.outputs.cache-hit != 'true'
         uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -161,27 +122,18 @@ jobs:
     name: Build Database Setup Image
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    if: ${{ github.event.pull_request.merged == true || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
+    # The deploy and prune jobs depend on the builds, so when checkEnv finds nothing to deploy
+    # they are all skipped together.
+    if: ${{ (github.event.pull_request.merged == true || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') &&
+      needs.checkEnv.outputs.deploy == 'true' }}
     env:
-      IMAGE_TAG: build-1.0.0-${{ needs.checkoutRepo.outputs.timestamp }}-${{ github.base_ref || github.ref_name }}
+      IMAGE_TAG: build-1.0.0-${{ needs.checkEnv.outputs.timestamp }}-${{ github.base_ref || github.ref_name }}
       BRANCH: ${{ github.base_ref || github.ref_name }}
       APP_NAME: "biohub-platform-db-setup"
     needs:
-      - checkoutRepo
+      - checkEnv
     steps:
-      # Load repo from cache
-      - name: Cache repo
-        uses: actions/cache@v6
-        id: cache-repo
-        env:
-          cache-name: cache-repo
-        with:
-          path: ${{ github.workspace }}
-          key: ${{ runner.os }}-build-${{ env.cache-name }}-${{ github.event.pull_request.head.sha || github.sha }}
-
-      # Checkout the branch if not restored via cache
       - name: Checkout Target Branch
-        if: steps.cache-repo.outputs.cache-hit != 'true'
         uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -212,27 +164,18 @@ jobs:
     name: Build API Image
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    if: ${{ github.event.pull_request.merged == true || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
+    # The deploy and prune jobs depend on the builds, so when checkEnv finds nothing to deploy
+    # they are all skipped together.
+    if: ${{ (github.event.pull_request.merged == true || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') &&
+      needs.checkEnv.outputs.deploy == 'true' }}
     env:
-      IMAGE_TAG: build-1.0.0-${{ needs.checkoutRepo.outputs.timestamp }}-${{ github.base_ref || github.ref_name }}
+      IMAGE_TAG: build-1.0.0-${{ needs.checkEnv.outputs.timestamp }}-${{ github.base_ref || github.ref_name }}
       BRANCH: ${{ github.base_ref || github.ref_name }}
       APP_NAME: "biohub-platform-api"
     needs:
-      - checkoutRepo
+      - checkEnv
     steps:
-      # Load repo from cache
-      - name: Cache repo
-        uses: actions/cache@v6
-        id: cache-repo
-        env:
-          cache-name: cache-repo
-        with:
-          path: ${{ github.workspace }}
-          key: ${{ runner.os }}-build-${{ env.cache-name }}-${{ github.event.pull_request.head.sha || github.sha }}
-
-      # Checkout the branch if not restored via cache
       - name: Checkout Target Branch
-        if: steps.cache-repo.outputs.cache-hit != 'true'
         uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -262,28 +205,21 @@ jobs:
     name: Build Martin Gateway Image
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    if: ${{ github.event.pull_request.merged == true || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
+    # The deploy and prune jobs depend on the builds, so when checkEnv finds nothing to deploy
+    # they are all skipped together.
+    if: ${{ (github.event.pull_request.merged == true || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') &&
+      needs.checkEnv.outputs.deploy == 'true' }}
     env:
-      IMAGE_TAG: build-1.0.0-${{ needs.checkoutRepo.outputs.timestamp }}-${{ github.base_ref || github.ref_name }}
+      IMAGE_TAG: build-1.0.0-${{ needs.checkEnv.outputs.timestamp }}-${{ github.base_ref || github.ref_name }}
       BRANCH: ${{ github.base_ref || github.ref_name }}
       APP_NAME: "biohub-platform-martin-gateway"
     needs:
-      - checkoutRepo
+      - checkEnv
     steps:
-      # Load repo from cache
-      - name: Cache repo
-        uses: actions/cache@v6
-        id: cache-repo
-        env:
-          cache-name: cache-repo
-        with:
-          path: ${{ github.workspace }}
-          key: ${{ runner.os }}-build-${{ env.cache-name }}-${{ github.event.pull_request.head.sha || github.sha }}
-
-      # Checkout the branch if not restored via cache
       - name: Checkout Target Branch
-        if: steps.cache-repo.outputs.cache-hit != 'true'
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       # Authenticate Docker with OpenShift registry.
       # The registry route intermittently times out from some runner egress IPs (same source-IP drop as the
@@ -309,28 +245,16 @@ jobs:
     timeout-minutes: 20
     if: ${{ github.event.pull_request.merged == true || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
     env:
-      BUILD_TAG: ${{ needs.checkoutRepo.outputs.timestamp }}
+      BUILD_TAG: ${{ needs.checkEnv.outputs.timestamp }}
       BRANCH: ${{ github.base_ref || github.ref_name }}
     needs:
-      - checkoutRepo
+      - checkEnv
       - buildAndPushApp
       - buildAndPushDatabaseSetup
       - buildAndPushAPI
       - buildAndPushMartinGateway
     steps:
-      # Load repo from cache
-      - name: Cache repo
-        uses: actions/cache@v6
-        id: cache-repo
-        env:
-          cache-name: cache-repo
-        with:
-          path: ${{ github.workspace }}
-          key: ${{ runner.os }}-build-${{ env.cache-name }}-${{ github.event.pull_request.head.sha || github.sha }}
-
-      # Checkout the branch if not restored via cache
       - name: Checkout Target Branch
-        if: steps.cache-repo.outputs.cache-hit != 'true'
         uses: actions/checkout@v7
         with:
           persist-credentials: false
