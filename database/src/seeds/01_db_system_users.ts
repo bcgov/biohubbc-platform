@@ -67,7 +67,7 @@ const systemUsers: SystemUserSeed[] = [
     identifier: 'dahogan',
     type: SYSTEM_IDENTITY_SOURCE.IDIR,
     role_name: SYSTEM_USER_ROLE_NAME.SYSTEM_ADMINISTRATOR,
-    user_guid: '6936047233B94EA0B8C0698F6349E027'
+    user_guid: '512A02F76B4B401480354538E5967EB1'
   },
   {
     // No display_name: exercises the user_identifier fallback in user selectors.
