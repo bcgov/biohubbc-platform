@@ -1,6 +1,6 @@
 import { SubmissionUpload } from '../models/submission-upload';
 import { getLogger } from '../utils/logger';
-import { JobQueues } from './jobs';
+import { JobQueues, TICKET_CREATED_NOTIFICATION_QUEUE_OPTIONS } from './jobs';
 import {
   approveSubmissionUploadFailedHandler,
   approveSubmissionUploadJobHandler,
@@ -65,6 +65,11 @@ import {
   submissionUploadSecurityFailedHandler,
   submissionUploadSecurityJobHandler
 } from './jobs/submission-upload-security-job';
+import {
+  ITicketCreatedNotificationJobData,
+  ticketCreatedNotificationFailedHandler,
+  ticketCreatedNotificationJobHandler
+} from './jobs/ticket-created-notification-job';
 import { getPgBoss } from './pg-boss-service';
 import { IProcessDownloadVersionExportJobData } from './publisher';
 
@@ -106,6 +111,8 @@ export interface WorkerDependencies {
   evaluateTicketTagRulesFailedHandler: typeof evaluateTicketTagRulesFailedHandler;
   approveSubmissionUploadJobHandler: typeof approveSubmissionUploadJobHandler;
   approveSubmissionUploadFailedHandler: typeof approveSubmissionUploadFailedHandler;
+  ticketCreatedNotificationJobHandler: typeof ticketCreatedNotificationJobHandler;
+  ticketCreatedNotificationFailedHandler: typeof ticketCreatedNotificationFailedHandler;
 }
 
 export const workerDependencies: WorkerDependencies = {
@@ -137,7 +144,9 @@ export const workerDependencies: WorkerDependencies = {
   evaluateTicketTagRulesJobHandler,
   evaluateTicketTagRulesFailedHandler,
   approveSubmissionUploadJobHandler,
-  approveSubmissionUploadFailedHandler
+  approveSubmissionUploadFailedHandler,
+  ticketCreatedNotificationJobHandler,
+  ticketCreatedNotificationFailedHandler
 };
 
 /**
@@ -492,6 +501,25 @@ export const registerWorkers = async (): Promise<void> => {
   await boss.work<IApproveSubmissionUploadJobData>(
     JobQueues.APPROVE_SUBMISSION_UPLOAD_FAILED,
     workerDependencies.approveSubmissionUploadFailedHandler
+  );
+
+  // Create dead letter queue first (must exist before main queue references it)
+  await boss.createQueue(JobQueues.TICKET_CREATED_NOTIFICATION_FAILED);
+
+  // The publisher creates the queue with these same options, so either process may create it first. Standard
+  // policy and the default batch size of one: each job is one ticket's email, sent once.
+  await boss.createQueue(JobQueues.TICKET_CREATED_NOTIFICATION, { ...TICKET_CREATED_NOTIFICATION_QUEUE_OPTIONS });
+
+  await boss.work<ITicketCreatedNotificationJobData>(
+    JobQueues.TICKET_CREATED_NOTIFICATION,
+    workerDependencies.ticketCreatedNotificationJobHandler
+  );
+
+  // The failure reason is the job's `output`, which pg-boss returns only with metadata.
+  await boss.work<ITicketCreatedNotificationJobData>(
+    JobQueues.TICKET_CREATED_NOTIFICATION_FAILED,
+    { includeMetadata: true },
+    workerDependencies.ticketCreatedNotificationFailedHandler
   );
 
   defaultLog.info({

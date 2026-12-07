@@ -102,6 +102,25 @@ describe('bc-notify-config', () => {
       });
     }
 
+    it('accepts a timeout at the cap', () => {
+      process.env.BC_NOTIFY_API_URL = 'https://notify.example.gov.bc.ca';
+      process.env.BC_NOTIFY_API_KEY = 'test-key';
+      process.env.BC_NOTIFY_REQUEST_TIMEOUT_MS = '60000';
+
+      expect(getBcNotifyConfig().requestTimeoutMs).to.equal(60000);
+    });
+
+    it('rejects a timeout above the cap, so a send always ends before its job expires', () => {
+      process.env.BC_NOTIFY_API_URL = 'https://notify.example.gov.bc.ca';
+      process.env.BC_NOTIFY_API_KEY = 'test-key';
+      process.env.BC_NOTIFY_REQUEST_TIMEOUT_MS = '60001';
+
+      expect(() => getBcNotifyConfig()).to.throw(
+        Error,
+        /^BC_NOTIFY_REQUEST_TIMEOUT_MS must be at most 60000, received: 60001$/
+      );
+    });
+
     it('rejects an unusable timeout', () => {
       process.env.BC_NOTIFY_API_URL = 'https://notify.example.gov.bc.ca';
       process.env.BC_NOTIFY_API_KEY = 'test-key';
@@ -177,6 +196,12 @@ describe('bc-notify-config', () => {
         Error,
         'BC_NOTIFY_REQUEST_TIMEOUT_MS must be a positive whole number'
       );
+    });
+
+    it('rejects a timeout above the cap', () => {
+      process.env.BC_NOTIFY_REQUEST_TIMEOUT_MS = '120000';
+
+      expect(() => validateBcNotifyConfig()).to.throw(Error, 'BC_NOTIFY_REQUEST_TIMEOUT_MS must be at most 60000');
     });
 
     it('rejects a malformed recipient list', () => {
