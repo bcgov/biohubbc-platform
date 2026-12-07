@@ -134,6 +134,42 @@ describe('ArtifactAccessRequestService', () => {
       ]);
     });
 
+    it('fills in the company and organization lines the requester left out', async () => {
+      await new ArtifactAccessRequestService(getMockDBConnection()).sendAccessRequestEmails({
+        ...REQUEST,
+        companyInformation: undefined,
+        professionalOrganization: undefined
+      });
+
+      const body: string = sendEmailStub.firstCall.args[0].body;
+
+      expect(body.split('\n').slice(-13)).to.deep.equal([
+        '',
+        'Company information:',
+        '  Company: ',
+        '  Job title: ',
+        '  Street address: ',
+        '  City: ',
+        '  Postal code: ',
+        '',
+        'Professional organization:',
+        '  Organization: N/A',
+        '  Member number: N/A',
+        '',
+        'View the documents: http://localhost:7200/login?redirect=%2Fsubmissions%2F7'
+      ]);
+    });
+
+    it('links to the login path without a host when APP_HOST is unset', async () => {
+      delete process.env.APP_HOST;
+
+      await new ArtifactAccessRequestService(getMockDBConnection()).sendAccessRequestEmails(REQUEST);
+
+      const body: string = sendEmailStub.firstCall.args[0].body;
+
+      expect(body.split('\n').at(-1)).to.equal('View the documents: /login?redirect=%2Fsubmissions%2F7');
+    });
+
     it('keeps each single-line field on its own line', async () => {
       await new ArtifactAccessRequestService(getMockDBConnection()).sendAccessRequestEmails({
         ...REQUEST,
