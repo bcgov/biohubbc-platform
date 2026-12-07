@@ -163,6 +163,9 @@ services:
       - BC_NOTIFY_API_URL=${BC_NOTIFY_API_URL}
       - BC_NOTIFY_API_KEY=${BC_NOTIFY_API_KEY}
       - BC_NOTIFY_REQUEST_TIMEOUT_MS=${BC_NOTIFY_REQUEST_TIMEOUT_MS}
+      - BC_NOTIFY_ADMIN_RECIPIENTS=${BC_NOTIFY_ADMIN_RECIPIENTS}
+      # Frontend URL the worker links notification emails to
+      - APP_HOST=${APP_HOST}
       # Clamav
       - CLAMAV_HOST=${CLAMAV_HOST}
       - CLAMAV_PORT=${CLAMAV_PORT}

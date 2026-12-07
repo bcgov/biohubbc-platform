@@ -190,11 +190,16 @@ biohub-platform-queue:
       host: clamav
       port: 3310
 
+    # Frontend host for links in notification emails.
+    # appHost will be dynamically set: "biohub-platform-app-1234-a0ec71-dev.apps.silver.devops.gov.bc.ca"
+
     # BC Notify (email). Same gateway as biohub-platform-api.app.bcNotify.apiUrl; both read the
     # bc-notify-api-key secret.
     bcNotify:
       apiUrl: "https://notify.digital.gov.bc.ca"
       requestTimeoutMs: "30000"
+      # As for the api: no recipients, so preview tickets email no administrator.
+      adminRecipientsSecret: ""
 
     # Logging
     logging:

@@ -92,6 +92,7 @@ biohub-platform-api:
       enabled: true
     nodeEnv: production
     nodeOptions: --max_old_space_size=4500  # 75% of 6Gi memory limit
+    # Keep equal to biohub-platform-queue.app.appHost.
     appHost: biohub-platform.apps.silver.devops.gov.bc.ca
 
     # Keycloak
@@ -168,6 +169,9 @@ biohub-platform-queue:
       enabled: true
       host: clamav
       port: 3310
+
+    # Frontend host for links in notification emails. Keep equal to biohub-platform-api.app.appHost.
+    appHost: biohub-platform.apps.silver.devops.gov.bc.ca
 
     # BC Notify (email). Same gateway as biohub-platform-api.app.bcNotify.apiUrl; both read the
     # bc-notify-api-key secret.
