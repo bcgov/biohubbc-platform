@@ -7,8 +7,10 @@ const MASK = '********';
 
 /**
  * Regex used to detect sensitive keys that must be redacted.
+ *
+ * `email` and `recipient` cover personal addresses, such as a request body logged with an error.
  */
-const SENSITIVE_KEY_REGEX = /(password|passwd|pwd|secret|token|api[_-]?key|authorization|cookie)/i;
+const SENSITIVE_KEY_REGEX = /(password|passwd|pwd|secret|token|api[_-]?key|authorization|cookie|email|recipient)/i;
 
 /**
  * Public logger interface exposed to consumers.
@@ -85,8 +87,14 @@ const getTransportTypes = (): Array<'console' | 'file'> => {
 
 /**
  * Recursively redact sensitive values from an object or array.
+ *
+ * A value is replaced whole when its key matches `SENSITIVE_KEY_REGEX`; string values under other
+ * keys are not inspected.
+ *
+ * @param {unknown} value Log metadata.
+ * @return {*}  {unknown} A copy with sensitive values masked.
  */
-const redactSecrets = (value: unknown): unknown => {
+export const redactSecrets = (value: unknown): unknown => {
   if (Array.isArray(value)) {
     return value.map(redactSecrets);
   }
