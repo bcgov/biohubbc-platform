@@ -177,7 +177,7 @@ describe('DownloadVersionPage', () => {
     expect(breadcrumb).toHaveTextContent('March 1, 2026');
   });
 
-  it('renders the download header with Features and Exports tabs and no Export action', async () => {
+  it('renders the download header with Exports and Features tabs, opening on Exports, and no Export action', async () => {
     const { findByRole, getAllByRole, getByRole, queryByRole } = renderPage();
 
     expect(await findByRole('heading', { name: 'Bears in BC' })).toBeVisible();
@@ -190,16 +190,24 @@ describe('DownloadVersionPage', () => {
     expect(breadcrumb).toHaveTextContent('March 1, 2026');
     expect(within(breadcrumb).queryByRole('link', { name: 'March 1, 2026' })).not.toBeInTheDocument();
     expect(queryByRole('button', { name: 'Export' })).not.toBeInTheDocument();
-    expect(getByRole('heading', { name: /^Features/ })).toBeVisible();
+    expect(await findByRole('heading', { name: /^Exports/ })).toBeVisible();
     expect(getAllByRole('tab').map((tab) => [tab.textContent, tab.getAttribute('aria-selected')])).toEqual([
-      ['Features', 'true'],
-      ['Exports', 'false']
+      ['Exports', 'true'],
+      ['Features', 'false']
     ]);
     expect(mockGetDownloadVersion).toHaveBeenCalledWith(DOWNLOAD_ID, VERSION_ID, { signal: expect.any(AbortSignal) });
   });
 
+  /** Renders the page and opens its Features tab; the page opens on Exports. */
+  const renderFeaturesTab = async () => {
+    const page = renderPage();
+    fireEvent.click(await page.findByRole('tab', { name: 'Features' }));
+
+    return page;
+  };
+
   it('lists the version features on the Features tab, asking for the first page only', async () => {
-    const { findByText, getByRole } = renderPage();
+    const { findByText, getByRole } = await renderFeaturesTab();
 
     expect(await findByText('44444444-5555-6666-7777-888888888888')).toBeVisible();
     // The feature type is shown by its display label, not the API's raw name.
@@ -215,7 +223,7 @@ describe('DownloadVersionPage', () => {
 
   it('explains, without an error dialog, that a version built before feature lists has none', async () => {
     mockListDownloadVersionFeatures.mockRejectedValue(Object.assign(new Error('conflict'), { status: 409 }));
-    const { findByText, queryByRole } = renderPage();
+    const { findByText, queryByRole } = await renderFeaturesTab();
 
     expect(
       await findByText('This version was built before feature lists were recorded. Its exports are still available.')
@@ -227,7 +235,7 @@ describe('DownloadVersionPage', () => {
 
   it('does not ask again for the features of a version that has no feature list when the tab is reopened', async () => {
     mockListDownloadVersionFeatures.mockRejectedValue(Object.assign(new Error('conflict'), { status: 409 }));
-    const { findByRole, findByText } = renderPage();
+    const { findByRole, findByText } = await renderFeaturesTab();
     const message = 'This version was built before feature lists were recorded. Its exports are still available.';
 
     expect(await findByText(message)).toBeVisible();
@@ -240,7 +248,7 @@ describe('DownloadVersionPage', () => {
 
   it('shows a skeleton, not an empty table, while the first page of features loads', async () => {
     mockListDownloadVersionFeatures.mockReturnValue(new Promise(() => undefined));
-    const { findByRole, queryByRole, queryByText } = renderPage();
+    const { findByRole, queryByRole, queryByText } = await renderFeaturesTab();
 
     // The header already counts the version's features, so the table must not say there are none.
     expect(await findByRole('heading', { name: 'Features (42)' })).toBeVisible();
@@ -250,7 +258,7 @@ describe('DownloadVersionPage', () => {
 
   it('keeps the table and says the features could not be loaded, not that there are none, when the request fails', async () => {
     mockListDownloadVersionFeatures.mockRejectedValue(Object.assign(new Error('server error'), { status: 500 }));
-    const { findByText, findByRole, getByRole, queryByText } = renderPage();
+    const { findByText, findByRole, getByRole, queryByText } = await renderFeaturesTab();
 
     expect(await findByText('Unable to load features.')).toBeVisible();
     expect(await findByRole('dialog')).toHaveTextContent('Failed to load features');
@@ -263,7 +271,7 @@ describe('DownloadVersionPage', () => {
 
   it('says a failed version has no features, without asking for them', async () => {
     mockGetDownloadVersion.mockResolvedValue({ ...version, status: 'failed', feature_count: null });
-    const { findByText, queryByText } = renderPage();
+    const { findByText, queryByText } = await renderFeaturesTab();
 
     expect(await findByText('This version failed to build, so it has no features.')).toBeVisible();
     expect(queryByText('Features are listed when the version has been built.')).not.toBeInTheDocument();
@@ -272,7 +280,7 @@ describe('DownloadVersionPage', () => {
 
   it('does not request features for a version that is not ready', async () => {
     mockGetDownloadVersion.mockResolvedValue({ ...version, status: 'processing', feature_count: null });
-    const { findByText, getByRole } = renderPage();
+    const { findByText, getByRole } = await renderFeaturesTab();
 
     expect(await findByText('Features are listed when the version has been built.')).toBeVisible();
     // No count yet, rather than a false "(0)".
@@ -282,8 +290,6 @@ describe('DownloadVersionPage', () => {
 
   it('lists the exports of this version by format, time and status, each with its Download action', async () => {
     const { findByRole, getAllByRole } = renderPage();
-
-    fireEvent.click(await findByRole('tab', { name: 'Exports' }));
 
     expect(await findByRole('button', { name: 'Download' })).toBeEnabled();
     expect(getAllByRole('columnheader').map((header) => header.textContent)).toEqual(['Format', 'Time', 'Status', '']);
@@ -298,7 +304,6 @@ describe('DownloadVersionPage', () => {
   it('downloads every part of a ready export to the client', async () => {
     const { findByRole } = renderPage();
 
-    fireEvent.click(await findByRole('tab', { name: 'Exports' }));
     fireEvent.click(await findByRole('button', { name: 'Download' }));
 
     await waitFor(() => {
@@ -314,7 +319,6 @@ describe('DownloadVersionPage', () => {
     mockGetDownloadVersion.mockResolvedValueOnce({ ...version, status: 'processing' });
     const { findByRole, queryByRole } = renderPage();
 
-    fireEvent.click(await findByRole('tab', { name: 'Exports' }));
     expect(await findByRole('heading', { name: 'Exports (0)' })).toBeVisible();
     expect(mockListDownloadVersionExports).not.toHaveBeenCalled();
 
@@ -340,7 +344,6 @@ describe('DownloadVersionPage', () => {
     });
     const { findByRole } = renderPage();
 
-    fireEvent.click(await findByRole('tab', { name: 'Exports' }));
     expect(await findByRole('button', { name: 'Download' })).toBeDisabled();
 
     await act(() => vi.advanceTimersByTimeAsync(5000));
