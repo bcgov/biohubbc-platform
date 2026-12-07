@@ -66,9 +66,8 @@ const columns: GridColDef<DownloadVersionFeature>[] = [
  *
  * A version that is not ready has no list yet, a failed version never will, and a version built
  * before feature lists were recorded has none at all (the API answers 409); each shows a message
- * instead of the table. The first page shows a skeleton while it loads. A failed request keeps the
- * table and its pager, so another page can be tried, and the table says the features could not be
- * loaded rather than that there are none.
+ * instead of the table. The first page shows a skeleton while it loads. After a failed request the
+ * table says the features could not be loaded rather than that there are none.
  *
  * @param {DownloadVersionFeaturesSectionProps} props - Parent download, version and its status.
  * @return {JSX.Element} The Features section.
@@ -131,7 +130,8 @@ export const DownloadVersionFeaturesSection = ({
           columns={columns}
           getRowId={(row) => row.submission_feature_id}
           noRowsMessage={featuresQuery.isError ? 'Unable to load features.' : 'No features'}
-          rowCount={total ?? 0}
+          // A failed request has no rows to page through; with no count the table shows its message.
+          rowCount={featuresQuery.isError ? 0 : (total ?? 0)}
           paginationModel={grid.paginationModel}
           setPaginationModel={grid.handlePaginationChange}
           sortModel={grid.sortModel}
