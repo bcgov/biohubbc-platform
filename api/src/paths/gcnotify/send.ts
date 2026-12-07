@@ -1,14 +1,10 @@
 import { RequestHandler } from 'express';
 import { Operation } from 'express-openapi';
 import { SYSTEM_ROLE } from '../../constants/roles';
-import { getDBConnection } from '../../database/db';
-import { IgcNotifyPostReturn } from '../../interfaces/gcnotify.interface';
 import { defaultErrorResponses } from '../../openapi/schemas/http-responses';
 import { authorizeRequestHandler } from '../../request-handlers/security/authorization';
-import { GCNotifyService } from '../../services/gcnotify-service';
-import { getLogger } from '../../utils/logger';
-
-const defaultLog = getLogger('paths/gcnotify/send');
+import { BcNotifyService } from '../../services/bc-notify-service';
+import { BC_NOTIFY_MAX_RECIPIENTS } from '../../utils/bc-notify-config';
 
 export const POST: Operation = [
   authorizeRequestHandler(() => {
@@ -25,67 +21,43 @@ export const POST: Operation = [
 ];
 
 POST.apiDoc = {
-  description: 'Send notification to defined recipient',
-  tags: ['user'],
+  description: 'Send a plain-text email through BC Notify.',
+  tags: ['notification'],
   security: [
     {
       Bearer: []
     }
   ],
   requestBody: {
-    description: 'Send notification to given recipient',
+    description: 'The recipients, subject and body of the email.',
     content: {
       'application/json': {
         schema: {
-          title: 'User Response Object',
+          title: 'Email',
           type: 'object',
-          required: ['recipient', 'message'],
+          additionalProperties: false,
+          required: ['recipients', 'subject', 'body'],
           properties: {
-            recipient: {
-              type: 'object',
-              oneOf: [
-                {
-                  required: ['emailAddress']
-                },
-                {
-                  required: ['phoneNumber']
-                },
-                {
-                  required: ['userId']
-                }
-              ],
-              properties: {
-                emailAddress: {
-                  type: 'string'
-                },
-                phoneNumber: {
-                  type: 'string'
-                },
-                userId: {
-                  type: 'number'
-                }
+            recipients: {
+              type: 'array',
+              description: 'Email addresses to send to.',
+              minItems: 1,
+              maxItems: BC_NOTIFY_MAX_RECIPIENTS,
+              items: {
+                type: 'string',
+                minLength: 1
               }
             },
-            message: {
-              type: 'object',
-              required: ['subject', 'header', 'body1', 'body2', 'footer'],
-              properties: {
-                subject: {
-                  type: 'string'
-                },
-                header: {
-                  type: 'string'
-                },
-                body1: {
-                  type: 'string'
-                },
-                body2: {
-                  type: 'string'
-                },
-                footer: {
-                  type: 'string'
-                }
-              }
+            subject: {
+              type: 'string',
+              minLength: 1,
+              maxLength: 500
+            },
+            body: {
+              type: 'string',
+              description: 'Plain-text body, sent as written.',
+              minLength: 1,
+              maxLength: 50000
             }
           }
         }
@@ -94,30 +66,18 @@ POST.apiDoc = {
   },
   responses: {
     200: {
-      description: 'GC Notify Response',
+      description: 'BC Notify accepted the email for delivery.',
       content: {
         'application/json': {
           schema: {
-            title: 'User Response Object',
+            title: 'Accepted email',
             type: 'object',
+            additionalProperties: false,
+            required: ['notifyId'],
             properties: {
-              content: {
-                type: 'object'
-              },
-              id: {
-                type: 'string'
-              },
-              reference: {
-                type: 'string'
-              },
-              scheduled_for: {
-                type: 'string'
-              },
-              template: {
-                type: 'object'
-              },
-              uri: {
-                type: 'string'
+              notifyId: {
+                type: 'string',
+                description: 'Id BC Notify assigned to the email, for looking up its delivery status.'
               }
             }
           }
@@ -129,37 +89,16 @@ POST.apiDoc = {
 };
 
 /**
- * Send Notification to a recipient.
+ * Send a plain-text email through BC Notify and return the id it was accepted under.
  *
  * @returns {RequestHandler}
  */
 export function sendNotification(): RequestHandler {
   return async (req, res) => {
-    const connection = getDBConnection(req.keycloak_token);
-    const gcnotifyService = new GCNotifyService(connection);
+    const { recipients, subject, body } = req.body;
 
-    const recipient = req.body?.recipient;
-    const message = req.body?.message;
+    const notifyId = await new BcNotifyService().sendEmail({ recipients, subject, body });
 
-    try {
-      let response = {} as IgcNotifyPostReturn;
-
-      if (recipient.emailAddress) {
-        response = await gcnotifyService.sendEmailGCNotification(recipient.emailAddress, message);
-      }
-
-      if (recipient.phoneNumber) {
-        response = await gcnotifyService.sendPhoneNumberGCNotification(recipient.phoneNumber, message);
-      }
-
-      if (recipient.userId) {
-        defaultLog.error({ label: 'send gcnotify', message: 'email and sms from Id not implemented yet' });
-      }
-
-      return res.status(200).json(response);
-    } catch (error) {
-      defaultLog.error({ label: 'send gcnotify', message: 'error', error });
-      throw error;
-    }
+    return res.status(200).json({ notifyId });
   };
 }
