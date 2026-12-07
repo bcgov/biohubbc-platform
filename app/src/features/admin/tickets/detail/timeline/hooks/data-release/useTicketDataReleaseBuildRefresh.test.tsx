@@ -5,7 +5,8 @@ import { act, renderHook } from 'test-helpers/test-utils';
 import { Mock } from 'vitest';
 import {
   TICKET_DATA_RELEASE_BUILD_REFRESH_MS,
-  TICKET_DATA_RELEASE_BUILD_REFRESH_TIMEOUT_MS,
+  TICKET_DATA_RELEASE_BUILD_FAST_REFRESH_WINDOW_MS,
+  TICKET_DATA_RELEASE_BUILD_SLOW_REFRESH_MS,
   useTicketDataReleaseBuildRefresh
 } from './useTicketDataReleaseBuildRefresh';
 
@@ -58,23 +59,27 @@ describe('useTicketDataReleaseBuildRefresh', () => {
     expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ticketQueryKey, exact: true });
   });
 
-  it('stops reloading once a build has run past the time limit', () => {
+  it('slows to the long interval for a build that outlasts the short-interval window, and keeps reloading', () => {
     const queryClient = createTestQueryClient();
     const invalidateQueries = vi.spyOn(queryClient, 'invalidateQueries');
 
     renderHook(() => useTicketDataReleaseBuildRefresh(ticketWithReleases('processing')), { queryClient });
     act(() => {
-      vi.advanceTimersByTime(TICKET_DATA_RELEASE_BUILD_REFRESH_TIMEOUT_MS);
+      vi.advanceTimersByTime(TICKET_DATA_RELEASE_BUILD_FAST_REFRESH_WINDOW_MS);
     });
-    const reloadsWithinLimit = invalidateQueries.mock.calls.length;
-    expect(reloadsWithinLimit).toBe(
-      TICKET_DATA_RELEASE_BUILD_REFRESH_TIMEOUT_MS / TICKET_DATA_RELEASE_BUILD_REFRESH_MS
-    );
+    const fastReloads = invalidateQueries.mock.calls.length;
+    expect(fastReloads).toBe(TICKET_DATA_RELEASE_BUILD_FAST_REFRESH_WINDOW_MS / TICKET_DATA_RELEASE_BUILD_REFRESH_MS);
+
+    // Past the window a short interval brings no reload; each long interval brings one.
+    act(() => {
+      vi.advanceTimersByTime(TICKET_DATA_RELEASE_BUILD_REFRESH_MS * 2);
+    });
+    expect(invalidateQueries).toHaveBeenCalledTimes(fastReloads);
 
     act(() => {
-      vi.advanceTimersByTime(TICKET_DATA_RELEASE_BUILD_REFRESH_MS * 5);
+      vi.advanceTimersByTime(TICKET_DATA_RELEASE_BUILD_SLOW_REFRESH_MS * 3);
     });
-    expect(invalidateQueries).toHaveBeenCalledTimes(reloadsWithinLimit);
+    expect(invalidateQueries).toHaveBeenCalledTimes(fastReloads + 3);
   });
 
   it('does not reload a ticket whose releases are all built or failed, or that has none', () => {
