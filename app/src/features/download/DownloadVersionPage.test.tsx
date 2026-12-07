@@ -190,7 +190,7 @@ describe('DownloadVersionPage', () => {
     expect(breadcrumb).toHaveTextContent('March 1, 2026');
     expect(within(breadcrumb).queryByRole('link', { name: 'March 1, 2026' })).not.toBeInTheDocument();
     expect(queryByRole('button', { name: 'Export' })).not.toBeInTheDocument();
-    expect(await findByRole('heading', { name: /^Exports/ })).toBeVisible();
+    expect(await findByRole('heading', { name: 'Exports (1)' })).toBeVisible();
     expect(getAllByRole('tab').map((tab) => [tab.textContent, tab.getAttribute('aria-selected')])).toEqual([
       ['Exports', 'true'],
       ['Features', 'false']
@@ -263,7 +263,8 @@ describe('DownloadVersionPage', () => {
     expect(await findByText('Unable to load features.')).toBeVisible();
     expect(await findByRole('dialog')).toHaveTextContent('Failed to load features');
     expect(queryByText('No features')).not.toBeInTheDocument();
-    // The table stays, with the version's count, so its pager can still ask for another page.
+    expect(queryByText('No results found.')).not.toBeInTheDocument();
+    // The table stays and the header keeps the version's count.
     // The open dialog hides the page behind it from the accessibility tree.
     expect(getByRole('grid', { hidden: true })).toBeVisible();
     expect(await findByRole('heading', { name: 'Features (42)', hidden: true })).toBeVisible();

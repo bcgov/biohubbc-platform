@@ -7,9 +7,7 @@ import {
   GridSortModel,
   GridValidRowModel
 } from '@mui/x-data-grid';
-import { useCallback } from 'react';
 import CustomDataGrid from './CustomDataGrid';
-import StyledDataGridOverlay from './StyledDataGridOverlay';
 
 interface IServerPaginatedDataGridProps<T extends GridValidRowModel> {
   rows: T[];
@@ -62,9 +60,6 @@ export const ServerPaginatedDataGrid = <T extends GridValidRowModel>({
   getEstimatedRowHeight,
   sx
 }: IServerPaginatedDataGridProps<T>) => {
-  // The grid shows this overlay, not the no-rows one, when a page has no rows under a non-zero rowCount.
-  const noResultsOverlay = useCallback(() => <StyledDataGridOverlay message={noRowsMessage} />, [noRowsMessage]);
-
   return (
     <CustomDataGrid
       data-testid={dataTestId}
@@ -82,7 +77,6 @@ export const ServerPaginatedDataGrid = <T extends GridValidRowModel>({
       rowCount={rowCount}
       noRowsMessage={noRowsMessage}
       localeText={{ noRowsLabel: noRowsMessage }}
-      slots={{ noResultsOverlay }}
       disableRowSelectionOnClick
       disableColumnSelector
       checkboxSelection={checkboxSelection}
