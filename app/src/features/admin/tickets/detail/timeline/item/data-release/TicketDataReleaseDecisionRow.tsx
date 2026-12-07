@@ -1,6 +1,7 @@
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Stack from '@mui/material/Stack';
+import Typography from '@mui/material/Typography';
 import { DOWNLOAD_VERSION_DECISION_BUTTON_COLORS, DOWNLOAD_VERSION_DECISION_LABELS } from 'constants/download';
 import { ITicketDataReleaseDecisionRowProps } from './TicketTimelineDataReleaseItem.interface';
 
@@ -25,7 +26,7 @@ export const TicketDataReleaseDecisionRow = (props: ITicketDataReleaseDecisionRo
         borderColor: 'divider'
       }}>
       {downloadVersion.decision === 'pending' ? (
-        <Stack direction="row" spacing={1}>
+        <Stack direction="row" spacing={1} alignItems="center">
           <Button
             size="small"
             color="success"
@@ -37,6 +38,11 @@ export const TicketDataReleaseDecisionRow = (props: ITicketDataReleaseDecisionRo
           <Button size="small" color="error" variant="contained" onClick={() => onDeny(downloadVersion)}>
             Deny
           </Button>
+          {downloadVersion.status === 'failed' && (
+            <Typography variant="body2" color="text.secondary">
+              Build failed. Reset the data request to Reviewed and approve it again.
+            </Typography>
+          )}
         </Stack>
       ) : (
         <Button

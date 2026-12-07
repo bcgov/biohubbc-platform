@@ -38,6 +38,18 @@ describe('TicketDataReleaseDecisionRow', () => {
     }
   );
 
+  it('tells the admin how to recover a release whose build failed, and nothing for one still building', () => {
+    const { rerender } = render(
+      <TicketDataReleaseDecisionRow {...baseProps} downloadVersion={{ ...downloadVersion, status: 'failed' }} />
+    );
+    expect(screen.getByText('Build failed. Reset the data request to Reviewed and approve it again.')).toBeVisible();
+
+    rerender(
+      <TicketDataReleaseDecisionRow {...baseProps} downloadVersion={{ ...downloadVersion, status: 'processing' }} />
+    );
+    expect(screen.queryByText(/Build failed/)).not.toBeInTheDocument();
+  });
+
   it('offers Approve and Deny for a pending release and reports which was selected', async () => {
     const user = userEvent.setup();
     render(<TicketDataReleaseDecisionRow {...baseProps} downloadVersion={downloadVersion} />);

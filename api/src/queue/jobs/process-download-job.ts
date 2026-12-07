@@ -122,31 +122,33 @@ export const processDownloadJobHandler: PgBoss.WorkHandler<IProcessDownloadJobDa
       //
       // A data release (a version with a ticket) is built over everything its policy selects, with
       // no access filter for `requested_by`: a system admin reviews it on the ticket before anyone
-      // can download it, and can approve it only once this build is ready. Every other version is filtered to what `requested_by` may access.
+      // can download it, and can approve it only once this build is ready. Every other version is
+      // filtered to what `requested_by` may access.
       //
-      // The files the version gets are read in the same transaction: one per feature type, for the
-      // statements' feature types plus every feature type present in the stored set, each with its
-      // own part of the set. The set is split by feature type once, here, so no file's write walks
-      // the whole set; the parts are compressed bitmaps, together about the size of the stored set.
-      // Statements are re-read on each attempt, so a retry can resolve fewer of them than the
-      // attempt that stored the set, and every feature in the set must still land in a file. A type
-      // with a statement and no features gets its empty file.
-      const { featureCount, fileFeatureSets } = await withConnection(async (connection) => {
-        const pipelineService = new DownloadPipelineService(connection);
+      // The store commits on its own, so the version's row lock is released before the set is split:
+      // a decision on the version, or the delete of its data request, does not wait on the split.
+      const featureCount = await withConnection(async (connection) => {
         const review = await new DownloadVersionRepository(connection).getDownloadVersionReview(downloadVersionId);
-        const featureCount = await pipelineService.storeDownloadVersionFeatureSet({
+
+        return new DownloadPipelineService(connection).storeDownloadVersionFeatureSet({
           downloadVersionId,
           source,
           statements,
           applyRequesterFilter: review.ticket_id === null
         });
-        const fileFeatureSets = await pipelineService.listDownloadVersionFileFeatureSets(
-          downloadVersionId,
-          featureTypes
-        );
-
-        return { featureCount, fileFeatureSets };
       });
+
+      // The files the version gets: one per feature type, for the statements' feature types plus
+      // every feature type present in the stored set, each with its own part of the set. The set is
+      // split by feature type once, here, so no file's write walks the whole set; the parts are
+      // compressed bitmaps, together about the size of the stored set. A stored set is never
+      // rewritten, so the split reads what the store committed. Statements are re-read on each
+      // attempt, so a retry can resolve fewer of them than the attempt that stored the set, and
+      // every feature in the set must still land in a file. A type with a statement and no features
+      // gets its empty file.
+      const fileFeatureSets = await withConnection(async (connection) =>
+        new DownloadPipelineService(connection).listDownloadVersionFileFeatureSets(downloadVersionId, featureTypes)
+      );
 
       // Write one Parquet file per feature type, each from its part of the stored set. Each write
       // runs in its own transaction so completed types survive retries — S3 overwrites are
