@@ -4,8 +4,9 @@
 // connections only once the ticket commits; a ticket that is rolled back leaves no job behind.
 //
 // Unlike most DB integration tests this one COMMITS: whether another connection sees the job is the property
-// under test. The committed tickets, their teams, status rows and jobs are deleted in `after`. A queue worker
-// running against the same database may pick a job up, so jobs are matched in any state.
+// under test. The committed tickets, their teams, status rows and jobs are deleted in `after`. Each job is
+// deferred an hour before its ticket commits, so a queue worker running against the same database never sends
+// a real email for a test ticket.
 //
 // Run: make test-db
 // Requires: database container running with migrations applied.
@@ -46,6 +47,25 @@ async function readNotificationJobs(connection: IDBConnection, ticketId: string)
   );
 
   return response.rows;
+}
+
+/**
+ * Defer a ticket's notification jobs by an hour, on the ticket's own connection.
+ *
+ * Run before the ticket commits: a job no worker could see is then never due within the test, so a queue worker
+ * on the same database leaves it alone until `after` deletes it.
+ *
+ * @param {IDBConnection} connection The connection that created the ticket.
+ * @param {string} ticketId The ticket.
+ * @returns {Promise<void>}
+ */
+async function deferNotificationJobs(connection: IDBConnection, ticketId: string): Promise<void> {
+  await connection.sql(SQL`
+    UPDATE pgboss.job
+    SET start_after = now() + interval '1 hour'
+    WHERE name = ${JobQueues.TICKET_CREATED_NOTIFICATION}
+      AND data->>'ticketId' = ${ticketId}
+  `);
 }
 
 /**
@@ -90,6 +110,7 @@ describe('Ticket created notification job (integration)', function () {
         priority: 'medium',
         systemUserIds: []
       });
+      await deferNotificationJobs(connection, ticket.ticket_id);
       await connection.commit();
       committedTickets.push(ticket);
       return ticket;
