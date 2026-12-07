@@ -610,6 +610,14 @@ describe('Data request status (integration)', function () {
 
       const reset = await moveStatus(dataRequest.data_request_id, 'reviewed');
       expect(reset.status).to.equal('reviewed');
+
+      // A reset withdraws nothing: while the request is back at reviewed, the member still gets the first release.
+      expect(
+        (await memberListing(dataRequest.download_id))?.download_version_id,
+        'listed for the member while the request is reviewed'
+      ).to.equal(firstId);
+      expect((await memberVersion(dataRequest.download_id, firstId)).download_version_id).to.equal(firstId);
+
       const approved = await moveStatus(dataRequest.data_request_id, 'approved');
       expect(approved.status).to.equal('approved');
 
