@@ -7,6 +7,7 @@ import Link from '@mui/material/Link';
 import Typography from '@mui/material/Typography';
 import { DOWNLOAD_BASE_PATH, DOWNLOAD_STATUS_CHIP_PROPS } from 'constants/download';
 import { Link as RouterLink } from 'react-router-dom';
+import { getFeatureTypeDisplayLabel } from 'utils/feature-type';
 import { TicketTimelineItem } from '../layout/TicketTimelineItem';
 import { TicketDataReleaseDecisionRow } from './TicketDataReleaseDecisionRow';
 import { ITicketTimelineDataReleaseItemProps } from './TicketTimelineDataReleaseItem.interface';
@@ -51,7 +52,7 @@ export const TicketTimelineDataReleaseItem = (props: ITicketTimelineDataReleaseI
               <Divider sx={{ my: 2 }} />
               {downloadVersion.feature_type_counts.map((featureTypeCount) => (
                 <Typography key={featureTypeCount.feature_type_name} color="text.secondary" variant="body2">
-                  {`${featureTypeCount.feature_type_name}: ${featureTypeCount.feature_count} ${
+                  {`${getFeatureTypeDisplayLabel(featureTypeCount.feature_type_name)}: ${featureTypeCount.feature_count} ${
                     featureTypeCount.feature_count === 1 ? 'feature' : 'features'
                   }`}
                 </Typography>

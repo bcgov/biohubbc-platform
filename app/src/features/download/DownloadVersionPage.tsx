@@ -79,7 +79,7 @@ export const DownloadVersionPage = ({ basePath }: DownloadVersionPageProps) => {
               activeTab={activeTab}
               onTabChange={setActiveTab}
             />
-            <Container maxWidth="xl" sx={{ py: 4, px: 3 }}>
+            <Container maxWidth="lg" sx={{ py: 4, px: 3 }}>
               <ComponentSwitch<DownloadVersionTab>
                 switch={activeTab}
                 components={{

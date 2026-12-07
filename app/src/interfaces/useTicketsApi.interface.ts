@@ -7,15 +7,7 @@ export type TicketStatus = 'open' | 'closed';
 export type TicketPriority = 'low' | 'medium' | 'high' | 'critical';
 export type TicketSystemUserStatus = 'requested' | 'started' | 'blocked' | 'resolved';
 export type SubmissionUploadJobStatus =
-  | 'uploaded'
-  | 'ingesting'
-  | 'ingested'
-  | 'reconciled'
-  | 'promoted'
-  | 'indexing'
-  | 'indexed'
-  | 'invalid'
-  | 'failed';
+  'uploaded' | 'ingesting' | 'ingested' | 'reconciled' | 'promoted' | 'indexing' | 'indexed' | 'invalid' | 'failed';
 export type SubmissionValidationStatus = 'pending' | 'started' | 'completed' | 'invalid' | 'failed';
 /** `approving` is an approval whose features are still being published by a background job. */
 export type SubmissionUploadDecision = 'pending' | 'approving' | 'approved' | 'denied';
@@ -23,13 +15,7 @@ export type SubmissionUploadDecision = 'pending' | 'approving' | 'approved' | 'd
 export type RequestedSubmissionUploadDecision = 'pending' | 'approved' | 'denied';
 export type SubmissionUploadReviewScope = 'validation' | 'security';
 export type SubmissionUploadReviewTaskStatus =
-  | 'pending'
-  | 'requested'
-  | 'in_progress'
-  | 'completed'
-  | 'blocked'
-  | 'skipped'
-  | 'cancelled';
+  'pending' | 'requested' | 'in_progress' | 'completed' | 'blocked' | 'skipped' | 'cancelled';
 
 export interface ITicket {
   ticket_id: string;
@@ -74,13 +60,7 @@ export interface ITicketArtifact {
 }
 
 export type TicketRelationshipType =
-  | 'blocks'
-  | 'blocked_by'
-  | 'duplicates'
-  | 'duplicate_of'
-  | 'relates_to'
-  | 'resolves'
-  | 'resolved_by';
+  'blocks' | 'blocked_by' | 'duplicates' | 'duplicate_of' | 'relates_to' | 'resolves' | 'resolved_by';
 
 export interface ITicketReference {
   ticket_reference_id: string;
