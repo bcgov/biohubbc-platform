@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   policyId: 'policy',
   read: vi.fn(),
   status: vi.fn(),
+  update: vi.fn(),
   statement: vi.fn(),
   expressions: vi.fn(),
   snackbar: vi.fn()
@@ -17,6 +18,7 @@ vi.mock('hooks/useApi', () => ({
     policies: {
       getPolicy: mocks.read,
       updatePolicyStatus: mocks.status,
+      updatePolicy: mocks.update,
       createPolicyStatement: mocks.statement,
       getPolicyExpressions: mocks.expressions
     }
@@ -81,6 +83,29 @@ describe('usePolicyDetailPage', () => {
       expect(result.current.expressions.rowCount).toBe(change === 'policy' ? 0 : 11);
     }
   );
+
+  it.each([
+    ['a data request’s policy without its locked status', 'request', undefined],
+    ['any other policy with its status', null, PolicyStatus.REQUESTED]
+  ] as const)('saves the details of %s', async (_title, dataRequestId, sentStatus) => {
+    const queryClient = createTestQueryClient();
+    const policy = { ...original, data_request_id: dataRequestId };
+    mocks.read.mockResolvedValue(policy);
+    mocks.update.mockResolvedValue(policy);
+
+    const { result } = renderHook(() => usePolicyDetailPage(), { queryClient });
+    await waitFor(() => expect(result.current.policy).toEqual(policy));
+
+    act(() => result.current.handleSavePolicyDetails({ name: 'Renamed', description: '', status: policy.status }));
+
+    await waitFor(() =>
+      expect(mocks.update).toHaveBeenCalledWith('policy', {
+        name: 'Renamed',
+        description: undefined,
+        status: sentStatus
+      })
+    );
+  });
 
   it('invalidates the original policy after navigation without changing the newly opened policy', async () => {
     const queryClient = createTestQueryClient();

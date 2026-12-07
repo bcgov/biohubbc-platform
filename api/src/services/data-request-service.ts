@@ -466,10 +466,10 @@ export class DataRequestService extends DBService {
     const stagesRelease = current.status === 'reviewed' && status === 'approved';
 
     if (status === 'approved' && current.status !== 'reviewed' && current.status !== 'approved') {
-      throw new ApiConflictError('A data request can be approved only after it is reviewed.', [
-        'DataRequestService->updateDataRequestStatus',
-        { dataRequestId, currentStatus: current.status }
-      ]);
+      throw new ApiConflictError(
+        `This data request is ${current.status}. It can be approved only after it is reviewed. Reload the page to see its current status.`,
+        ['DataRequestService->updateDataRequestStatus', { dataRequestId, currentStatus: current.status }]
+      );
     }
 
     if (stagesRelease) {

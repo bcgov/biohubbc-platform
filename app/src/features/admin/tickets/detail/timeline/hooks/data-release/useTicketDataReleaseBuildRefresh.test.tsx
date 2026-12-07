@@ -5,6 +5,7 @@ import { act, renderHook } from 'test-helpers/test-utils';
 import { Mock } from 'vitest';
 import {
   TICKET_DATA_RELEASE_BUILD_REFRESH_MS,
+  TICKET_DATA_RELEASE_BUILD_REFRESH_TIMEOUT_MS,
   useTicketDataReleaseBuildRefresh
 } from './useTicketDataReleaseBuildRefresh';
 
@@ -55,6 +56,25 @@ describe('useTicketDataReleaseBuildRefresh', () => {
 
     expect(invalidateQueries).toHaveBeenCalledTimes(2);
     expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ticketQueryKey, exact: true });
+  });
+
+  it('stops reloading once a build has run past the time limit', () => {
+    const queryClient = createTestQueryClient();
+    const invalidateQueries = vi.spyOn(queryClient, 'invalidateQueries');
+
+    renderHook(() => useTicketDataReleaseBuildRefresh(ticketWithReleases('processing')), { queryClient });
+    act(() => {
+      vi.advanceTimersByTime(TICKET_DATA_RELEASE_BUILD_REFRESH_TIMEOUT_MS);
+    });
+    const reloadsWithinLimit = invalidateQueries.mock.calls.length;
+    expect(reloadsWithinLimit).toBe(
+      TICKET_DATA_RELEASE_BUILD_REFRESH_TIMEOUT_MS / TICKET_DATA_RELEASE_BUILD_REFRESH_MS
+    );
+
+    act(() => {
+      vi.advanceTimersByTime(TICKET_DATA_RELEASE_BUILD_REFRESH_MS * 5);
+    });
+    expect(invalidateQueries).toHaveBeenCalledTimes(reloadsWithinLimit);
   });
 
   it('does not reload a ticket whose releases are all built or failed, or that has none', () => {

@@ -191,7 +191,8 @@ export const usePolicyDetailPage = () => {
       api.policies.updatePolicy(policyId, {
         name: values.name,
         description: values.description || undefined,
-        status: values.status
+        // A data request's policy takes its status from the request, so the locked field is not sent.
+        status: policy?.data_request_id ? undefined : values.status
       }),
     onMutate: () => policyId,
     onSuccess: async (_data, _variables, changedPolicyId) => {

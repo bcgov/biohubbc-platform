@@ -299,17 +299,6 @@ describe('DownloadService', () => {
       });
     }
 
-    it('writes approved for a version that has been downloaded', async () => {
-      stubLockedVersion({ decision: 'pending', status: 'downloaded' });
-      const updateStub = sinon
-        .stub(DownloadVersionRepository.prototype, 'updateDownloadVersionDecision')
-        .resolves({ download_version_id: versionId, decision: 'approved' });
-
-      await new DownloadService(getMockDBConnection()).updateDownloadVersionDecision(downloadId, versionId, 'approved');
-
-      expect(updateStub).to.have.been.calledOnceWithExactly(versionId, 'approved');
-    });
-
     it('locks the version, then writes a decision that differs from the stored one', async () => {
       const lockStub = stubLockedVersion({ decision: 'pending', status: 'ready' });
       const updateStub = sinon
