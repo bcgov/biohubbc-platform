@@ -200,6 +200,22 @@ export class TicketRepository extends BaseRepository {
   }
 
   /**
+   * Find a single active ticket by UUID.
+   *
+   * @param {string} ticketId - Ticket UUID.
+   * @returns {Promise<Ticket | null>} The ticket, or null if it does not exist or is deleted.
+   * @memberof TicketRepository
+   */
+  async findTicketById(ticketId: string): Promise<Ticket | null> {
+    const knex = getKnex();
+    const query = knex.table('ticket').select(TICKET_COLUMNS).where('ticket_id', ticketId).whereNull('record_end_date');
+
+    const response = await this.connection.knex(query, Ticket);
+
+    return response.rows[0] ?? null;
+  }
+
+  /**
    * List active tickets with optional filters.
    *
    * @param {TicketFilters} [filters] - Optional list filters.

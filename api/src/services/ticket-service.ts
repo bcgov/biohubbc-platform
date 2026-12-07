@@ -124,6 +124,17 @@ export class TicketService extends DBService {
   }
 
   /**
+   * Find a ticket's core fields by its UUID.
+   *
+   * @param {string} ticketId - Ticket UUID.
+   * @returns {Promise<Ticket | null>} The ticket, or null if it does not exist or is deleted.
+   * @memberof TicketService
+   */
+  async findTicketById(ticketId: string): Promise<Ticket | null> {
+    return this.ticketRepository.findTicketById(ticketId);
+  }
+
+  /**
    * Get a ticket by its UUID with related history and assignment collections.
    *
    * The ticket's linked download versions (its data releases) are returned to system admins only.

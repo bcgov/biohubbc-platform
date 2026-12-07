@@ -142,6 +142,15 @@ describe('TicketService', () => {
     });
   });
 
+  describe('findTicketById', () => {
+    it('returns what the repository finds', async () => {
+      const findStub = sinon.stub(TicketRepository.prototype, 'findTicketById').resolves(null);
+
+      expect(await service.findTicketById(mockTicket.ticket_id)).to.be.null;
+      expect(findStub).to.have.been.calledOnceWithExactly(mockTicket.ticket_id);
+    });
+  });
+
   describe('getTickets / getTicketsCount', () => {
     it('delegates to repository', async () => {
       const listStub = sinon.stub(TicketRepository.prototype, 'getTickets').resolves([mockTicket]);
