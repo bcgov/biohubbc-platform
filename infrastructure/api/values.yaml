@@ -146,7 +146,7 @@ app:
     requestTimeoutMs: "30000"
     # Secret holding the administrators' comma-separated addresses under the key `recipients` (at most
     # 100). Optional like the key, and read at container start. An empty name leaves
-    # BC_NOTIFY_ADMIN_RECIPIENTS unset, so no administrator is emailed.
+    # BC_NOTIFY_ADMIN_RECIPIENTS unset, and the api then rejects secure document access requests.
     adminRecipientsSecret: bc-notify-admin-recipients
 
 # Openshift Resources

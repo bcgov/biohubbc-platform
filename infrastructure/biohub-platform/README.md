@@ -195,7 +195,8 @@ the administrators' addresses are secrets, created manually in each namespace:
 
 Both secrets are referenced as optional, so pods start without them; a send then fails with an error
 naming the missing variable. PR previews run in `a0ec71-dev` and read its `bc-notify-api-key`, but
-`values-pr.yaml` clears the recipients secret name, so previews email no administrator.
+`values-pr.yaml` clears the recipients secret name, so previews email no administrator and reject
+secure document access requests.
 
 Create or update the secrets in `a0ec71-dev`, `a0ec71-test` and `a0ec71-prod`. Reading the values
 with `read -rs` keeps them out of the shell history:

@@ -141,7 +141,7 @@ biohub-platform-api:
       apiUrl: "https://notify.digital.gov.bc.ca"
       requestTimeoutMs: "30000"
       # PR previews run in the dev namespace and would otherwise read its recipient list; with no
-      # secret name they have no administrator recipients and email no administrator.
+      # secret name they email no administrator and reject secure document access requests.
       adminRecipientsSecret: ""
 
     # Logging
