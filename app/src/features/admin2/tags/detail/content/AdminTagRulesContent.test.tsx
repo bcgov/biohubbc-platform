@@ -8,15 +8,11 @@ import { act, fireEvent, render, screen, waitFor, within } from 'test-helpers/te
 import { Mock } from 'vitest';
 import { AdminTagRulesContent } from './AdminTagRulesContent';
 
-const expression = vi.hoisted(
-  (): ExpressionTreeExpression => ({
-    type: 'expression',
-    operator: 'AND',
-    clauses: [
-      { type: 'predicate', feature_property_id: 4, blueprint_feature_type_property_id: null, operator: 'Exists' }
-    ]
-  })
-);
+const expression = vi.hoisted((): ExpressionTreeExpression => ({
+  type: 'expression',
+  operator: 'AND',
+  clauses: [{ type: 'predicate', feature_property_id: 4, blueprint_feature_type_property_id: null, operator: 'Exists' }]
+}));
 
 vi.mock('components/expression-builder/PolicyExpressionBuilder', () => ({
   PolicyExpressionBuilder: ({
