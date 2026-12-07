@@ -486,10 +486,11 @@ export class DataRequestService extends DBService {
    * Deleting the policy through `PolicyService` also rebuilds the search grants of any team the
    * policy is still linked to (requests created before requests were fulfilled through downloads).
    *
-   * Two locks are taken before anything is denied, each one a writer of new versions also takes:
-   * the policy row (an approval staging a release) and the download's newest version (a scheduled
-   * rerun). A writer that holds one commits its version before the denial runs; one that comes
-   * after reads the deleted policy or the denied newest version.
+   * The policy row is locked before anything is denied, as an approval staging a release locks it:
+   * an approval in flight commits its version before the denial runs, and one that comes after
+   * reads the deleted policy. A scheduled rerun takes no lock, so one that read the newest version
+   * just before the delete can still add a pending version; it cannot be approved, because the
+   * download belongs to a deleted request.
    *
    * @param {string} dataRequestId - Data request UUID.
    * @return {Promise<void>}
@@ -500,8 +501,6 @@ export class DataRequestService extends DBService {
     const dataRequest = await this.dataRequestRepository.getDataRequestById(dataRequestId);
 
     await this.policyService.getPolicyWithLock(dataRequest.policy_id);
-    await this.downloadService.findLatestDownloadVersionWithLock(dataRequest.download_id);
-
     await this.downloadService.denyDownloadVersions(dataRequest.download_id);
 
     await this.dataRequestRepository.deleteDataRequest(dataRequestId);

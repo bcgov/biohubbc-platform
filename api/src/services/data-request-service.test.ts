@@ -1364,7 +1364,6 @@ describe('DataRequestService', () => {
         description: null,
         status: 'approved'
       }),
-      versionLockStub: sinon.stub(DownloadService.prototype, 'findLatestDownloadVersionWithLock').resolves(null),
       denyStub: sinon.stub(DownloadService.prototype, 'denyDownloadVersions').resolves(),
       deleteRequestStub: sinon.stub(DataRequestRepository.prototype, 'deleteDataRequest').resolves(),
       deletePolicyStub: sinon.stub(PolicyService.prototype, 'deletePolicy').resolves()
@@ -1382,19 +1381,18 @@ describe('DataRequestService', () => {
       expect(deletePolicyStub).to.have.been.calledOnceWith(mockDataRequest.policy_id);
     });
 
-    it('takes the policy lock, then the newest-version lock, before it denies or deletes anything', async () => {
-      const { policyLockStub, versionLockStub, denyStub, deleteRequestStub, deletePolicyStub } = stubDelete();
+    it('takes the policy lock before it denies or deletes anything', async () => {
+      const { policyLockStub, denyStub, deleteRequestStub, deletePolicyStub } = stubDelete();
       const service = new DataRequestService(getMockDBConnection());
 
       await service.deleteDataRequest(mockDataRequest.data_request_id);
 
       expect(policyLockStub).to.have.been.calledOnceWithExactly(mockDataRequest.policy_id);
-      expect(versionLockStub).to.have.been.calledOnceWithExactly(mockDataRequest.download_id);
-      sinon.assert.callOrder(policyLockStub, versionLockStub, denyStub, deleteRequestStub, deletePolicyStub);
+      sinon.assert.callOrder(policyLockStub, denyStub, deleteRequestStub, deletePolicyStub);
     });
 
     it('denies and deletes nothing when the policy lock finds no active policy', async () => {
-      const { policyLockStub, versionLockStub, denyStub, deleteRequestStub, deletePolicyStub } = stubDelete();
+      const { policyLockStub, denyStub, deleteRequestStub, deletePolicyStub } = stubDelete();
       policyLockStub.rejects(new ApiNotFoundError('Policy not found'));
       const service = new DataRequestService(getMockDBConnection());
 
@@ -1405,7 +1403,6 @@ describe('DataRequestService', () => {
         expect(error).to.be.instanceOf(ApiNotFoundError);
       }
 
-      expect(versionLockStub).not.to.have.been.called;
       expect(denyStub).not.to.have.been.called;
       expect(deleteRequestStub).not.to.have.been.called;
       expect(deletePolicyStub).not.to.have.been.called;

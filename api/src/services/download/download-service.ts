@@ -451,8 +451,7 @@ export class DownloadService extends DBService {
    * it is returned to anyone but a system admin and the write waits on any decision in flight on
    * any version.
    *
-   * Does not enforce authorization, and takes no lock: a caller that must not race a new version
-   * locks the newest one first (`findLatestDownloadVersionWithLock`).
+   * Does not enforce authorization.
    *
    * @param {string} downloadId - The parent download ID.
    * @return {Promise<void>}
