@@ -122,7 +122,7 @@ export const processDownloadJobHandler: PgBoss.WorkHandler<IProcessDownloadJobDa
       //
       // A data release (a version with a ticket) is built over everything its policy selects, with
       // no access filter for `requested_by`: a system admin reviews it on the ticket before anyone
-      // can download it. Every other version is filtered to what `requested_by` may access.
+      // can download it, and can approve it only once this build is ready. Every other version is filtered to what `requested_by` may access.
       //
       // The files the version gets are read in the same transaction: one per feature type, for the
       // statements' feature types plus every feature type present in the stored set, each with its

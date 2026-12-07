@@ -5,13 +5,16 @@ import { DOWNLOAD_VERSION_DECISION_BUTTON_COLORS, DOWNLOAD_VERSION_DECISION_LABE
 import { ITicketDataReleaseDecisionRowProps } from './TicketTimelineDataReleaseItem.interface';
 
 /**
- * Displays the data release decision actions, or the decision made, which resets to pending when selected.
+ * Displays the data release decision actions, or the decision made, which resets to pending when selected. Approve
+ * is disabled until the release is built.
  *
  * @param {ITicketDataReleaseDecisionRowProps} props
  * @return {*}
  */
 export const TicketDataReleaseDecisionRow = (props: ITicketDataReleaseDecisionRowProps) => {
   const { downloadVersion, onApprove, onDeny, onResetDecision } = props;
+  // A release is approved only once it is built: until then its contents are not fixed, and the API refuses it.
+  const isBuilt = downloadVersion.status === 'ready' || downloadVersion.status === 'downloaded';
 
   return (
     <Box
@@ -23,7 +26,12 @@ export const TicketDataReleaseDecisionRow = (props: ITicketDataReleaseDecisionRo
       }}>
       {downloadVersion.decision === 'pending' ? (
         <Stack direction="row" spacing={1}>
-          <Button size="small" color="success" variant="contained" onClick={() => onApprove(downloadVersion)}>
+          <Button
+            size="small"
+            color="success"
+            variant="contained"
+            disabled={!isBuilt}
+            onClick={() => onApprove(downloadVersion)}>
             Approve
           </Button>
           <Button size="small" color="error" variant="contained" onClick={() => onDeny(downloadVersion)}>

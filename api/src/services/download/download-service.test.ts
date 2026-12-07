@@ -263,8 +263,55 @@ describe('DownloadService', () => {
       expect(updateStub).to.have.been.calledOnceWithExactly(versionId, 'denied');
     });
 
+    for (const status of ['pending', 'processing', 'failed'] as const) {
+      it(`refuses approved for a version whose build is ${status}, before any write`, async () => {
+        stubLockedVersion({ decision: 'pending', status });
+        const updateStub = sinon.stub(DownloadVersionRepository.prototype, 'updateDownloadVersionDecision');
+
+        try {
+          await new DownloadService(getMockDBConnection()).updateDownloadVersionDecision(
+            downloadId,
+            versionId,
+            'approved'
+          );
+          expect.fail();
+        } catch (error) {
+          expect(error).to.be.instanceOf(ApiConflictError);
+          expect((error as ApiConflictError).message).to.equal(
+            'This release is not built yet. Approve it once its build is ready.'
+          );
+        }
+
+        expect(updateStub).not.to.have.been.called;
+      });
+    }
+
+    for (const decision of ['denied', 'pending'] as const) {
+      it(`writes ${decision} for a version whose build is not ready`, async () => {
+        stubLockedVersion({ decision: decision === 'denied' ? 'pending' : 'denied', status: 'processing' });
+        const updateStub = sinon
+          .stub(DownloadVersionRepository.prototype, 'updateDownloadVersionDecision')
+          .resolves({ download_version_id: versionId, decision });
+
+        await new DownloadService(getMockDBConnection()).updateDownloadVersionDecision(downloadId, versionId, decision);
+
+        expect(updateStub).to.have.been.calledOnceWithExactly(versionId, decision);
+      });
+    }
+
+    it('writes approved for a version that has been downloaded', async () => {
+      stubLockedVersion({ decision: 'pending', status: 'downloaded' });
+      const updateStub = sinon
+        .stub(DownloadVersionRepository.prototype, 'updateDownloadVersionDecision')
+        .resolves({ download_version_id: versionId, decision: 'approved' });
+
+      await new DownloadService(getMockDBConnection()).updateDownloadVersionDecision(downloadId, versionId, 'approved');
+
+      expect(updateStub).to.have.been.calledOnceWithExactly(versionId, 'approved');
+    });
+
     it('locks the version, then writes a decision that differs from the stored one', async () => {
-      const lockStub = stubLockedVersion({ decision: 'pending' });
+      const lockStub = stubLockedVersion({ decision: 'pending', status: 'ready' });
       const updateStub = sinon
         .stub(DownloadVersionRepository.prototype, 'updateDownloadVersionDecision')
         .resolves({ download_version_id: versionId, decision: 'approved' });

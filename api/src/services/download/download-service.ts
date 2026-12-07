@@ -409,6 +409,11 @@ export class DownloadService extends DBService {
    * A version of a deleted data request's download stays denied: deleting the request withdrew its
    * releases, so only `denied` is accepted for it.
    *
+   * A version is approved only once its build is `ready` (or `downloaded`), so the decision is made
+   * on a stored feature set whose counts the admin can see. Until then its contents are not fixed:
+   * a release is built from its policy as it reads when the job runs. `denied` and `pending` are
+   * accepted at any build status.
+   *
    * Does not enforce authorization — the route admits system administrators only.
    *
    * @param {string} downloadId - The parent download ID.
@@ -417,7 +422,8 @@ export class DownloadService extends DBService {
    * @return {Promise<DownloadVersionDecisionResult>} The version id and its stored decision.
    * @throws {ApiNotFoundError} When the download version does not exist.
    * @throws {HTTP404} When the download version does not belong to the parent download.
-   * @throws {ApiConflictError} When the decision is not `denied` and the download belongs to a deleted data request.
+   * @throws {ApiConflictError} When the decision is not `denied` and the download belongs to a deleted data request,
+   *   or when the decision is `approved` and the version's build is not ready.
    * @memberof DownloadService
    */
   async updateDownloadVersionDecision(
@@ -441,6 +447,13 @@ export class DownloadService extends DBService {
 
     if (version.decision === decision) {
       return { download_version_id: version.download_version_id, decision: version.decision };
+    }
+
+    if (decision === 'approved' && version.status !== 'ready' && version.status !== 'downloaded') {
+      throw new ApiConflictError('This release is not built yet. Approve it once its build is ready.', [
+        'DownloadService->updateDownloadVersionDecision',
+        { downloadId, downloadVersionId, status: version.status }
+      ]);
     }
 
     return this.downloadVersionRepository.updateDownloadVersionDecision(downloadVersionId, decision);

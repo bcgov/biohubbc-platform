@@ -136,6 +136,9 @@ describe('Data request withdrawal (integration)', function () {
 
     const staged = after.filter((downloadVersionId) => !before.includes(downloadVersionId));
     expect(staged, 'reviewed -> approved should stage exactly one version').to.have.length(1);
+
+    // No worker runs here. Stand in for the finished build: a release is approved only once it is ready.
+    await connection.sql(SQL`UPDATE download_version SET status = 'ready' WHERE download_version_id = ${staged[0]};`);
     return staged[0];
   }
 

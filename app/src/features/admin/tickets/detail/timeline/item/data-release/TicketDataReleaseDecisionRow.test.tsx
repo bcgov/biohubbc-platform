@@ -25,6 +25,19 @@ describe('TicketDataReleaseDecisionRow', () => {
     vi.clearAllMocks();
   });
 
+  it.each(['pending', 'processing', 'failed'] as const)(
+    'disables Approve and keeps Deny for a release whose build is %s',
+    async (status) => {
+      const user = userEvent.setup();
+      render(<TicketDataReleaseDecisionRow {...baseProps} downloadVersion={{ ...downloadVersion, status }} />);
+
+      expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
+      await user.click(screen.getByRole('button', { name: 'Deny' }));
+      expect(baseProps.onDeny).toHaveBeenCalledTimes(1);
+      expect(baseProps.onApprove).not.toHaveBeenCalled();
+    }
+  );
+
   it('offers Approve and Deny for a pending release and reports which was selected', async () => {
     const user = userEvent.setup();
     render(<TicketDataReleaseDecisionRow {...baseProps} downloadVersion={downloadVersion} />);

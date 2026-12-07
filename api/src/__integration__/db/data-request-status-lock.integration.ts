@@ -244,6 +244,10 @@ describe('Data request status lock (integration)', function () {
       `);
       expect(staged.rows, 'the first release').to.have.length(1);
       olderVersionId = staged.rows[0].download_version_id;
+      // No worker runs here. Stand in for the finished build: a release is approved only once it is ready.
+      await setupConnection.sql(SQL`
+        UPDATE download_version SET status = 'ready' WHERE download_version_id = ${olderVersionId};
+      `);
       await new DownloadService(setupConnection).updateDownloadVersionDecision(
         dataRequest.download_id,
         olderVersionId,

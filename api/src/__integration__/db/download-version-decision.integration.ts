@@ -18,6 +18,7 @@ import { randomUUID } from 'node:crypto';
 import sinon from 'sinon';
 import SQL from 'sql-template-strings';
 import { defaultPoolConfig, getAPIUserDBConnection, IDBConnection, initDBPool } from '../../database/db';
+import { ApiConflictError } from '../../errors/api-error';
 import { ensureHTTPError } from '../../errors/http-error';
 import { DownloadStatusEnum } from '../../models/download-status';
 import { DownloadVersionDecision } from '../../models/download-version';
@@ -277,6 +278,18 @@ describe('Download version decision (integration)', function () {
     expect((await readDecision(downloadVersionId)).decision).to.equal('pending');
 
     await becomeSystemAdmin();
+
+    // A release that is not built yet cannot be approved: its contents are not fixed until the build is ready.
+    try {
+      await downloadService.updateDownloadVersionDecision(downloadId, downloadVersionId, 'approved');
+      expect.fail('approving an unbuilt release should be refused');
+    } catch (error) {
+      expect(error).to.be.instanceOf(ApiConflictError);
+    }
+    expect((await readDecision(downloadVersionId)).decision).to.equal('pending');
+    await connection.sql(
+      SQL`UPDATE download_version SET status = 'ready' WHERE download_version_id = ${downloadVersionId};`
+    );
 
     // Approve.
     const approved = await downloadService.updateDownloadVersionDecision(downloadId, downloadVersionId, 'approved');
