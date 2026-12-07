@@ -28,6 +28,7 @@ const makeDownloadVersion = (overrides: Partial<TicketDownloadVersion> = {}): Ti
 });
 
 const baseProps = {
+  isNewestRelease: true,
   dateLabel: 'Today',
   onApprove: vi.fn(),
   onDeny: vi.fn(),

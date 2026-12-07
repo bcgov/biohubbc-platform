@@ -15,6 +15,7 @@ const downloadVersion: TicketDownloadVersion = {
 };
 
 const baseProps = {
+  isNewestRelease: true,
   onApprove: vi.fn(),
   onDeny: vi.fn(),
   onResetDecision: vi.fn()
@@ -48,6 +49,19 @@ describe('TicketDataReleaseDecisionRow', () => {
       <TicketDataReleaseDecisionRow {...baseProps} downloadVersion={{ ...downloadVersion, status: 'processing' }} />
     );
     expect(screen.queryByText(/Build failed/)).not.toBeInTheDocument();
+  });
+
+  it('gives no recovery hint on a failed release that a newer release has replaced', () => {
+    render(
+      <TicketDataReleaseDecisionRow
+        {...baseProps}
+        isNewestRelease={false}
+        downloadVersion={{ ...downloadVersion, status: 'failed' }}
+      />
+    );
+
+    expect(screen.queryByText(/Build failed/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
   });
 
   it('offers Approve and Deny for a pending release and reports which was selected', async () => {

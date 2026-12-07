@@ -7,13 +7,14 @@ import { ITicketDataReleaseDecisionRowProps } from './TicketTimelineDataReleaseI
 
 /**
  * Displays the data release decision actions, or the decision made, which resets to pending when selected. Approve
- * is disabled until the release is built.
+ * is disabled until the release is built. A failed build says how to replace it, on the newest release only: an older
+ * one has already been replaced.
  *
  * @param {ITicketDataReleaseDecisionRowProps} props
  * @return {*}
  */
 export const TicketDataReleaseDecisionRow = (props: ITicketDataReleaseDecisionRowProps) => {
-  const { downloadVersion, onApprove, onDeny, onResetDecision } = props;
+  const { downloadVersion, isNewestRelease, onApprove, onDeny, onResetDecision } = props;
   // A release is approved only once it is built: until then its contents are not fixed, and the API refuses it.
   const isBuilt = downloadVersion.status === 'ready' || downloadVersion.status === 'downloaded';
 
@@ -38,7 +39,7 @@ export const TicketDataReleaseDecisionRow = (props: ITicketDataReleaseDecisionRo
           <Button size="small" color="error" variant="contained" onClick={() => onDeny(downloadVersion)}>
             Deny
           </Button>
-          {downloadVersion.status === 'failed' && (
+          {downloadVersion.status === 'failed' && isNewestRelease && (
             <Typography variant="body2" color="text.secondary">
               Build failed. Reset the data request to Reviewed and approve it again.
             </Typography>

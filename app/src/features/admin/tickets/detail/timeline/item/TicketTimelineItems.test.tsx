@@ -80,6 +80,26 @@ describe('TicketTimelineItems', () => {
     expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
   });
 
+  it('shows the failed-build recovery hint on the newest release of a download only', () => {
+    const olderFailed = { ...downloadVersion, status: 'failed' as const };
+    const newerFailed = {
+      ...olderFailed,
+      download_version_id: '66666666-6666-4666-8666-666666666666',
+      create_date: '2026-11-21T12:00:00.000Z'
+    };
+    render(
+      <TicketTimelineItems {...baseProps} ticket={{ ...ticket, download_versions: [olderFailed, newerFailed] }} />,
+      {
+        wrapper: MemoryRouter
+      }
+    );
+
+    expect(screen.getAllByText('Data Release')).toHaveLength(2);
+    expect(screen.getAllByText('Build failed. Reset the data request to Reviewed and approve it again.')).toHaveLength(
+      1
+    );
+  });
+
   it('renders a Data Release card per version the server sent, and passes on its decision', async () => {
     const user = userEvent.setup();
     const secondVersion = { ...downloadVersion, download_version_id: '66666666-6666-4666-8666-666666666666' };

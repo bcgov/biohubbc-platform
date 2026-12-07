@@ -194,13 +194,19 @@ export const TicketTimelineItems = (props: ITicketTimelineItemsProps) => {
           )
         };
 
-      case 'data_release':
+      case 'data_release': {
+        // The server sends versions oldest first, so the newest release of a download is its last one.
+        const newestRelease = ticket.download_versions.findLast(
+          (downloadVersion) => downloadVersion.download_id === item.download_version.download_id
+        );
+
         return {
           id: item.id,
           icon: <Icon path={TICKET_TIMELINE_ICONS.data_release} size={0.75} />,
           children: (
             <TicketTimelineDataReleaseItem
               downloadVersion={item.download_version}
+              isNewestRelease={newestRelease?.download_version_id === item.download_version.download_version_id}
               dateLabel={
                 getRelativeTimeLabel(item.create_date, {
                   maxRelativeDays: 30,
@@ -213,6 +219,7 @@ export const TicketTimelineItems = (props: ITicketTimelineItemsProps) => {
             />
           )
         };
+      }
 
       case 'comment':
         return {
