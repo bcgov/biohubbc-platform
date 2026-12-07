@@ -34,7 +34,7 @@ interface DownloadVersionPageProps {
 export const DownloadVersionPage = ({ basePath }: DownloadVersionPageProps) => {
   const { downloadId, downloadVersionId } = useParams<{ downloadId: string; downloadVersionId: string }>();
   const api = useApi();
-  const [activeTab, setActiveTab] = useState<DownloadVersionTab>('features');
+  const [activeTab, setActiveTab] = useState<DownloadVersionTab>('exports');
   const [pollUntil] = useState(() => Date.now() + DOWNLOAD_BUILD_POLL_TIMEOUT_MS);
   const downloadQuery = useQuery({
     queryKey: downloadQueryKeys.detail(downloadId ?? ''),

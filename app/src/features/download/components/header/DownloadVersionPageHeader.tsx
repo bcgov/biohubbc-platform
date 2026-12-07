@@ -79,16 +79,16 @@ export const DownloadVersionPageHeader = ({
     tabs={
       <Tabs value={activeTab} onChange={(_, value) => onTabChange(value)} aria-label="download version tabs">
         <Tab
-          value="features"
-          label="Features"
-          id="download-version-features-tab"
-          aria-controls="download-version-features"
-        />
-        <Tab
           value="exports"
           label="Exports"
           id="download-version-exports-tab"
           aria-controls="download-version-exports"
+        />
+        <Tab
+          value="features"
+          label="Features"
+          id="download-version-features-tab"
+          aria-controls="download-version-features"
         />
       </Tabs>
     }
