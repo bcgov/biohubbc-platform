@@ -1,6 +1,7 @@
-import axios, { AxiosError, AxiosInstance, AxiosResponse } from 'axios';
-import { useMemo, useRef } from 'react';
+import axios, { AxiosError, AxiosHeaders, AxiosInstance, AxiosResponse, InternalAxiosRequestConfig } from 'axios';
+import { useLayoutEffect, useMemo, useRef } from 'react';
 import { useAuth } from 'react-oidc-context';
+import { reauthenticate, refreshSession } from 'utils/authUtils';
 import { ensureProtocol } from 'utils/Utils';
 
 export class APIError extends Error {
@@ -19,70 +20,86 @@ export class APIError extends Error {
   }
 }
 
-// Max allowed refresh/re-send attempts when a request fails due to a 401 or 403 error
-const AXIOS_AUTH_REFRESH_ATTEMPTS_MAX = Number(import.meta.env.VITE_AXIOS_AUTH_REFRESH_ATTEMPTS_MAX) || 1;
+/**
+ * Request config that records whether the request has already been re-sent with a refreshed token.
+ */
+interface AuthRetryRequestConfig extends InternalAxiosRequestConfig {
+  authRetried?: boolean;
+}
 
 /**
- * Returns an instance of axios with baseURL and authorization headers set.
+ * Returns an instance of axios with baseURL set, which sends the current user's access token with every request.
  *
+ * The instance is stable for a given baseURL: the token is read when each request is sent, so a token refresh does not
+ * replace the instance or anything memoized on it.
+ *
+ * A request rejected with a 401 is re-sent once after refreshing the token. If the token cannot be refreshed the session
+ * has ended, and the user is sent to the login page. A 401 on the re-sent request is not a stale token (the token is
+ * new), so it is returned to the caller as is.
+ *
+ * @param {string} [baseUrl] The base URL for every request. Must include a protocol (http:// or https://).
  * @return {*} {AxiosInstance} an instance of axios
  */
 const useAxios = (baseUrl?: string): AxiosInstance => {
   const auth = useAuth();
 
-  // Track how many times its been attempted to refresh the token and re-send the failed request in order to prevent
-  // the possibility of an infinite loop (in the case where the token is unable to ever successfully refresh).
-  const authRefreshAttemptsRef = useRef(0);
+  // Read by the interceptors, which outlive the render that created them. Updated in a layout effect so it is current
+  // before any passive effect (a query starting, say) sends a request from the same commit.
+  const authRef = useRef(auth);
+
+  useLayoutEffect(() => {
+    authRef.current = auth;
+  });
 
   return useMemo(() => {
     const instance = axios.create({
-      headers: {
-        Authorization: `Bearer ${auth?.user?.access_token}`
-      },
       // Note: axios requires that the baseURL include a protocol (http:// or https://)
       baseURL: baseUrl && ensureProtocol(baseUrl)
     });
 
+    instance.interceptors.request.use((config: AuthRetryRequestConfig) => {
+      const accessToken = authRef.current.user?.access_token;
+
+      // A re-sent request already carries the refreshed token, which may be newer than the user in authRef.
+      if (!config.authRetried && accessToken) {
+        config.headers.Authorization = `Bearer ${accessToken}`;
+      }
+
+      return config;
+    });
+
     instance.interceptors.response.use(
-      (response: AxiosResponse) => {
-        authRefreshAttemptsRef.current = 0;
-
-        return response;
-      },
+      (response: AxiosResponse) => response,
       async (error: AxiosError) => {
-        if (error.response?.status !== 401) {
-          // Error is unrelated to an expiring token, throw original error
+        const config = error.config as AuthRetryRequestConfig | undefined;
+
+        if (error.response?.status !== 401 || !config?.headers.Authorization || config.authRetried) {
+          // Not a rejected token: the error is unrelated to authentication, the request was sent anonymously, or it
+          // was already re-sent with a refreshed token.
           throw new APIError(error);
         }
 
-        if (authRefreshAttemptsRef.current >= AXIOS_AUTH_REFRESH_ATTEMPTS_MAX) {
-          // Too many token refresh attempts, throw original error
-          throw new APIError(error);
-        }
-
-        authRefreshAttemptsRef.current++;
-
-        // Attempt to refresh the keycloak token
-        const user = await auth.signinSilent();
+        const user = await refreshSession(authRef.current);
 
         if (!user) {
-          // Token was not refreshed successfully, throw original error
+          // The session can no longer be refreshed
+          void reauthenticate(authRef.current);
+
           throw new APIError(error);
         }
 
-        // Token was successfully refreshed, re-send last failed request with new token
-        return instance.request({
-          ...error.config,
-          headers: {
-            ...error.config?.headers,
-            Authorization: `Bearer ${user?.access_token}`
-          }
-        });
+        const retry: AuthRetryRequestConfig = {
+          ...config,
+          authRetried: true,
+          headers: new AxiosHeaders(config.headers).set('Authorization', `Bearer ${user.access_token}`)
+        };
+
+        return instance.request(retry);
       }
     );
 
     return instance;
-  }, [auth, baseUrl]);
+  }, [baseUrl]);
 };
 
 export default useAxios;

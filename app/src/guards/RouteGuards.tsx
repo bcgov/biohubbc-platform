@@ -3,13 +3,16 @@ import { useAuthStateContext } from 'hooks/useAuthStateContext';
 import { useEffect } from 'react';
 import { hasAuthParams } from 'react-oidc-context';
 import { Navigate, Outlet, useLocation } from 'react-router-dom';
+import { isAuthInitializing } from 'utils/authUtils';
 import { buildUrl } from 'utils/Utils';
 
 /**
- * Route guard that requires the user to be authenticated and registered with BioHub.
+ * Route guard that requires the user to be authenticated and registered with BioHub. An unauthenticated user is sent
+ * to the login page, and an authenticated user with no BioHub account to the forbidden page.
  *
- * @param {RouteProps} props
- * @return {*}
+ * @param {{ children: React.ReactNode }} props The content to render once the user is allowed in. Defaults to the
+ * route's `<Outlet />`.
+ * @return {*} {JSX.Element} The guarded content, a spinner while the session or user is loading, or a redirect.
  */
 export const AuthenticatedRouteGuard = ({ children }: { children: React.ReactNode }) => {
   const authStateContext = useAuthStateContext();
@@ -28,7 +31,7 @@ export const AuthenticatedRouteGuard = ({ children }: { children: React.ReactNod
   }, [authStateContext.auth, location.pathname]);
 
   if (
-    authStateContext.auth.isLoading ||
+    isAuthInitializing(authStateContext.auth) ||
     authStateContext.biohubUserWrapper.isLoading ||
     !authStateContext.auth.isAuthenticated
   ) {
