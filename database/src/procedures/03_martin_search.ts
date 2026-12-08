@@ -12,12 +12,14 @@ const DB_USER_API = process.env.DB_USER_API || 'biohub_api';
  * decided here, in SQL, every time a tile is generated.
  *
  * A context stores a persisted search `expression_id` (NULL = unfiltered browse-all) and the caller's
- * `system_user_id` (NULL = anonymous). Nothing about the result set is materialized anywhere: each tile
- * restricts candidates to the tile envelope first (the GIST-indexed condition), then evaluates the
- * persisted expression and the caller's live authorization per candidate. Three properties follow:
+ * `system_user_id` (NULL = anonymous). The context holds the query, and each tile evaluates it afresh: it
+ * resolves the caller's grants once, as the union of the feature-id bitmaps of the scopes their live
+ * teams hold, then restricts candidates to the tile envelope first (the GIST-indexed condition) and
+ * evaluates the persisted expression and the caller's access per candidate. Three properties follow:
  *
- * 1. Securing a feature, or revoking a team membership, changes newly generated tiles immediately.
- *    The exposure window is Martin's tile cache expiry, not the token or context lifetime.
+ * 1. Securing a feature, or revoking a team membership, a team or a team's scope, changes newly
+ *    generated tiles immediately. The exposure window is Martin's tile cache expiry, not the token or
+ *    context lifetime.
  * 2. A search of any size can be mapped: per-tile cost scales with the candidates inside the envelope,
  *    never with the size of the full result set.
  * 3. A client cannot widen its own access. The only input it influences is an opaque id, which
@@ -27,12 +29,13 @@ const DB_USER_API = process.env.DB_USER_API || 'biohub_api';
  * (`api/src/repositories/expression-evaluation.ts`): set INTERSECT/UNION over anchor ids is equivalent
  * to AND/OR of per-anchor membership, so `martin_expression_matches` recurses over the persisted
  * `expression`/`expression_clause` tree and `martin_predicate_matches` reproduces one predicate's
- * evidence-then-projection semantics as a single static EXISTS. The security predicate
- * (`martin_feature_accessible`) is a direct port of `isEffectivelySecured`/`isAccessibleToUser` in
- * `api/src/repositories/sql-fragments.ts`, applied at the same two points the search applies it: on
- * the evidence rows inside each predicate, and once on the anchor. Keeping the semantics identical —
- * including the fail-closed missing-self-loop probe — is what stops the map
- * and the table view from ever disagreeing.
+ * evidence-then-projection semantics as a single static EXISTS. The caller's grants
+ * (`martin_caller_feature_ids`) are a port of `buildCallerGrantsQuery`, and the security predicate
+ * (`martin_feature_accessible`) is a direct port of `isEffectivelySecured`/`isAccessibleToUser`, both in
+ * `api/src/repositories/sql-fragments.ts`. The predicate is applied at the same two points the search
+ * applies it: on the evidence rows inside each predicate, and once on the anchor. Keeping the semantics
+ * identical — including the fail-closed missing-self-loop probes — is what stops the map and the table
+ * view from ever disagreeing.
  *
  * SECURITY DEFINER with a pinned search_path: the tile function is owned by the migration role, which
  * can read the underlying tables, so the `martin` role needs EXECUTE on that function and nothing else
@@ -52,6 +55,13 @@ export async function seed(knex: Knex): Promise<void> {
     -- database would otherwise keep both.
     DROP FUNCTION IF EXISTS biohub.martin_search_visible_geometries(uuid, boolean, integer, text, uuid[], public.geometry);
     DROP FUNCTION IF EXISTS biohub.martin_search_visible_geometries(integer, integer, uuid, public.geometry);
+
+    -- Earlier shape of the access check, which took the caller's user id and resolved their grants per
+    -- candidate. The functions below take the caller's resolved grants instead, under new signatures.
+    DROP FUNCTION IF EXISTS biohub.martin_search_visible_geometries(integer, integer, uuid, integer[], public.geometry);
+    DROP FUNCTION IF EXISTS biohub.martin_expression_matches(uuid, integer, integer, integer);
+    DROP FUNCTION IF EXISTS biohub.martin_predicate_matches(uuid, integer, integer, integer);
+    DROP FUNCTION IF EXISTS biohub.martin_feature_accessible(integer, integer);
 
     ----------------------------------------------------------------------------------------
     -- Effective security probe
@@ -94,20 +104,56 @@ export async function seed(knex: Knex): Promise<void> {
       'True when the feature is effectively secured. Port of isEffectivelySecured in api/src/repositories/sql-fragments.ts, including the fail-closed missing-closure probe.';
 
     ----------------------------------------------------------------------------------------
-    -- Live accessibility predicate
+    -- Caller grants
     --
-    -- Port of buildSecurityFilter (api/src/repositories/sql-fragments.ts): an anonymous caller
-    -- (NULL user) sees unsecured features only; an authenticated caller additionally sees features
-    -- whose closure reaches a security-scope anchor held by one of their live teams. Evaluated live
-    -- on every call, so revoking a membership takes effect on the next generated tile.
+    -- Port of buildCallerGrantsQuery (api/src/repositories/sql-fragments.ts): the union of the
+    -- feature-id bitmaps of every scope the caller's active teams hold, reached through
+    -- team_member -> team -> team_security_scope with the end-date checks on the membership and the
+    -- team. martin_search resolves it once per tile, so memberships, teams and team scopes are read
+    -- live on every generated tile.
     --
-    -- Anchors are an asynchronous cache, so the anchor's closure self-loop (which only current
-    -- features have), effective security, and scope URN match are revalidated here as
-    -- isAccessibleToUser does.
+    -- rb_or_agg skips NULL bitmaps, so the result is NULL when the caller holds no scope or only
+    -- scopes whose bitmap has never been built. A NULL user (anonymous) matches no membership and
+    -- also yields NULL.
+    ----------------------------------------------------------------------------------------
+    CREATE OR REPLACE FUNCTION biohub.martin_caller_feature_ids(p_system_user_id integer)
+    RETURNS public.roaringbitmap
+    LANGUAGE sql
+    STABLE
+    PARALLEL SAFE
+    AS $fn$
+      SELECT public.rb_or_agg(caller_scope.feature_ids)
+      FROM biohub.security_scope caller_scope
+      WHERE caller_scope.security_scope_id IN (
+        SELECT caller_tss.security_scope_id
+        FROM biohub.team_member caller_tm
+        JOIN biohub.team caller_team
+          ON caller_team.team_id = caller_tm.team_id
+          AND caller_team.record_end_date IS NULL
+        JOIN biohub.team_security_scope caller_tss ON caller_tss.team_id = caller_tm.team_id
+        WHERE caller_tm.system_user_id = p_system_user_id
+          AND caller_tm.record_end_date IS NULL
+      );
+    $fn$;
+
+    COMMENT ON FUNCTION biohub.martin_caller_feature_ids(integer) IS
+      'The union of the feature-id bitmaps of the scopes the caller''s active teams hold, or NULL when they hold none (or are anonymous). Port of buildCallerGrantsQuery in api/src/repositories/sql-fragments.ts.';
+
+    ----------------------------------------------------------------------------------------
+    -- Accessibility predicate
+    --
+    -- Port of buildSecurityFilter/isAccessibleToUser (api/src/repositories/sql-fragments.ts): a
+    -- feature is visible when it is not effectively secured, or when its id is in the caller's grants
+    -- (martin_caller_feature_ids) and it has its closure self-loop. NULL grants (anonymous, or a
+    -- caller holding no built scope) see unsecured features only.
+    --
+    -- A scope's bitmap is a computed cache this check trusts, exactly as the search does: an id
+    -- that is stale in a bitmap keeps granting a current, self-looped feature until the bitmap is
+    -- refreshed. The self-loop probe keeps a granted feature whose closure is not built hidden.
     ----------------------------------------------------------------------------------------
     CREATE OR REPLACE FUNCTION biohub.martin_feature_accessible(
       p_submission_feature_id integer,
-      p_system_user_id        integer
+      p_caller_feature_ids    public.roaringbitmap
     )
     RETURNS boolean
     LANGUAGE sql
@@ -118,37 +164,18 @@ export async function seed(knex: Knex): Promise<void> {
       SELECT
         NOT biohub.martin_feature_is_secured(p_submission_feature_id)
         OR (
-          p_system_user_id IS NOT NULL
+          COALESCE(public.rb_contains(p_caller_feature_ids, p_submission_feature_id), false)
           AND EXISTS (
             SELECT 1
-            FROM biohub.submission_feature_closure c
-            JOIN biohub.security_scope_anchor ssa ON ssa.anchor_submission_feature_id = c.target_submission_feature_id
-            JOIN biohub.security_scope ss ON ss.security_scope_id = ssa.security_scope_id
-            JOIN biohub.submission_feature anchor_sf ON anchor_sf.submission_feature_id = ssa.anchor_submission_feature_id
-            JOIN biohub.feature_type anchor_ft ON anchor_ft.feature_type_id = anchor_sf.feature_type_id
-            JOIN biohub.team_security_scope tss ON tss.security_scope_id = ssa.security_scope_id
-            JOIN biohub.team t ON t.team_id = tss.team_id AND t.record_end_date IS NULL
-            JOIN biohub.team_member tm ON tm.team_id = tss.team_id
-              AND tm.system_user_id = p_system_user_id
-              AND tm.record_end_date IS NULL
-            WHERE c.source_submission_feature_id = p_submission_feature_id
-              AND c.is_ancestor = true
-              AND EXISTS (
-                SELECT 1
-                FROM biohub.submission_feature_closure closure_ready
-                WHERE closure_ready.source_submission_feature_id = anchor_sf.submission_feature_id
-                  AND closure_ready.target_submission_feature_id = anchor_sf.submission_feature_id
-              )
-              AND biohub.martin_feature_is_secured(anchor_sf.submission_feature_id)
-              AND (ss.urn_submission_id = anchor_sf.submission_id::text OR ss.urn_submission_id = '*')
-              AND (ss.urn_feature_type = anchor_ft.name OR ss.urn_feature_type = '*')
-              AND (ss.urn_feature_id = anchor_sf.submission_feature_id::text OR ss.urn_feature_id = '*')
+            FROM biohub.submission_feature_closure granted_ready
+            WHERE granted_ready.source_submission_feature_id = p_submission_feature_id
+              AND granted_ready.target_submission_feature_id = p_submission_feature_id
           )
         );
     $fn$;
 
-    COMMENT ON FUNCTION biohub.martin_feature_accessible(integer, integer) IS
-      'True when the caller may see the feature. Port of buildSecurityFilter/isAccessibleToUser in api/src/repositories/sql-fragments.ts, evaluated live against team membership. NULL user = anonymous.';
+    COMMENT ON FUNCTION biohub.martin_feature_accessible(integer, public.roaringbitmap) IS
+      'True when the caller may see the feature: it is unsecured, or its id is in the caller''s grants (martin_caller_feature_ids) and its closure is built. Port of buildSecurityFilter/isAccessibleToUser in api/src/repositories/sql-fragments.ts. NULL grants = unsecured features only.';
 
     ----------------------------------------------------------------------------------------
     -- Per-candidate predicate evaluator
@@ -173,7 +200,7 @@ export async function seed(knex: Knex): Promise<void> {
       p_predicate_id           uuid,
       p_anchor_id              integer,
       p_anchor_feature_type_id integer,
-      p_system_user_id         integer
+      p_caller_feature_ids     public.roaringbitmap
     )
     RETURNS boolean
     LANGUAGE plpgsql
@@ -284,7 +311,7 @@ export async function seed(knex: Knex): Promise<void> {
                   )
                   AND pne.value = v_p.string_value
               )
-              AND biohub.martin_feature_accessible(pv.submission_feature_id, p_system_user_id)
+              AND biohub.martin_feature_accessible(pv.submission_feature_id, p_caller_feature_ids)
           );
         END IF;
 
@@ -305,7 +332,7 @@ export async function seed(knex: Knex): Promise<void> {
               OR (v_p.string_op = 'EndsWith' AND pv.value ILIKE '%' || v_p.string_value)
               OR (v_p.string_op = 'Exists' AND pv.value IS NOT NULL)
             )
-            AND biohub.martin_feature_accessible(pv.submission_feature_id, p_system_user_id)
+            AND biohub.martin_feature_accessible(pv.submission_feature_id, p_caller_feature_ids)
         );
       END IF;
 
@@ -337,7 +364,7 @@ export async function seed(knex: Knex): Promise<void> {
                   )
                   AND pne.value = v_p.paragraph_value
               )
-              AND biohub.martin_feature_accessible(pv.submission_feature_id, p_system_user_id)
+              AND biohub.martin_feature_accessible(pv.submission_feature_id, p_caller_feature_ids)
           );
         END IF;
 
@@ -358,7 +385,7 @@ export async function seed(knex: Knex): Promise<void> {
               OR (v_p.paragraph_op = 'EndsWith' AND pv.value ILIKE '%' || v_p.paragraph_value)
               OR (v_p.paragraph_op = 'Exists' AND pv.value IS NOT NULL)
             )
-            AND biohub.martin_feature_accessible(pv.submission_feature_id, p_system_user_id)
+            AND biohub.martin_feature_accessible(pv.submission_feature_id, p_caller_feature_ids)
         );
       END IF;
 
@@ -390,7 +417,7 @@ export async function seed(knex: Knex): Promise<void> {
                   )
                   AND pne.value = v_p.number_value
               )
-              AND biohub.martin_feature_accessible(pv.submission_feature_id, p_system_user_id)
+              AND biohub.martin_feature_accessible(pv.submission_feature_id, p_caller_feature_ids)
           );
         END IF;
 
@@ -411,7 +438,7 @@ export async function seed(knex: Knex): Promise<void> {
               OR (v_p.number_op = 'LessThanOrEqual' AND pv.value <= v_p.number_value)
               OR (v_p.number_op = 'Exists' AND pv.value IS NOT NULL)
             )
-            AND biohub.martin_feature_accessible(pv.submission_feature_id, p_system_user_id)
+            AND biohub.martin_feature_accessible(pv.submission_feature_id, p_caller_feature_ids)
         );
       END IF;
 
@@ -429,7 +456,7 @@ export async function seed(knex: Knex): Promise<void> {
               (v_p.boolean_op = 'Equals' AND pv.value = v_p.boolean_value)
               OR (v_p.boolean_op = 'Exists' AND pv.value IS NOT NULL)
             )
-            AND biohub.martin_feature_accessible(pv.submission_feature_id, p_system_user_id)
+            AND biohub.martin_feature_accessible(pv.submission_feature_id, p_caller_feature_ids)
         );
       END IF;
 
@@ -470,7 +497,7 @@ export async function seed(knex: Knex): Promise<void> {
                 )
               )
             )
-            AND biohub.martin_feature_accessible(pv.submission_feature_id, p_system_user_id)
+            AND biohub.martin_feature_accessible(pv.submission_feature_id, p_caller_feature_ids)
         );
       END IF;
 
@@ -541,7 +568,7 @@ export async function seed(knex: Knex): Promise<void> {
                 )
               )
             )
-            AND biohub.martin_feature_accessible(pv.submission_feature_id, p_system_user_id)
+            AND biohub.martin_feature_accessible(pv.submission_feature_id, p_caller_feature_ids)
         );
       END IF;
 
@@ -561,7 +588,7 @@ export async function seed(knex: Knex): Promise<void> {
               OR (v_p.geometry_op = 'Contains' AND public.ST_Contains(pv.value, public.ST_Force2D(v_p.geometry_value)))
               OR (v_p.geometry_op = 'Exists' AND pv.value IS NOT NULL)
             )
-            AND biohub.martin_feature_accessible(pv.submission_feature_id, p_system_user_id)
+            AND biohub.martin_feature_accessible(pv.submission_feature_id, p_caller_feature_ids)
         );
       END IF;
 
@@ -597,7 +624,7 @@ export async function seed(knex: Knex): Promise<void> {
                   )
                   AND pne.contributor_codeset_code_id = v_p.code_value
               )
-              AND biohub.martin_feature_accessible(pv.submission_feature_id, p_system_user_id)
+              AND biohub.martin_feature_accessible(pv.submission_feature_id, p_caller_feature_ids)
           );
         END IF;
 
@@ -618,7 +645,7 @@ export async function seed(knex: Knex): Promise<void> {
               (v_p.code_op = 'Equals' AND pv.contributor_codeset_code_id = v_p.code_value)
               OR (v_p.code_op = 'Exists' AND pv.contributor_codeset_code_id IS NOT NULL)
             )
-            AND biohub.martin_feature_accessible(pv.submission_feature_id, p_system_user_id)
+            AND biohub.martin_feature_accessible(pv.submission_feature_id, p_caller_feature_ids)
         );
       END IF;
 
@@ -627,8 +654,8 @@ export async function seed(knex: Knex): Promise<void> {
     END
     $fn$;
 
-    COMMENT ON FUNCTION biohub.martin_predicate_matches(uuid, integer, integer, integer) IS
-      'True when the candidate anchor feature matches one persisted predicate under the caller''s live authorization. Per-candidate port of the evidence/projection semantics in api/src/repositories/expression-evaluation.ts.';
+    COMMENT ON FUNCTION biohub.martin_predicate_matches(uuid, integer, integer, public.roaringbitmap) IS
+      'True when the candidate anchor feature matches one persisted predicate, counting only evidence the caller''s grants allow them to see. Per-candidate port of the evidence/projection semantics in api/src/repositories/expression-evaluation.ts.';
 
     ----------------------------------------------------------------------------------------
     -- Per-candidate expression evaluator
@@ -642,7 +669,7 @@ export async function seed(knex: Knex): Promise<void> {
       p_expression_id          uuid,
       p_anchor_id              integer,
       p_anchor_feature_type_id integer,
-      p_system_user_id         integer
+      p_caller_feature_ids     public.roaringbitmap
     )
     RETURNS boolean
     LANGUAGE plpgsql
@@ -674,11 +701,11 @@ export async function seed(knex: Knex): Promise<void> {
       LOOP
         IF v_clause.predicate_id IS NOT NULL THEN
           v_result := biohub.martin_predicate_matches(
-            v_clause.predicate_id, p_anchor_id, p_anchor_feature_type_id, p_system_user_id
+            v_clause.predicate_id, p_anchor_id, p_anchor_feature_type_id, p_caller_feature_ids
           );
         ELSE
           v_result := biohub.martin_expression_matches(
-            v_clause.child_expression_id, p_anchor_id, p_anchor_feature_type_id, p_system_user_id
+            v_clause.child_expression_id, p_anchor_id, p_anchor_feature_type_id, p_caller_feature_ids
           );
         END IF;
 
@@ -697,8 +724,8 @@ export async function seed(knex: Knex): Promise<void> {
     END
     $fn$;
 
-    COMMENT ON FUNCTION biohub.martin_expression_matches(uuid, integer, integer, integer) IS
-      'True when the candidate anchor feature matches the persisted expression tree under the caller''s live authorization. Recursive over expression_clause; AND/OR short-circuit.';
+    COMMENT ON FUNCTION biohub.martin_expression_matches(uuid, integer, integer, public.roaringbitmap) IS
+      'True when the candidate anchor feature matches the persisted expression tree, counting only evidence the caller''s grants allow them to see. Recursive over expression_clause; AND/OR short-circuit.';
 
     ----------------------------------------------------------------------------------------
     -- Visible geometry resolver
@@ -716,7 +743,7 @@ export async function seed(knex: Knex): Promise<void> {
     ----------------------------------------------------------------------------------------
     CREATE OR REPLACE FUNCTION biohub.martin_search_visible_geometries(
       p_feature_type_id integer,
-      p_system_user_id  integer,
+      p_caller_feature_ids public.roaringbitmap,
       p_expression_id   uuid,
       p_submission_ids  integer[],
       p_envelope_4326   public.geometry
@@ -747,18 +774,18 @@ export async function seed(knex: Knex): Promise<void> {
           WHERE current_feature.source_submission_feature_id = sf.submission_feature_id
             AND current_feature.target_submission_feature_id = sf.submission_feature_id
         )
-        AND biohub.martin_feature_accessible(sf.submission_feature_id, p_system_user_id)
+        AND biohub.martin_feature_accessible(sf.submission_feature_id, p_caller_feature_ids)
         -- NULL expression = unfiltered browse-all: every accessible, current feature of the type.
         AND (
           p_expression_id IS NULL
           OR biohub.martin_expression_matches(
-            p_expression_id, sf.submission_feature_id, p_feature_type_id, p_system_user_id
+            p_expression_id, sf.submission_feature_id, p_feature_type_id, p_caller_feature_ids
           )
         );
     $fn$;
 
-    COMMENT ON FUNCTION biohub.martin_search_visible_geometries(integer, integer, uuid, integer[], public.geometry) IS
-      'Resolves the geometries a tile context may see within a bounding box: envelope-limited candidates filtered by the caller''s live authorization and the persisted search expression. Called only from biohub.martin_search.';
+    COMMENT ON FUNCTION biohub.martin_search_visible_geometries(integer, public.roaringbitmap, uuid, integer[], public.geometry) IS
+      'Resolves the geometries a tile context may see within a bounding box: envelope-limited candidates filtered by the caller''s grants and the persisted search expression. Called only from biohub.martin_search.';
 
     ----------------------------------------------------------------------------------------
     -- Tile function (the Martin function source)
@@ -782,6 +809,7 @@ export async function seed(knex: Knex): Promise<void> {
       v_context_text text;
       v_context_id   uuid;
       v_ctx          record;
+      v_caller_feature_ids public.roaringbitmap;
       v_env_3857        public.geometry;
       v_candidates_4326 public.geometry;
       v_cell_width   double precision;
@@ -830,6 +858,10 @@ export async function seed(knex: Knex): Promise<void> {
       ) THEN
         RETURN NULL;
       END IF;
+
+      -- The caller's grants, resolved once for the whole tile and passed to every access check below
+      -- (each candidate, and each evidence row inside the expression). NULL for an anonymous caller.
+      v_caller_feature_ids := biohub.martin_caller_feature_ids(v_ctx.system_user_id);
 
       v_env_3857 := public.ST_TileEnvelope(z, x, y);
 
@@ -897,7 +929,7 @@ export async function seed(knex: Knex): Promise<void> {
                 public.ST_Transform(public.ST_Centroid(visible.geometry_4326), 3857) AS point_3857
               FROM biohub.martin_search_visible_geometries(
                 v_ctx.feature_type_id,
-                v_ctx.system_user_id,
+                v_caller_feature_ids,
                 v_ctx.expression_id,
                 v_ctx.submission_ids,
                 v_candidates_4326
@@ -928,7 +960,7 @@ export async function seed(knex: Knex): Promise<void> {
             ) AS geom
           FROM biohub.martin_search_visible_geometries(
             v_ctx.feature_type_id,
-            v_ctx.system_user_id,
+            v_caller_feature_ids,
             v_ctx.expression_id,
             v_ctx.submission_ids,
             v_candidates_4326
@@ -968,10 +1000,11 @@ export async function seed(knex: Knex): Promise<void> {
       -- CREATE FUNCTION grants EXECUTE to PUBLIC by default, and pg_restore --no-acl restores that
       -- default at cutover, so the revoke is re-applied on every deploy rather than once.
       REVOKE ALL ON FUNCTION biohub.martin_search(integer, integer, integer, json) FROM PUBLIC;
-      REVOKE ALL ON FUNCTION biohub.martin_search_visible_geometries(integer, integer, uuid, integer[], public.geometry) FROM PUBLIC;
-      REVOKE ALL ON FUNCTION biohub.martin_expression_matches(uuid, integer, integer, integer) FROM PUBLIC;
-      REVOKE ALL ON FUNCTION biohub.martin_predicate_matches(uuid, integer, integer, integer) FROM PUBLIC;
-      REVOKE ALL ON FUNCTION biohub.martin_feature_accessible(integer, integer) FROM PUBLIC;
+      REVOKE ALL ON FUNCTION biohub.martin_search_visible_geometries(integer, public.roaringbitmap, uuid, integer[], public.geometry) FROM PUBLIC;
+      REVOKE ALL ON FUNCTION biohub.martin_expression_matches(uuid, integer, integer, public.roaringbitmap) FROM PUBLIC;
+      REVOKE ALL ON FUNCTION biohub.martin_predicate_matches(uuid, integer, integer, public.roaringbitmap) FROM PUBLIC;
+      REVOKE ALL ON FUNCTION biohub.martin_feature_accessible(integer, public.roaringbitmap) FROM PUBLIC;
+      REVOKE ALL ON FUNCTION biohub.martin_caller_feature_ids(integer) FROM PUBLIC;
       REVOKE ALL ON FUNCTION biohub.martin_feature_is_secured(integer) FROM PUBLIC;
 
       IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = v_martin_role) THEN
@@ -986,10 +1019,11 @@ export async function seed(knex: Knex): Promise<void> {
         -- The API role needs all of these so the integration tests can exercise the tile SQL and
         -- the evaluator functions directly.
         EXECUTE format('GRANT EXECUTE ON FUNCTION biohub.martin_search(integer, integer, integer, json) TO %I', v_api_role);
-        EXECUTE format('GRANT EXECUTE ON FUNCTION biohub.martin_search_visible_geometries(integer, integer, uuid, integer[], public.geometry) TO %I', v_api_role);
-        EXECUTE format('GRANT EXECUTE ON FUNCTION biohub.martin_expression_matches(uuid, integer, integer, integer) TO %I', v_api_role);
-        EXECUTE format('GRANT EXECUTE ON FUNCTION biohub.martin_predicate_matches(uuid, integer, integer, integer) TO %I', v_api_role);
-        EXECUTE format('GRANT EXECUTE ON FUNCTION biohub.martin_feature_accessible(integer, integer) TO %I', v_api_role);
+        EXECUTE format('GRANT EXECUTE ON FUNCTION biohub.martin_search_visible_geometries(integer, public.roaringbitmap, uuid, integer[], public.geometry) TO %I', v_api_role);
+        EXECUTE format('GRANT EXECUTE ON FUNCTION biohub.martin_expression_matches(uuid, integer, integer, public.roaringbitmap) TO %I', v_api_role);
+        EXECUTE format('GRANT EXECUTE ON FUNCTION biohub.martin_predicate_matches(uuid, integer, integer, public.roaringbitmap) TO %I', v_api_role);
+        EXECUTE format('GRANT EXECUTE ON FUNCTION biohub.martin_feature_accessible(integer, public.roaringbitmap) TO %I', v_api_role);
+        EXECUTE format('GRANT EXECUTE ON FUNCTION biohub.martin_caller_feature_ids(integer) TO %I', v_api_role);
         EXECUTE format('GRANT EXECUTE ON FUNCTION biohub.martin_feature_is_secured(integer) TO %I', v_api_role);
       END IF;
     END

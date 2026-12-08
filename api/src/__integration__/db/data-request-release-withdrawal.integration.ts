@@ -68,9 +68,6 @@ describe('Data request release withdrawal (integration)', function () {
       .stub(TagRuleEvaluationService.dependencies, 'publishEvaluateTicketTagRulesJob')
       .resolves({ status: 'published', jobId: 'stub-job-id' });
     sinon
-      .stub(SecurityScopeService.dependencies, 'publishComputeScopeAnchorsJob')
-      .resolves({ status: 'published', jobId: 'stub-job-id' });
-    sinon
       .stub(SecurityScopeService.dependencies, 'publishComputeScopeFeatureBitmapJob')
       .resolves({ status: 'published', jobId: 'stub-job-id' });
 

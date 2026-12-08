@@ -9,6 +9,10 @@ import type { SearchFeatureSecurityContext } from '../../models/search';
 // by a second implementation — a per-operator parity matrix proving the SQL evaluator and the
 // TypeScript search evaluator agree on the same fixtures.
 //
+// A secured feature is granted by the union of the bitmaps (security_scope.feature_ids) of the scopes
+// the caller's live teams hold, the same union the search reads through buildCallerGrantsQuery. The
+// fixtures therefore grant access by writing bitmaps, and the union itself has a parity check.
+//
 // Uses a transaction that is ROLLED BACK after each test, so no data is persisted. martin_search is
 // SECURITY DEFINER, but it executes inside the caller's transaction, so uncommitted fixtures are
 // visible to it.
@@ -18,32 +22,415 @@ import type { SearchFeatureSecurityContext } from '../../models/search';
 
 import { VectorTile } from '@mapbox/vector-tile';
 import { expect } from 'chai';
+import { randomUUID } from 'node:crypto';
 import Protobuf from 'pbf';
 import SQL from 'sql-template-strings';
 import { z } from 'zod';
-import { defaultPoolConfig, getAPIUserDBConnection, IDBConnection, initDBPool } from '../../database/db';
+import { defaultPoolConfig, getAPIUserDBConnection, getKnex, IDBConnection, initDBPool } from '../../database/db';
 import { ExpressionTree } from '../../models/expression-tree';
 import { buildExpressionTreeFeatureIdsSubquery } from '../../repositories/expression-evaluation';
+import { buildCallerGrantsQuery } from '../../repositories/sql-fragments';
 import { ExpressionTreeNormalizationService } from '../../services/expression-tree-normalization-service';
 import { ExpressionTreeService } from '../../services/expression-tree-service';
 import { SearchFeatureService } from '../../services/search-feature-service';
 import { SubmissionFeatureClosureService } from '../../services/submission-feature-closure-service';
 import { createAssignedFeatureProperty } from '../helpers/test-feature-property-helpers';
 import { addTeamMember, createTeam, secureFeature } from '../helpers/test-rbac-helpers';
-import { createTestFeature, createTestSubmission } from '../helpers/test-submission-helpers';
+import { createTestFeature, createTestFeaturesInBulk, createTestSubmission } from '../helpers/test-submission-helpers';
 
 /** Feature type used for the fixtures. Any type with a geometry property would do. */
 const FEATURE_TYPE = 'species_observation';
 
+/** A feature type other than FEATURE_TYPE, for evidence reached through the closure. */
+const EVIDENCE_FEATURE_TYPE = 'survey';
+
 /** A point in BC, and a tile that contains it. */
 const TEST_LNG = -123.36;
 const TEST_LAT = 48.43;
+
+/** A zoom below the cluster threshold, so the tile carries the clusters layer. */
+const CLUSTER_ZOOM = 8;
 
 /** Identifiers of a feature property, as an expression predicate has to name both. */
 interface PropertyIds {
   feature_property_id: number;
   blueprint_feature_type_property_id: number;
 }
+
+/**
+ * Sort feature ids ascending, without changing the input.
+ *
+ * @param {number[]} ids - The ids to sort.
+ * @return {number[]} A sorted copy.
+ */
+const sortAscending = (ids: number[]): number[] => [...ids].sort((a, b) => a - b);
+
+/**
+ * Create a signed-in user who belongs to no team.
+ *
+ * @param {IDBConnection} connection - The test's connection.
+ * @return {Promise<number>} The new user's system_user_id.
+ */
+const createUser = async (connection: IDBConnection): Promise<number> => {
+  const guid = `tile-test-${randomUUID()}`;
+  const result = await connection.sql(
+    SQL`
+      INSERT INTO "system_user" (user_identity_source_id, user_identifier, user_guid, record_effective_date, create_user)
+      SELECT user_identity_source_id, ${guid}, ${guid}, now(), ${connection.systemUserId()}
+      FROM user_identity_source
+      WHERE record_end_date IS NULL
+      LIMIT 1
+      RETURNING system_user_id;
+    `,
+    z.object({ system_user_id: z.number() })
+  );
+
+  return result.rows[0].system_user_id;
+};
+
+/**
+ * Create a security scope whose bitmap holds exactly the given ids, with a wildcard URN.
+ *
+ * The tile check reads only the stored bitmap, so the ids are whatever the test needs the scope to grant.
+ *
+ * @param {IDBConnection} connection - The test's connection.
+ * @param {number[] | null} featureIds - The ids the bitmap holds, or null for a bitmap that was never built.
+ * @return {Promise<string>} The new scope's id.
+ */
+const createScopeWithFeatureIds = async (connection: IDBConnection, featureIds: number[] | null): Promise<string> => {
+  const scope = await connection.sql(
+    SQL`
+      INSERT INTO security_scope (scope_hash, urn_submission_id, urn_feature_type, urn_feature_id, feature_ids)
+      VALUES (
+        ${`tile-test-${randomUUID()}`},
+        '*',
+        '*',
+        '*',
+        CASE WHEN ${featureIds}::integer[] IS NULL THEN NULL ELSE rb_build(${featureIds}::integer[]) END
+      )
+      RETURNING security_scope_id;
+    `,
+    z.object({ security_scope_id: z.string() })
+  );
+
+  return scope.rows[0].security_scope_id;
+};
+
+/**
+ * Create a security scope that grants one feature: its URN names the feature, and its bitmap holds the feature and
+ * its closure descendants, as the bitmap build does for a scope whose URN names that feature.
+ *
+ * No team holds the scope; {@link holdScopes} gives it to a user.
+ *
+ * @param {IDBConnection} connection - The test's connection.
+ * @param {number} featureId - The feature the scope grants.
+ * @return {Promise<string>} The new scope's id.
+ */
+const createScopeGrantingFeature = async (connection: IDBConnection, featureId: number): Promise<string> => {
+  const scope = await connection.sql(
+    SQL`
+      INSERT INTO security_scope (scope_hash, urn_submission_id, urn_feature_type, urn_feature_id, feature_ids)
+      SELECT
+        ${`tile-test-${randomUUID()}`},
+        sf.submission_id::text,
+        ft.name,
+        sf.submission_feature_id::text,
+        (
+          SELECT rb_build_agg(c.source_submission_feature_id)
+          FROM submission_feature_closure c
+          WHERE c.target_submission_feature_id = sf.submission_feature_id
+            AND c.is_ancestor = true
+        )
+      FROM submission_feature sf
+      JOIN feature_type ft ON ft.feature_type_id = sf.feature_type_id
+      WHERE sf.submission_feature_id = ${featureId}
+      RETURNING security_scope_id;
+    `,
+    z.object({ security_scope_id: z.string() })
+  );
+
+  return scope.rows[0].security_scope_id;
+};
+
+/**
+ * Put a user on a new team that holds the given scopes.
+ *
+ * @param {IDBConnection} connection - The test's connection.
+ * @param {string[]} scopeIds - The scopes the team holds.
+ * @param {number} systemUserId - The user to add to the team.
+ * @return {Promise<string>} The new team's id.
+ */
+const holdScopes = async (connection: IDBConnection, scopeIds: string[], systemUserId: number): Promise<string> => {
+  const teamId = await createTeam(connection, `tile-test-team-${randomUUID()}`);
+
+  await addTeamMember(connection, teamId, systemUserId);
+  await connection.sql(SQL`
+    INSERT INTO team_security_scope (team_id, security_scope_id)
+    SELECT ${teamId}, scope_id
+    FROM unnest(${scopeIds}::uuid[]) AS scope_id;
+  `);
+
+  return teamId;
+};
+
+/**
+ * Grant a user live access to a secured feature: create a scope whose bitmap grants it, and put the user on a team
+ * holding that scope. Returns the ids needed to revoke pieces of the chain.
+ *
+ * @param {IDBConnection} connection - The test's connection.
+ * @param {number} featureId - The feature to grant.
+ * @param {number} systemUserId - The user to grant it to.
+ * @return {Promise<{ scopeId: string; teamId: string }>} The scope and the team holding it.
+ */
+const grantFeatureToUser = async (
+  connection: IDBConnection,
+  featureId: number,
+  systemUserId: number
+): Promise<{ scopeId: string; teamId: string }> => {
+  const scopeId = await createScopeGrantingFeature(connection, featureId);
+  const teamId = await holdScopes(connection, [scopeId], systemUserId);
+
+  return { scopeId, teamId };
+};
+
+/**
+ * Take one id out of a scope's bitmap, leaving the scope, its team and the team's members as they are.
+ *
+ * @param {IDBConnection} connection - The test's connection.
+ * @param {string} scopeId - The scope to edit.
+ * @param {number} featureId - The id to remove.
+ * @return {Promise<void>}
+ */
+const removeFromBitmap = async (connection: IDBConnection, scopeId: string, featureId: number): Promise<void> => {
+  await connection.sql(SQL`
+    UPDATE security_scope
+    SET feature_ids = rb_remove(feature_ids, ${featureId}::integer)
+    WHERE security_scope_id = ${scopeId};
+  `);
+};
+
+/**
+ * Write a closure row from one feature to another.
+ *
+ * @param {IDBConnection} connection - The test's connection.
+ * @param {number} sourceId - The source feature.
+ * @param {number} targetId - The target feature.
+ * @param {boolean} isAncestor - Whether the target is a parent-tree ancestor of the source.
+ * @return {Promise<void>}
+ */
+const addClosureRow = async (
+  connection: IDBConnection,
+  sourceId: number,
+  targetId: number,
+  isAncestor: boolean
+): Promise<void> => {
+  await connection.sql(SQL`
+    INSERT INTO submission_feature_closure (source_submission_feature_id, target_submission_feature_id, is_ancestor)
+    VALUES (${sourceId}, ${targetId}, ${isAncestor})
+    ON CONFLICT DO NOTHING;
+  `);
+};
+
+/**
+ * Create an EVIDENCE_FEATURE_TYPE feature carrying a number value, referenced by the candidate through a
+ * feature-reference closure row (is_ancestor = false). Security does not cascade across that row, so securing the
+ * evidence leaves the candidate unsecured, while both evaluators still reach the evidence from the candidate.
+ *
+ * @param {IDBConnection} connection - The test's connection.
+ * @param {number} candidateId - The feature that references the evidence.
+ * @param {PropertyIds} property - A number property assigned to EVIDENCE_FEATURE_TYPE.
+ * @param {number} value - The evidence's value.
+ * @return {Promise<number>} The evidence feature's id.
+ */
+const createReferencedEvidence = async (
+  connection: IDBConnection,
+  candidateId: number,
+  property: PropertyIds,
+  value: number
+): Promise<number> => {
+  const submissionId = await createTestSubmission(connection);
+  const evidenceId = await createTestFeature(connection, submissionId, EVIDENCE_FEATURE_TYPE, { name: 'evidence' });
+
+  await addClosureRow(connection, evidenceId, evidenceId, true);
+  await addClosureRow(connection, candidateId, evidenceId, false);
+  await connection.sql(SQL`
+    INSERT INTO submission_feature_property_number (submission_feature_id, blueprint_feature_type_property_id, value)
+    VALUES (${evidenceId}, ${property.blueprint_feature_type_property_id}, ${value});
+  `);
+
+  return evidenceId;
+};
+
+/**
+ * Create a number property assigned to EVIDENCE_FEATURE_TYPE only.
+ *
+ * @param {IDBConnection} connection - The test's connection.
+ * @return {Promise<PropertyIds>} The property and its assignment.
+ */
+const createEvidenceNumberProperty = async (connection: IDBConnection): Promise<PropertyIds> => {
+  const { featurePropertyId, assignments } = await createAssignedFeatureProperty(connection, 'number', [
+    EVIDENCE_FEATURE_TYPE
+  ]);
+
+  return {
+    feature_property_id: featurePropertyId,
+    blueprint_feature_type_property_id: assignments[EVIDENCE_FEATURE_TYPE]
+  };
+};
+
+/**
+ * The ids of every feature a tile context can see in the tile containing the test point, sorted ascending.
+ *
+ * @param {IDBConnection} connection - The test's connection.
+ * @param {string} martinContextId - The tile context.
+ * @param {number} [zoom=12] - The tile's zoom.
+ * @return {Promise<number[]>} The visible feature ids.
+ */
+const visibleFeatureIds = async (connection: IDBConnection, martinContextId: string, zoom = 12): Promise<number[]> => {
+  const result = await connection.sql(
+    SQL`
+      WITH ctx AS (
+        SELECT * FROM martin_context WHERE martin_context_id = ${martinContextId}
+      ),
+      t AS (
+        SELECT
+          ${zoom}::integer AS z,
+          floor((${TEST_LNG}::double precision + 180.0) / 360.0 * (2 ^ ${zoom}))::integer AS x,
+          floor(
+            (1.0 - ln(tan(radians(${TEST_LAT}::double precision)) + 1.0 / cos(radians(${TEST_LAT}::double precision))) / pi())
+            / 2.0 * (2 ^ ${zoom})
+          )::integer AS y
+      )
+      SELECT DISTINCT v.submission_feature_id
+      FROM ctx, t,
+      LATERAL biohub.martin_search_visible_geometries(
+        ctx.feature_type_id,
+        biohub.martin_caller_feature_ids(ctx.system_user_id),
+        ctx.expression_id,
+        ctx.submission_ids,
+        public.ST_Transform(public.ST_TileEnvelope(t.z, t.x, t.y), 4326)
+      ) v
+      ORDER BY v.submission_feature_id;
+    `,
+    z.object({ submission_feature_id: z.number() })
+  );
+
+  return result.rows.map((row) => row.submission_feature_id);
+};
+
+/**
+ * The caller's bitmap union as the tiles compute it (`biohub.martin_caller_feature_ids`), sorted ascending.
+ *
+ * @param {IDBConnection} connection - The test's connection.
+ * @param {number | null} systemUserId - The caller, or null for anonymous.
+ * @return {Promise<number[] | null>} The ids the union holds, or null when the union is NULL.
+ */
+const readTileCallerFeatureIds = async (
+  connection: IDBConnection,
+  systemUserId: number | null
+): Promise<number[] | null> => {
+  const result = await connection.sql(
+    SQL`SELECT rb_to_array(biohub.martin_caller_feature_ids(${systemUserId}::integer)) AS ids;`,
+    z.object({ ids: z.array(z.number()).nullable() })
+  );
+  const ids = result.rows[0].ids;
+
+  return ids === null ? null : sortAscending(ids);
+};
+
+/**
+ * The caller's bitmap union as the search computes it: `buildCallerGrantsQuery` declared as the `caller_grants`
+ * CTE, exactly as the search repositories declare it. Sorted ascending.
+ *
+ * @param {IDBConnection} connection - The test's connection.
+ * @param {number | null} systemUserId - The caller, or null for anonymous.
+ * @return {Promise<number[] | null>} The ids the union holds, or null when the union is NULL.
+ */
+const readSearchCallerFeatureIds = async (
+  connection: IDBConnection,
+  systemUserId: number | null
+): Promise<number[] | null> => {
+  const knex = getKnex();
+  const query = knex
+    .queryBuilder()
+    .withMaterialized('caller_grants', buildCallerGrantsQuery(knex, systemUserId))
+    .select(knex.raw('rb_to_array(caller_grants.feature_ids) AS ids'))
+    .from('caller_grants');
+  const result = await connection.knex(query, z.object({ ids: z.array(z.number()).nullable() }));
+  const ids = result.rows[0].ids;
+
+  return ids === null ? null : sortAscending(ids);
+};
+
+/**
+ * Total of every cluster's count in a rendered tile.
+ *
+ * @param {Buffer} tile - An MVT carrying the clusters layer.
+ * @return {number} The sum of `location_count` over the clusters.
+ */
+const sumClusterCounts = (tile: Buffer): number => {
+  const layer = new VectorTile(new Protobuf(tile)).layers.clusters;
+  let total = 0;
+
+  for (let index = 0; index < layer.length; index++) {
+    total += Number(layer.feature(index).properties.location_count);
+  }
+
+  return total;
+};
+
+/**
+ * Ask the tile access check directly whether a caller may see a feature, with the caller resolved to their bitmap
+ * union.
+ *
+ * @param {IDBConnection} connection - The test's connection.
+ * @param {number} featureId - The feature to check.
+ * @param {number | null} systemUserId - The caller, or null for anonymous.
+ * @return {Promise<boolean>} The result of `biohub.martin_feature_accessible`.
+ */
+const isFeatureAccessible = async (
+  connection: IDBConnection,
+  featureId: number,
+  systemUserId: number | null
+): Promise<boolean> => {
+  const result = await connection.sql(
+    SQL`
+      SELECT biohub.martin_feature_accessible(
+        ${featureId}::integer,
+        biohub.martin_caller_feature_ids(${systemUserId}::integer)
+      ) AS accessible;
+    `,
+    z.object({ accessible: z.boolean() })
+  );
+
+  return result.rows[0].accessible;
+};
+
+/**
+ * Assert the tiles and the search compute the same bitmap union for a caller, and that it is the expected one.
+ *
+ * @param {IDBConnection} connection - The test's connection.
+ * @param {number | null} systemUserId - The caller, or null for anonymous.
+ * @param {number[] | null} expected - The ids the union holds, sorted ascending, or null for a NULL union.
+ * @return {Promise<void>}
+ */
+const expectCallerUnionParity = async (
+  connection: IDBConnection,
+  systemUserId: number | null,
+  expected: number[] | null
+): Promise<void> => {
+  const fromTiles = await readTileCallerFeatureIds(connection, systemUserId);
+  const fromSearch = await readSearchCallerFeatureIds(connection, systemUserId);
+
+  if (expected === null) {
+    expect(fromTiles, 'tile union').to.be.null;
+    expect(fromSearch, 'search union').to.be.null;
+    return;
+  }
+
+  expect(fromTiles, 'tile union').to.deep.equal(expected);
+  expect(fromSearch, 'search union').to.deep.equal(expected);
+};
 
 describe('Tile search function (integration)', function () {
   this.timeout(60000);
@@ -236,7 +623,13 @@ describe('Tile search function (integration)', function () {
   };
 
   /**
-   * Ask the resolver directly whether a context can see a specific feature.
+   * Ask the resolver directly whether a context can see a specific feature, with the context's caller resolved to
+   * their bitmap union as martin_search resolves it.
+   *
+   * @param {string} martinContextId - The tile context.
+   * @param {number} featureId - The feature to look for.
+   * @param {number} [zoom=12] - The tile's zoom.
+   * @return {Promise<boolean>} Whether the tile containing the test point shows the feature.
    */
   const canSee = async (martinContextId: string, featureId: number, zoom = 12): Promise<boolean> => {
     const result = await connection.sql(
@@ -257,7 +650,7 @@ describe('Tile search function (integration)', function () {
         FROM ctx, t,
         LATERAL biohub.martin_search_visible_geometries(
           ctx.feature_type_id,
-          ctx.system_user_id,
+          biohub.martin_caller_feature_ids(ctx.system_user_id),
           ctx.expression_id,
           ctx.submission_ids,
           public.ST_Transform(public.ST_TileEnvelope(t.z, t.x, t.y), 4326)
@@ -268,62 +661,6 @@ describe('Tile search function (integration)', function () {
     );
 
     return result.rows[0].visible > 0;
-  };
-
-  /**
-   * Anchor a security scope on a feature, so a team holding that scope may see it.
-   */
-  const anchorScopeOnFeature = async (featureId: number): Promise<string> => {
-    const scope = await connection.sql(
-      SQL`
-        INSERT INTO security_scope (scope_hash, urn_submission_id, urn_feature_type, urn_feature_id)
-        VALUES (${`tile-test-${featureId}`}, '*', '*', '*')
-        RETURNING security_scope_id;
-      `,
-      z.object({ security_scope_id: z.string() })
-    );
-
-    const scopeId = scope.rows[0].security_scope_id;
-
-    await connection.sql(SQL`
-      INSERT INTO security_scope_anchor (security_scope_id, anchor_submission_feature_id)
-      VALUES (${scopeId}, ${featureId});
-    `);
-
-    return scopeId;
-  };
-
-  /**
-   * Grant a user live access to a secured feature: anchor a scope on it, and put the user on a team
-   * holding that scope. Returns the ids needed to revoke pieces of the chain.
-   *
-   * Tiles read the anchor; the search repository reads the scope's bitmap, so the bitmap the anchor
-   * grants (the anchor and its closure descendants) is written too.
-   */
-  const grantFeatureToUser = async (
-    featureId: number,
-    systemUserId: number
-  ): Promise<{ scopeId: string; teamId: string }> => {
-    const scopeId = await anchorScopeOnFeature(featureId);
-    await connection.sql(SQL`
-      UPDATE security_scope
-      SET feature_ids = (
-        SELECT rb_build_agg(c.source_submission_feature_id)
-        FROM submission_feature_closure c
-        WHERE c.target_submission_feature_id = ${featureId}
-          AND c.is_ancestor = true
-      )
-      WHERE security_scope_id = ${scopeId};
-    `);
-    const teamId = await createTeam(connection, `tile-test-team-${featureId}`);
-
-    await addTeamMember(connection, teamId, systemUserId);
-    await connection.sql(SQL`
-      INSERT INTO team_security_scope (team_id, security_scope_id)
-      VALUES (${teamId}, ${scopeId});
-    `);
-
-    return { scopeId, teamId };
   };
 
   /** Insert a typed number property value on a feature. */
@@ -364,6 +701,67 @@ describe('Tile search function (integration)', function () {
     );
 
     return createContext({ expressionId: expression_id });
+  };
+
+  /**
+   * Assert the SQL evaluator and the TypeScript search evaluator agree on which of the given
+   * features match the expression for a caller — and that the outcome is the expected one.
+   *
+   * This is the divergence guard: the map's per-tile evaluation and the table view's set-based
+   * evaluation are separate implementations of the same semantics, and every operator family goes
+   * through here so a drift in either fails loudly. The SQL evaluator receives the caller's bitmap
+   * union from biohub.martin_caller_feature_ids, as martin_search passes it; the TypeScript evaluator
+   * declares caller_grants from buildCallerGrantsQuery itself.
+   *
+   * @param {ExpressionTree} expressionTree - The expression to evaluate.
+   * @param {number[]} featureIds - The candidates to evaluate it on.
+   * @param {number[]} expectedMatches - The candidates both evaluators must match.
+   * @param {number | null} [systemUserId=null] - The caller, or null for anonymous.
+   * @return {Promise<void>}
+   */
+  const expectParity = async (
+    expressionTree: ExpressionTree,
+    featureIds: number[],
+    expectedMatches: number[],
+    systemUserId: number | null = null
+  ): Promise<void> => {
+    const expressionTreeNormalizationService = new ExpressionTreeNormalizationService(connection);
+    const normalized = await expressionTreeNormalizationService.normalize(expressionTree);
+
+    // The TypeScript evaluator, exactly as the search endpoint composes it.
+    const subquery = buildExpressionTreeFeatureIdsSubquery(FEATURE_TYPE, normalized, systemUserId).whereIn(
+      'submission_feature_id',
+      featureIds
+    );
+    const tsResult = await connection.knex(subquery, z.object({ submission_feature_id: z.number() }));
+    const tsMatches = sortAscending(tsResult.rows.map((row) => row.submission_feature_id));
+
+    // The SQL evaluator, via the persisted expression.
+    const { expression_id } = await new ExpressionTreeService(connection).writeExpressionTree(expressionTree);
+    const callerFeatureIds =
+      systemUserId === null
+        ? SQL`NULL::public.roaringbitmap`
+        : SQL`biohub.martin_caller_feature_ids(${systemUserId}::integer)`;
+
+    const pgMatches: number[] = [];
+
+    for (const featureId of featureIds) {
+      const result = await connection.sql(
+        SQL`SELECT biohub.martin_expression_matches(${expression_id}, ${featureId}, ${featureTypeId}, `
+          .append(callerFeatureIds)
+          .append(SQL`) AS matches;`),
+        z.object({ matches: z.boolean() })
+      );
+
+      if (result.rows[0].matches) {
+        pgMatches.push(featureId);
+      }
+    }
+
+    const expected = sortAscending(expectedMatches);
+
+    expect(sortAscending(pgMatches), 'SQL evaluator result').to.deep.equal(expected);
+    expect(tsMatches, 'TypeScript evaluator result').to.deep.equal(expected);
   };
 
   describe('submission scope', () => {
@@ -446,7 +844,7 @@ describe('Tile search function (integration)', function () {
       await setNumberValue(nonMatching, numberProperty!, 99);
       await secureFeature(connection, secured);
       const systemUserId = connection.systemUserId();
-      await grantFeatureToUser(secured, systemUserId);
+      await grantFeatureToUser(connection, secured, systemUserId);
       const submissionIds = [await submissionOf(first), await submissionOf(secured)];
       const expression = tree('AND', [predicate(numberProperty!, 'Equals', 17)]);
       const normalized = await new ExpressionTreeNormalizationService(connection).normalize(expression);
@@ -555,12 +953,12 @@ describe('Tile search function (integration)', function () {
   });
 
   describe('live user access', () => {
-    it('includes a secured feature for a member of a team holding the anchoring scope', async () => {
+    it('includes a secured feature for a member of a team holding a scope whose bitmap grants it', async () => {
       const featureId = await createFeatureWithPoint(TEST_LNG, TEST_LAT);
       await secureFeature(connection, featureId);
 
       const systemUserId = connection.systemUserId();
-      await grantFeatureToUser(featureId, systemUserId);
+      await grantFeatureToUser(connection, featureId, systemUserId);
 
       const contextId = await createContext({ systemUserId });
 
@@ -570,8 +968,8 @@ describe('Tile search function (integration)', function () {
     it('excludes a secured feature for a user with no relevant membership', async () => {
       const featureId = await createFeatureWithPoint(TEST_LNG, TEST_LAT);
       await secureFeature(connection, featureId);
-      // The scope exists and is anchored, but no team of this user's holds it.
-      await anchorScopeOnFeature(featureId);
+      // The scope's bitmap grants the feature, but no team of this user's holds the scope.
+      await createScopeGrantingFeature(connection, featureId);
 
       const contextId = await createContext({ systemUserId: connection.systemUserId() });
 
@@ -583,7 +981,7 @@ describe('Tile search function (integration)', function () {
       await secureFeature(connection, featureId);
 
       const systemUserId = connection.systemUserId();
-      const { teamId } = await grantFeatureToUser(featureId, systemUserId);
+      const { teamId } = await grantFeatureToUser(connection, featureId, systemUserId);
 
       const contextId = await createContext({ systemUserId });
 
@@ -597,6 +995,232 @@ describe('Tile search function (integration)', function () {
       `);
 
       expect(await canSee(contextId, featureId)).to.be.false;
+    });
+  });
+
+  describe('scope bitmaps', () => {
+    it('follows the bitmap: taking the id out of a held scope hides the feature, with the team unchanged', async () => {
+      const featureId = await createFeatureWithPoint(TEST_LNG, TEST_LAT);
+      await secureFeature(connection, featureId);
+      const systemUserId = await createUser(connection);
+      const { scopeId } = await grantFeatureToUser(connection, featureId, systemUserId);
+      const contextId = await createContext({ systemUserId });
+
+      expect(await canSee(contextId, featureId)).to.be.true;
+
+      await removeFromBitmap(connection, scopeId, featureId);
+
+      expect(await canSee(contextId, featureId)).to.be.false;
+    });
+
+    it('grants nothing through a held scope whose bitmap is NULL', async () => {
+      const featureId = await createFeatureWithPoint(TEST_LNG, TEST_LAT);
+      await secureFeature(connection, featureId);
+      const systemUserId = await createUser(connection);
+      const { scopeId } = await grantFeatureToUser(connection, featureId, systemUserId);
+      const contextId = await createContext({ systemUserId });
+
+      expect(await canSee(contextId, featureId)).to.be.true;
+
+      await connection.sql(SQL`
+        UPDATE security_scope SET feature_ids = NULL WHERE security_scope_id = ${scopeId};
+      `);
+
+      expect(await canSee(contextId, featureId)).to.be.false;
+    });
+
+    it('grants nothing for a bitmap id whose feature has no closure self-loop', async () => {
+      const featureId = await createFeatureWithPoint(TEST_LNG, TEST_LAT, false);
+      await secureFeature(connection, featureId);
+      const systemUserId = await createUser(connection);
+      await holdScopes(connection, [await createScopeWithFeatureIds(connection, [featureId])], systemUserId);
+      const contextId = await createContext({ systemUserId });
+
+      expect(await isFeatureAccessible(connection, featureId, systemUserId)).to.be.false;
+      expect(await canSee(contextId, featureId)).to.be.false;
+
+      // The same bitmap grants the feature once its self-loop exists.
+      await addClosureRow(connection, featureId, featureId, true);
+
+      expect(await isFeatureAccessible(connection, featureId, systemUserId)).to.be.true;
+      expect(await canSee(contextId, featureId)).to.be.true;
+    });
+
+    it('drops a secured feature as soon as the team is ended, without re-minting', async () => {
+      const featureId = await createFeatureWithPoint(TEST_LNG, TEST_LAT);
+      await secureFeature(connection, featureId);
+      const systemUserId = await createUser(connection);
+      const { teamId } = await grantFeatureToUser(connection, featureId, systemUserId);
+      const contextId = await createContext({ systemUserId });
+
+      expect(await canSee(contextId, featureId)).to.be.true;
+
+      await connection.sql(SQL`
+        UPDATE team SET record_end_date = now() WHERE team_id = ${teamId};
+      `);
+
+      expect(await canSee(contextId, featureId)).to.be.false;
+    });
+
+    it("drops a secured feature as soon as the team's link to the scope is removed, without re-minting", async () => {
+      const featureId = await createFeatureWithPoint(TEST_LNG, TEST_LAT);
+      await secureFeature(connection, featureId);
+      const systemUserId = await createUser(connection);
+      const { scopeId, teamId } = await grantFeatureToUser(connection, featureId, systemUserId);
+      const contextId = await createContext({ systemUserId });
+
+      expect(await canSee(contextId, featureId)).to.be.true;
+
+      await connection.sql(SQL`
+        DELETE FROM team_security_scope WHERE team_id = ${teamId} AND security_scope_id = ${scopeId};
+      `);
+
+      expect(await canSee(contextId, featureId)).to.be.false;
+    });
+
+    it('shows exactly the granted and unsecured features to callers holding 1,000, 3 and no scopes', async function () {
+      this.timeout(120000);
+
+      const MANY_SCOPES = 1000;
+      const FEW_SCOPES = 3;
+      const UNGRANTED = 20;
+      const UNSECURED = 20;
+
+      const submissionId = await createTestSubmission(connection);
+      const allIds = sortAscending(
+        await createTestFeaturesInBulk(connection, submissionId, FEATURE_TYPE, MANY_SCOPES + UNGRANTED + UNSECURED)
+      );
+      const grantedIds = allIds.slice(0, MANY_SCOPES);
+      const ungrantedIds = allIds.slice(MANY_SCOPES, MANY_SCOPES + UNGRANTED);
+      const unsecuredIds = allIds.slice(MANY_SCOPES + UNGRANTED);
+
+      // Every feature sits on the test point, so one tile and one cluster cell hold them all.
+      await connection.sql(SQL`
+        INSERT INTO submission_feature_property_geometry (submission_feature_id, blueprint_feature_type_property_id, value)
+        SELECT
+          feature.id,
+          ${geometryProperty.blueprint_feature_type_property_id},
+          public.ST_SetSRID(public.ST_MakePoint(${TEST_LNG}::double precision, ${TEST_LAT}::double precision), 4326)
+        FROM unnest(${allIds}::integer[]) AS feature(id);
+      `);
+      await connection.sql(SQL`
+        INSERT INTO submission_feature_closure (source_submission_feature_id, target_submission_feature_id, is_ancestor)
+        SELECT feature.id, feature.id, true
+        FROM unnest(${allIds}::integer[]) AS feature(id);
+      `);
+      await connection.sql(SQL`
+        INSERT INTO submission_feature_security (submission_feature_id, security_rule_id, create_user)
+        SELECT feature.id, 1, ${connection.systemUserId()}
+        FROM unnest(${[...grantedIds, ...ungrantedIds]}::integer[]) AS feature(id);
+      `);
+
+      // One scope per granted feature, its URN naming that feature and its bitmap holding it.
+      const scopes = await connection.sql(
+        SQL`
+          INSERT INTO security_scope (scope_hash, urn_submission_id, urn_feature_type, urn_feature_id, feature_ids)
+          SELECT
+            ${`tile-test-${randomUUID()}-`}::text || feature.id::text,
+            ${String(submissionId)},
+            ${FEATURE_TYPE},
+            feature.id::text,
+            rb_build(ARRAY[feature.id])
+          FROM unnest(${grantedIds}::integer[]) AS feature(id)
+          RETURNING security_scope_id, urn_feature_id;
+        `,
+        z.object({ security_scope_id: z.string(), urn_feature_id: z.string() })
+      );
+      const fewGrantedIds = grantedIds.slice(0, FEW_SCOPES);
+
+      const manyScopesUser = await createUser(connection);
+      const manyScopesTeam = await holdScopes(
+        connection,
+        scopes.rows.map((row) => row.security_scope_id),
+        manyScopesUser
+      );
+      const fewScopesUser = await createUser(connection);
+      await holdScopes(
+        connection,
+        scopes.rows
+          .filter((row) => fewGrantedIds.includes(Number(row.urn_feature_id)))
+          .map((row) => row.security_scope_id),
+        fewScopesUser
+      );
+      const noScopesUser = await createUser(connection);
+
+      const heldScopes = await connection.sql(
+        SQL`SELECT count(*)::integer AS count FROM team_security_scope WHERE team_id = ${manyScopesTeam};`,
+        z.object({ count: z.number() })
+      );
+      expect(heldScopes.rows[0].count, 'fixture: one team holds 1,000 scopes').to.equal(MANY_SCOPES);
+
+      const callers: { name: string; systemUserId: number | null; expected: number[] }[] = [
+        {
+          name: '1,000 scopes',
+          systemUserId: manyScopesUser,
+          expected: sortAscending([...grantedIds, ...unsecuredIds])
+        },
+        { name: '3 scopes', systemUserId: fewScopesUser, expected: sortAscending([...fewGrantedIds, ...unsecuredIds]) },
+        { name: 'no scopes', systemUserId: noScopesUser, expected: unsecuredIds },
+        { name: 'anonymous', systemUserId: null, expected: unsecuredIds }
+      ];
+
+      for (const caller of callers) {
+        const contextId = await createContext({ systemUserId: caller.systemUserId, submissionIds: [submissionId] });
+
+        expect(await visibleFeatureIds(connection, contextId), `${caller.name}: visible features`).to.deep.equal(
+          caller.expected
+        );
+
+        const clustered = await renderTileBytes(contextId, CLUSTER_ZOOM);
+
+        expect(clustered, `${caller.name}: cluster tile`).to.not.be.null;
+        expect(sumClusterCounts(clustered as Buffer), `${caller.name}: clustered count`).to.equal(
+          caller.expected.length
+        );
+      }
+    });
+  });
+
+  describe('caller bitmap union', () => {
+    it('is NULL for an anonymous caller', async () => {
+      await expectCallerUnionParity(connection, null, null);
+    });
+
+    it('is NULL for a user in no team', async () => {
+      await expectCallerUnionParity(connection, await createUser(connection), null);
+    });
+
+    it('is NULL for a user whose only team is ended', async () => {
+      const systemUserId = await createUser(connection);
+      const teamId = await holdScopes(connection, [await createScopeWithFeatureIds(connection, [201])], systemUserId);
+      await connection.sql(SQL`UPDATE team SET record_end_date = now() WHERE team_id = ${teamId};`);
+
+      await expectCallerUnionParity(connection, systemUserId, null);
+    });
+
+    it('is NULL for a user whose only membership is ended', async () => {
+      const systemUserId = await createUser(connection);
+      const teamId = await holdScopes(connection, [await createScopeWithFeatureIds(connection, [301])], systemUserId);
+      await connection.sql(SQL`
+        UPDATE team_member SET record_end_date = now()
+        WHERE team_id = ${teamId} AND system_user_id = ${systemUserId};
+      `);
+
+      await expectCallerUnionParity(connection, systemUserId, null);
+    });
+
+    it('is the union of every scope held across two teams, skipping a NULL bitmap', async () => {
+      const systemUserId = await createUser(connection);
+      // The union reads only the stored bitmaps, so the ids need not name features.
+      const first = await createScopeWithFeatureIds(connection, [401, 402]);
+      const shared = await createScopeWithFeatureIds(connection, [403]);
+      const third = await createScopeWithFeatureIds(connection, [402, 404]);
+      const unbuilt = await createScopeWithFeatureIds(connection, null);
+
+      await holdScopes(connection, [first, shared], systemUserId);
+      await holdScopes(connection, [shared, third, unbuilt], systemUserId);
+
+      await expectCallerUnionParity(connection, systemUserId, [401, 402, 403, 404]);
     });
   });
 
@@ -647,56 +1271,6 @@ describe('Tile search function (integration)', function () {
       `);
     };
 
-    /**
-     * Assert the SQL evaluator and the TypeScript search evaluator agree on which of the given
-     * features match the expression — and that the outcome is the expected one.
-     *
-     * This is the divergence guard: the map's per-tile evaluation and the table view's set-based
-     * evaluation are separate implementations of the same semantics, and every operator family goes
-     * through here so a drift in either fails loudly.
-     */
-    const expectParity = async (
-      expressionTree: ExpressionTree,
-      featureIds: number[],
-      expectedMatches: number[]
-    ): Promise<void> => {
-      const expressionTreeNormalizationService = new ExpressionTreeNormalizationService(connection);
-      const normalized = await expressionTreeNormalizationService.normalize(expressionTree);
-
-      // The TypeScript evaluator, exactly as the search endpoint composes it (anonymous caller).
-      const subquery = buildExpressionTreeFeatureIdsSubquery(FEATURE_TYPE, normalized, null).whereIn(
-        'submission_feature_id',
-        featureIds
-      );
-      const tsResult = await connection.knex(subquery, z.object({ submission_feature_id: z.number() }));
-      const tsMatches = tsResult.rows.map((row) => row.submission_feature_id).sort((a, b) => a - b);
-
-      // The SQL evaluator, via the persisted expression.
-      const { expression_id } = await new ExpressionTreeService(connection).writeExpressionTree(expressionTree);
-
-      const pgMatches: number[] = [];
-
-      for (const featureId of featureIds) {
-        const result = await connection.sql(
-          SQL`
-            SELECT biohub.martin_expression_matches(
-              ${expression_id}, ${featureId}, ${featureTypeId}, NULL
-            ) AS matches;
-          `,
-          z.object({ matches: z.boolean() })
-        );
-
-        if (result.rows[0].matches) {
-          pgMatches.push(featureId);
-        }
-      }
-
-      const expected = [...expectedMatches].sort((a, b) => a - b);
-
-      expect(pgMatches, 'SQL evaluator result').to.eql(expected);
-      expect(tsMatches, 'TypeScript evaluator result').to.eql(expected);
-    };
-
     it('applies a persisted expression to tiles, and a NULL expression browses all', async function () {
       const numberProperty = await resolvePropertyByType('number');
 
@@ -737,6 +1311,84 @@ describe('Tile search function (integration)', function () {
       // The feature's own property row is its evidence; secured evidence must not match for an
       // anonymous caller even before the anchor-level filter is considered.
       await expectParity(tree('AND', [predicate(numberProperty, 'GreaterThanOrEqual', 10)]), [featureId], []);
+    });
+
+    it('counts secured evidence of another type only when its id is in the caller bitmap', async () => {
+      const evidenceProperty = await createEvidenceNumberProperty(connection);
+      const candidateId = await createFeatureWithPoint(TEST_LNG, TEST_LAT);
+      const evidenceId = await createReferencedEvidence(connection, candidateId, evidenceProperty, 42);
+      await secureFeature(connection, evidenceId);
+
+      const { expression_id } = await new ExpressionTreeService(connection).writeExpressionTree(
+        tree('AND', [predicate(evidenceProperty, 'Equals', 42)])
+      );
+
+      const grantedUser = await createUser(connection);
+      const { scopeId } = await grantFeatureToUser(connection, evidenceId, grantedUser);
+      // This user's bitmap holds the candidate, but not the evidence.
+      const otherUser = await createUser(connection);
+      await holdScopes(connection, [await createScopeWithFeatureIds(connection, [candidateId])], otherUser);
+
+      const granted = await createContext({ systemUserId: grantedUser, expressionId: expression_id });
+      const ungranted = await createContext({ systemUserId: otherUser, expressionId: expression_id });
+      const anonymous = await createContext({ expressionId: expression_id });
+
+      expect(await canSee(await createContext({}), candidateId), 'fixture: the candidate is unsecured').to.be.true;
+      expect(await canSee(granted, candidateId)).to.be.true;
+      expect(await canSee(ungranted, candidateId)).to.be.false;
+      expect(await canSee(anonymous, candidateId)).to.be.false;
+
+      await removeFromBitmap(connection, scopeId, evidenceId);
+
+      expect(await canSee(granted, candidateId)).to.be.false;
+    });
+
+    it('agrees with the search evaluator for a signed-in caller', async function () {
+      const numberProperty = await resolvePropertyByType('number');
+
+      if (!numberProperty) {
+        this.skip();
+      }
+
+      const evidenceProperty = await createEvidenceNumberProperty(connection);
+
+      // Same-type evidence: each candidate's own value.
+      const grantedSecured = await createFeatureWithPoint(TEST_LNG, TEST_LAT);
+      const deniedSecured = await createFeatureWithPoint(TEST_LNG + 0.0005, TEST_LAT);
+      const unsecured = await createFeatureWithPoint(TEST_LNG, TEST_LAT + 0.0005);
+
+      for (const featureId of [grantedSecured, deniedSecured, unsecured]) {
+        await setNumberValue(featureId, numberProperty, 50);
+      }
+
+      await secureFeature(connection, grantedSecured);
+      await secureFeature(connection, deniedSecured);
+
+      // Cross-type evidence: a secured feature of another type, reached from an unsecured candidate.
+      const grantedReference = await createFeatureWithPoint(TEST_LNG + 0.0005, TEST_LAT + 0.0005);
+      const deniedReference = await createFeatureWithPoint(TEST_LNG - 0.0005, TEST_LAT);
+      const grantedEvidence = await createReferencedEvidence(connection, grantedReference, evidenceProperty, 42);
+      const deniedEvidence = await createReferencedEvidence(connection, deniedReference, evidenceProperty, 42);
+
+      await secureFeature(connection, grantedEvidence);
+      await secureFeature(connection, deniedEvidence);
+
+      const systemUserId = await createUser(connection);
+      await holdScopes(
+        connection,
+        [await createScopeWithFeatureIds(connection, [grantedSecured, grantedEvidence])],
+        systemUserId
+      );
+
+      const sameType = tree('AND', [predicate(numberProperty, 'GreaterThanOrEqual', 10)]);
+      const crossType = tree('AND', [predicate(evidenceProperty, 'Equals', 42)]);
+      const sameTypeCandidates = [grantedSecured, deniedSecured, unsecured];
+      const crossTypeCandidates = [grantedReference, deniedReference];
+
+      await expectParity(sameType, sameTypeCandidates, [grantedSecured, unsecured], systemUserId);
+      await expectParity(crossType, crossTypeCandidates, [grantedReference], systemUserId);
+      await expectParity(sameType, sameTypeCandidates, [unsecured]);
+      await expectParity(crossType, crossTypeCandidates, []);
     });
 
     describe('operator parity with the search evaluator', () => {
@@ -1088,21 +1740,8 @@ describe('Tile search function (integration)', function () {
   });
 
   describe('zoom behaviour', () => {
-    /** Cluster zoom, and a longitude offset landing in the same tile but a different grid cell. */
-    const CLUSTER_ZOOM = 8;
+    /** A longitude offset landing in the same CLUSTER_ZOOM tile as the test point but a different grid cell. */
     const OTHER_CELL_LNG_OFFSET = 0.4;
-
-    /** Total of every cluster's count in a rendered tile. */
-    const sumClusterCounts = (tile: Buffer): number => {
-      const layer = new VectorTile(new Protobuf(tile)).layers.clusters;
-      let total = 0;
-
-      for (let index = 0; index < layer.length; index++) {
-        total += Number(layer.feature(index).properties.location_count);
-      }
-
-      return total;
-    };
 
     it('emits aggregate counts below the cluster threshold and raw features at or above it', async () => {
       await createFeatureWithPoint(TEST_LNG, TEST_LAT);
@@ -1291,7 +1930,7 @@ describe('Tile search function (integration)', function () {
         SQL`
           EXPLAIN (COSTS OFF)
           SELECT * FROM biohub.martin_search_visible_geometries(
-            ${featureTypeId}, NULL, NULL, NULL,
+            ${featureTypeId}, NULL::public.roaringbitmap, NULL, NULL,
             public.ST_Transform(public.ST_TileEnvelope(12, 654, 1400), 4326)
           );
         `,

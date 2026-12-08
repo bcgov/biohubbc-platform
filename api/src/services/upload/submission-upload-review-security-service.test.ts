@@ -20,8 +20,8 @@ describe('SubmissionUploadReviewSecurityService', () => {
       const insert = sinon.stub(domain, 'insertSubmissionFeatureSecurity').resolves();
       const remove = sinon.stub(domain, 'deleteSubmissionFeatureSecurityRules').resolves();
       const reset = sinon.stub(domain, 'deleteSubmissionFeatureSecurity').resolves();
-      const triggerAnchors = sinon
-        .stub(service.securityScopeService, 'triggerAnchorComputationForSubmission')
+      const publishBitmapRefresh = sinon
+        .stub(service.securityScopeService, 'publishScopeFeatureBitmapRefreshJobsForSubmission')
         .resolves();
       const revokeFromBitmaps = sinon
         .stub(service.securityScopeService, 'revokeSubmissionFromScopeFeatureBitmaps')
@@ -46,8 +46,8 @@ describe('SubmissionUploadReviewSecurityService', () => {
       sinon.assert.calledOnceWithExactly(remove, { ...input, securityRuleIds: [8] });
       sinon.assert.calledOnceWithExactly(reset, input);
       // Adding a rule queues recomputation only; both removals clear the bitmaps, which queues it too.
-      sinon.assert.calledOnceWithExactly(triggerAnchors, 7);
-      sinon.assert.callOrder(insert, triggerAnchors);
+      sinon.assert.calledOnceWithExactly(publishBitmapRefresh, 7);
+      sinon.assert.callOrder(insert, publishBitmapRefresh);
       sinon.assert.calledTwice(revokeFromBitmaps);
       sinon.assert.alwaysCalledWithExactly(revokeFromBitmaps, 7);
       sinon.assert.callOrder(remove, revokeFromBitmaps, reset, revokeFromBitmaps);

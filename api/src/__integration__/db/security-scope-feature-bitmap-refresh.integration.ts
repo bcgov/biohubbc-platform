@@ -31,7 +31,6 @@ import { SubmissionUploadReviewService } from '../../services/upload/submission-
 import { createTestUpload } from '../helpers/test-feature-property-helpers';
 import {
   buildFullScopeFeatureBitmap,
-  computeAnchors,
   createPolicy,
   createPolicyStatement,
   createTeam,
@@ -76,9 +75,9 @@ interface SeededSubmission {
   submissionId: number;
   submissionUploadId: string;
   featureTypeName: string;
-  anchorId: number;
+  parentId: number;
   childId: number;
-  secondAnchorId: number;
+  secondParentId: number;
   /** Every feature of the submission the scope grants after the first build, ascending. */
   builtIds: number[];
 }
@@ -91,7 +90,7 @@ interface BuiltScope {
   submissions: SeededSubmission[];
 }
 
-/** A scope added to an existing fixture: its own policy and statement, anchors computed, bitmap built. */
+/** A scope added to an existing fixture: its own policy and statement, bitmap built. */
 interface AddedScope {
   securityScopeId: string;
   urn: SecurityScopeUrn;
@@ -102,9 +101,9 @@ interface AddedScope {
  * A scope naming one submission (`urn:<submission>:<type>:*`) with its bitmap built, and a security
  * review of the submission's upload.
  *
- *   anchor (secured by the seeded rule)         the parent
+ *   parent (secured by the seeded rule)
  *   └── child                                   covered only through the parent's rule
- *   secondAnchor (secured by the seeded rule)
+ *   secondParent (secured by the seeded rule)
  *   └── secondChild
  */
 interface ReviewedSubmissionScope extends BuiltScope {
@@ -154,11 +153,8 @@ describe('Security scope feature bitmap refresh (integration)', function () {
     connection.release();
   });
 
-  // Removing rule assignments publishes anchor and bitmap jobs; pg-boss is not running under this suite.
+  // Removing rule assignments publishes bitmap jobs; pg-boss is not running under this suite.
   beforeEach(() => {
-    sinon
-      .stub(SecurityScopeService.dependencies, 'publishComputeScopeAnchorsJob')
-      .resolves({ status: 'published', jobId: 'stub-job-id' });
     sinon
       .stub(SecurityScopeService.dependencies, 'publishComputeScopeFeatureBitmapJob')
       .resolves({ status: 'published', jobId: 'stub-job-id' });
@@ -262,50 +258,51 @@ describe('Security scope feature bitmap refresh (integration)', function () {
   /**
    * One submission holding two secured roots of the scope's feature type, one of them with a child.
    *
-   *   anchor (secured)            current, self-loop
+   *   parent (secured)            current, self-loop
    *   └── child                   current, self-loop
-   *   secondAnchor (secured)      current, self-loop
+   *   secondParent (secured)      current, self-loop
+   *
+   * @param {IDBConnection} db Connection to write on.
+   * @param {string} featureTypeName Feature type of every feature.
+   * @return {*}  {Promise<SeededSubmission>} The submission and its feature ids.
    */
   async function seedSubmission(db: IDBConnection, featureTypeName: string): Promise<SeededSubmission> {
     const submissionId = await createTestSubmission(db);
     const submissionUploadId = await createTestUpload(db, submissionId);
     const base = { submissionId, submissionUploadId, featureTypeName };
 
-    const anchorId = await insertFeatureRow(db, base);
-    const childId = await insertFeatureRow(db, { ...base, parentFeatureId: anchorId });
-    const secondAnchorId = await insertFeatureRow(db, base);
+    const parentId = await insertFeatureRow(db, base);
+    const childId = await insertFeatureRow(db, { ...base, parentFeatureId: parentId });
+    const secondParentId = await insertFeatureRow(db, base);
 
-    await secureFeature(db, anchorId);
-    await secureFeature(db, secondAnchorId);
+    await secureFeature(db, parentId);
+    await secureFeature(db, secondParentId);
 
-    for (const featureId of [anchorId, childId, secondAnchorId]) {
+    for (const featureId of [parentId, childId, secondParentId]) {
       await insertClosureRow(db, featureId, featureId);
     }
 
-    await insertClosureRow(db, childId, anchorId);
+    await insertClosureRow(db, childId, parentId);
 
     return {
       submissionId,
       submissionUploadId,
       featureTypeName,
-      anchorId,
+      parentId,
       childId,
-      secondAnchorId,
-      builtIds: [anchorId, childId, secondAnchorId].sort((a, b) => a - b)
+      secondParentId,
+      builtIds: [parentId, childId, secondParentId].sort((a, b) => a - b)
     };
-  }
-
-  /**
-   * Compute the scope's anchors on the connection — what the anchor job does before a bitmap job runs.
-   */
-  async function recomputeAnchors(db: IDBConnection, securityScopeId: string): Promise<void> {
-    await computeAnchors(new SecurityScopeRepository(db), securityScopeId);
   }
 
   /**
    * Create a feature type of its own, `submissionCount` submissions holding features of it, and a
    * `urn:*:<type>:*` scope referenced by an active ALLOW statement of an approved policy; then
-   * compute the scope's anchors and build its bitmap in full.
+   * build its bitmap in full.
+   *
+   * @param {IDBConnection} db Connection to write on.
+   * @param {number} submissionCount How many submissions to seed.
+   * @return {*}  {Promise<BuiltScope>} The scope and its seeded submissions.
    */
   async function seedBuiltScope(db: IDBConnection, submissionCount: number): Promise<BuiltScope> {
     const featureTypeName = `bitmap_refresh_${randomUUID().replace(/-/g, '_')}`;
@@ -337,7 +334,6 @@ describe('Security scope feature bitmap refresh (integration)', function () {
       throw new Error(`Fixture scope ${securityScopeId} does not resolve to a URN`);
     }
 
-    await recomputeAnchors(db, securityScopeId);
     await buildFullScopeFeatureBitmap(scopeService, securityScopeId, urn);
 
     // Fixture check: the full build holds every seeded feature of every submission, and nothing else.
@@ -417,7 +413,12 @@ describe('Security scope feature bitmap refresh (integration)', function () {
 
   /**
    * Add a scope for the URN, referenced by an active ALLOW statement of an approved policy of its
-   * own; compute its anchors and build its bitmap in full. `teamLinked` links a new team to the policy.
+   * own; build its bitmap in full. `teamLinked` links a new team to the policy.
+   *
+   * @param {IDBConnection} db Connection to write on.
+   * @param {string} urnText The scope's URN.
+   * @param {{ teamLinked?: boolean }} [options={}] Whether to link a new team to the policy.
+   * @return {*}  {Promise<AddedScope>} The added scope.
    */
   async function addBuiltScope(
     db: IDBConnection,
@@ -446,7 +447,6 @@ describe('Security scope feature bitmap refresh (integration)', function () {
       throw new Error(`Fixture scope ${securityScopeId} does not resolve to a URN`);
     }
 
-    await recomputeAnchors(db, securityScopeId);
     await buildFullScopeFeatureBitmap(scopeService, securityScopeId, urn);
 
     return { securityScopeId, urn, policyId };
@@ -575,8 +575,11 @@ describe('Security scope feature bitmap refresh (integration)', function () {
 
   /**
    * Create a feature type of its own, one submission of two secured parents with a child each, a
-   * `urn:<submission>:<type>:*` scope with its anchors computed and its bitmap built in full, and a
+   * `urn:<submission>:<type>:*` scope with its bitmap built in full, and a
    * security review of the submission's upload.
+   *
+   * @param {IDBConnection} db Connection to write on.
+   * @return {*}  {Promise<ReviewedSubmissionScope>} The scope, its submission and the review.
    */
   async function seedReviewedSubmissionScope(db: IDBConnection): Promise<ReviewedSubmissionScope> {
     const featureTypeName = await insertFeatureType(db);
@@ -586,10 +589,10 @@ describe('Security scope feature bitmap refresh (integration)', function () {
       submissionId: seeded.submissionId,
       submissionUploadId: seeded.submissionUploadId,
       featureTypeName,
-      parentFeatureId: seeded.secondAnchorId
+      parentFeatureId: seeded.secondParentId
     });
     await insertClosureRow(db, secondChildId, secondChildId);
-    await insertClosureRow(db, secondChildId, seeded.secondAnchorId);
+    await insertClosureRow(db, secondChildId, seeded.secondParentId);
 
     const submission: SeededSubmission = {
       ...seeded,
@@ -618,61 +621,6 @@ describe('Security scope feature bitmap refresh (integration)', function () {
     };
   }
 
-  /**
-   * Bring the scope's anchors up to date on the connection, as the anchor job does: add the missing
-   * ones, then delete the stale ones.
-   */
-  async function syncAnchors(db: IDBConnection, securityScopeId: string): Promise<void> {
-    await recomputeAnchors(db, securityScopeId);
-
-    const scopeService = new SecurityScopeService(db);
-    let lastId = 0;
-
-    while (true) {
-      const batch = await scopeService.deleteStaleAnchorBatch(securityScopeId, lastId, null);
-
-      if (!batch) {
-        break;
-      }
-
-      lastId = batch.pageLastId;
-    }
-  }
-
-  /**
-   * The features of the submission the scope's anchors grant, ascending: every current feature with
-   * a closure self-loop that is an anchor of the scope or has one among its ancestors.
-   */
-  async function getAnchorGrantedIds(
-    db: IDBConnection,
-    securityScopeId: string,
-    submissionId: number
-  ): Promise<number[]> {
-    const result = await db.sql(SQL`
-      SELECT DISTINCT feature.submission_feature_id
-      FROM security_scope_anchor anchor
-      JOIN submission_feature_closure closure
-        ON closure.target_submission_feature_id = anchor.anchor_submission_feature_id
-        AND closure.is_ancestor = true
-      JOIN submission_feature feature
-        ON feature.submission_feature_id = closure.source_submission_feature_id
-      WHERE anchor.security_scope_id = ${securityScopeId}
-        AND feature.submission_id = ${submissionId}
-        AND feature.record_effective_date <= now()
-        AND (feature.record_end_date IS NULL OR feature.record_end_date > now())
-        AND feature.successor_submission_feature_id IS NULL
-        AND EXISTS (
-          SELECT 1
-          FROM submission_feature_closure self_loop
-          WHERE self_loop.source_submission_feature_id = feature.submission_feature_id
-            AND self_loop.target_submission_feature_id = feature.submission_feature_id
-        )
-      ORDER BY feature.submission_feature_id;
-    `);
-
-    return result.rows.map((row) => row.submission_feature_id);
-  }
-
   // ── Tests ────────────────────────────────────────────────────────────
 
   // AC5
@@ -685,9 +633,8 @@ describe('Security scope feature bitmap refresh (integration)', function () {
     // Fixture check: the bitmap holds B's features before the refresh.
     expect(idsOfBBefore, 'fixture: ids of submission B before the refresh').to.eql(submissionB.builtIds);
 
-    await endFeature(connection, submissionA.secondAnchorId);
+    await endFeature(connection, submissionA.secondParentId);
     await insertSecuredFeature(connection, submissionA);
-    await recomputeAnchors(connection, scope.securityScopeId);
 
     await refreshServiceFor(connection).refreshScopeFeatureBitmapForSubmission(
       scope.securityScopeId,
@@ -712,10 +659,9 @@ describe('Security scope feature bitmap refresh (integration)', function () {
       submissionId: submissionA.submissionId,
       submissionUploadId: submissionA.submissionUploadId,
       featureTypeName: submissionA.featureTypeName,
-      parentFeatureId: submissionA.anchorId
+      parentFeatureId: submissionA.parentId
     });
-    await insertClosureRow(connection, noSelfLoopId, submissionA.anchorId);
-    await recomputeAnchors(connection, scope.securityScopeId);
+    await insertClosureRow(connection, noSelfLoopId, submissionA.parentId);
 
     const service = refreshServiceFor(connection);
 
@@ -754,7 +700,6 @@ describe('Security scope feature bitmap refresh (integration)', function () {
 
     // Control: the same read does see a row that the refresh writes.
     await insertSecuredFeature(connection, submissionA);
-    await recomputeAnchors(connection, scope.securityScopeId);
 
     await service.refreshScopeFeatureBitmapForSubmission(scope.securityScopeId, scope.urn, submissionA.submissionId);
 
@@ -768,9 +713,8 @@ describe('Security scope feature bitmap refresh (integration)', function () {
     const scope = await seedBuiltScope(connection, 2);
     const [submissionA] = scope.submissions;
 
-    await endFeature(connection, submissionA.secondAnchorId);
+    await endFeature(connection, submissionA.secondParentId);
     await insertSecuredFeature(connection, submissionA);
-    await recomputeAnchors(connection, scope.securityScopeId);
 
     const service = refreshServiceFor(connection);
 
@@ -839,7 +783,7 @@ describe('Security scope feature bitmap refresh (integration)', function () {
     const newInA = await insertSecuredFeature(connection, submissionA);
     const newInB = await insertSecuredFeature(connection, submissionB);
 
-    // No anchor recompute here: that helper also runs a full build. The batch derives anchors itself.
+    // The batch derives what the scope grants from its URN; no full build runs first.
     const lastSubmissionId = await new SecurityScopeService(connection).buildScopeFeatureBitmapBatch(
       scope.securityScopeId,
       scope.urn,
@@ -886,14 +830,14 @@ describe('Security scope feature bitmap refresh (integration)', function () {
       submissionA.submissionUploadId,
       fixture.submissionUploadReviewId,
       SEEDED_SECURITY_RULE_ID,
-      [submissionA.anchorId]
+      [submissionA.parentId]
     );
 
     // Fixture check: the rule is gone from the selected feature and from no other.
     expect(
-      await getRuleAssignments(connection, [submissionA.anchorId, submissionA.secondAnchorId]),
+      await getRuleAssignments(connection, [submissionA.parentId, submissionA.secondParentId]),
       'fixture: rule assignments after the removal'
-    ).to.eql([`${submissionA.secondAnchorId}:${SEEDED_SECURITY_RULE_ID}`]);
+    ).to.eql([`${submissionA.secondParentId}:${SEEDED_SECURITY_RULE_ID}`]);
 
     await expectSubmissionARevoked(connection, fixture);
   });
@@ -911,7 +855,7 @@ describe('Security scope feature bitmap refresh (integration)', function () {
 
     // Fixture check: the reset removed every assignment of the upload.
     expect(
-      await getRuleAssignments(connection, [submissionA.anchorId, submissionA.secondAnchorId]),
+      await getRuleAssignments(connection, [submissionA.parentId, submissionA.secondParentId]),
       'fixture: rule assignments after the reset'
     ).to.eql([]);
 
@@ -919,7 +863,7 @@ describe('Security scope feature bitmap refresh (integration)', function () {
   });
 
   // AC4
-  it('after the only rule covering a child is removed, the bitmap grants nothing the anchor check denies, and a refresh restores what the scope still grants', async () => {
+  it('after the only rule covering a child is removed, the bitmap grants nothing the scope no longer covers, and a refresh restores what the scope still grants', async () => {
     const scope = await seedReviewedSubmissionScope(connection);
     const { submission } = scope;
 
@@ -928,24 +872,18 @@ describe('Security scope feature bitmap refresh (integration)', function () {
       submission.submissionUploadId,
       scope.submissionUploadReviewId,
       SEEDED_SECURITY_RULE_ID,
-      [submission.anchorId]
+      [submission.parentId]
     );
 
-    await syncAnchors(connection, scope.securityScopeId);
-
-    const anchorGranted = await getAnchorGrantedIds(connection, scope.securityScopeId, submission.submissionId);
-
-    // Fixture check: the anchor check now grants the second parent and its child, and denies the
-    // first parent and its child.
-    expect(anchorGranted, 'fixture: features the anchor check grants after the removal').to.eql(
-      [submission.secondAnchorId, scope.secondChildId].sort((a, b) => a - b)
-    );
+    // The scope still covers the second parent and its child; the first parent and its child are no longer
+    // secured, so the scope grants neither.
+    const stillGranted = [submission.secondParentId, scope.secondChildId].sort((a, b) => a - b);
 
     const afterRemoval = await getBitmap(connection, scope.securityScopeId);
 
     expect(
-      afterRemoval.ids.filter((id) => !anchorGranted.includes(id)),
-      'ids in feature_ids that the anchor check denies, after the removal and before the refresh'
+      afterRemoval.ids.filter((id) => !stillGranted.includes(id)),
+      'ids in feature_ids that the scope no longer covers, after the removal and before the refresh'
     ).to.eql([]);
     expect(afterRemoval.ids, 'child covered only through the removed rule, before the refresh').to.not.include(
       submission.childId
@@ -959,7 +897,7 @@ describe('Security scope feature bitmap refresh (integration)', function () {
 
     const afterRefresh = await getBitmap(connection, scope.securityScopeId);
 
-    expect(afterRefresh.ids, 'feature_ids after the refresh vs features the anchor check grants').to.eql(anchorGranted);
+    expect(afterRefresh.ids, 'feature_ids after the refresh vs features the scope still covers').to.eql(stillGranted);
   });
 
   describe('with two connections', function () {
@@ -1037,7 +975,6 @@ describe('Security scope feature bitmap refresh (integration)', function () {
         const ticketIds: string[] = uploads.rows.map((row) => row.ticket_id);
         const teamIds: string[] = [...uploads.rows, ...submissionTeams.rows].map((row) => row.team_id);
 
-        await db.sql(SQL`DELETE FROM security_scope_anchor WHERE security_scope_id = ${scope.securityScopeId};`);
         await db.sql(SQL`DELETE FROM policy_statement WHERE policy_id = ${scope.policyId};`);
         await db.sql(SQL`DELETE FROM policy WHERE policy_id = ${scope.policyId};`);
         await db.sql(SQL`DELETE FROM security_scope WHERE security_scope_id = ${scope.securityScopeId};`);
@@ -1091,7 +1028,6 @@ describe('Security scope feature bitmap refresh (integration)', function () {
       const added = await commitRows(async (db) => {
         const newIdOfA = await insertSecuredFeature(db, submissionA);
         const newIdOfB = await insertSecuredFeature(db, submissionB);
-        await recomputeAnchors(db, scope.securityScopeId);
 
         return { newIdOfA, newIdOfB };
       });
@@ -1137,9 +1073,8 @@ describe('Security scope feature bitmap refresh (integration)', function () {
 
       // Connection 1: change A's features and refresh A, uncommitted.
       const newId = await insertSecuredFeature(firstConnection, submissionA);
-      const endedId = submissionA.secondAnchorId;
+      const endedId = submissionA.secondParentId;
       await endFeature(firstConnection, endedId);
-      await recomputeAnchors(firstConnection, scope.securityScopeId);
 
       await refreshServiceFor(firstConnection).refreshScopeFeatureBitmapForSubmission(
         scope.securityScopeId,
@@ -1205,7 +1140,7 @@ describe('Security scope feature bitmap refresh (integration)', function () {
           submission.submissionUploadId,
           scope.submissionUploadReviewId,
           SEEDED_SECURITY_RULE_ID,
-          [submission.anchorId]
+          [submission.parentId]
         );
 
         // Connection 2: start a refresh of the same submission.
@@ -1224,7 +1159,7 @@ describe('Security scope feature bitmap refresh (integration)', function () {
 
         const bitmap = await getBitmap(connection, scope.securityScopeId);
 
-        expect(bitmap.ids, 'parent the rule was removed from').to.not.include(submission.anchorId);
+        expect(bitmap.ids, 'parent the rule was removed from').to.not.include(submission.parentId);
         expect(bitmap.ids, 'child covered only through the removed rule').to.not.include(submission.childId);
       } finally {
         // The review is this test's own committed row, and the cleanup hook's delete of the upload
@@ -1292,7 +1227,7 @@ describe('Security scope feature bitmap refresh (integration)', function () {
           submission.submissionUploadId,
           scope.submissionUploadReviewId,
           SEEDED_SECURITY_RULE_ID,
-          [submission.anchorId]
+          [submission.parentId]
         );
         // Awaited below; this only keeps an early rejection from being reported as unhandled.
         pending.catch(() => undefined);
@@ -1304,7 +1239,7 @@ describe('Security scope feature bitmap refresh (integration)', function () {
 
         const bitmap = await getBitmap(connection, scope.securityScopeId);
 
-        expect(bitmap.ids, 'parent the rule was removed from').to.not.include(submission.anchorId);
+        expect(bitmap.ids, 'parent the rule was removed from').to.not.include(submission.parentId);
         expect(bitmap.ids, 'child covered only through the removed rule').to.not.include(submission.childId);
       } finally {
         // As in the test above: both transactions end, the first connection's before the second's, so

@@ -76,10 +76,11 @@ export const computeSubmissionFeatureClosureJobHandler: PgBoss.WorkHandler<
           const submissionFeatureClosureService = new SubmissionFeatureClosureService(connection);
           const result = await submissionFeatureClosureService.computeClosureForSubmission(submissionId);
 
-          // Anchor writers may have skipped this submission while closure was invalidated. Queue the
-          // existing derived-cache refresh only after the resolved graph has been rebuilt successfully.
+          // Scope feature bitmap writers skip features without a closure self-loop, so they may have left
+          // this submission out while closure was invalidated. Queue the bitmap refresh only after the
+          // resolved graph has been rebuilt successfully.
           const securityScopeService = new SecurityScopeService(connection);
-          await securityScopeService.triggerAnchorComputationForSubmission(submissionId);
+          await securityScopeService.publishScopeFeatureBitmapRefreshJobsForSubmission(submissionId);
 
           defaultLog.info({
             label: 'computeSubmissionFeatureClosureJobHandler',
