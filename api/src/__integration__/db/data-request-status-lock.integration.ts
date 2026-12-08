@@ -446,10 +446,14 @@ describe('Data request status lock (integration)', function () {
     expect(await committedVersions()).to.deep.equal([{ decision: 'denied', ticket_id: ticketId }]);
   });
 
-  it('a delete waits for a scheduler tick in flight on the schedule and denies the release it added: no pending release is left on the deleted request', async () => {
+  /**
+   * Commit an approved release and a due schedule on the request's download, then run a scheduler
+   * tick on the first connection and leave it uncommitted. The request stays approved. The tick
+   * holds the schedule's row lock and has added a pending release only it can see.
+   */
+  async function runUncommittedTickAfterApprovedRelease(): Promise<void> {
     const releaseId = await commitBuiltRelease();
 
-    // Committed: the release is approved, and the download has a due schedule. The request stays approved.
     const setupConnection = getAPIUserDBConnection();
 
     try {
@@ -501,6 +505,54 @@ describe('Data request status lock (integration)', function () {
       ticked.rows.map((row) => row.decision),
       'the releases as the tick sees them'
     ).to.have.members(['approved', 'pending']);
+  }
+
+  /** The number of active schedules on the request's download, read in a session of its own. */
+  async function committedActiveScheduleCount(): Promise<number> {
+    const readConnection = getAPIUserDBConnection();
+
+    try {
+      await readConnection.open();
+      const activeSchedules = await readConnection.sql(SQL`
+        SELECT download_schedule_id
+        FROM download_schedule
+        WHERE download_id = ${dataRequest.download_id} AND record_end_date IS NULL;
+      `);
+      await readConnection.commit();
+      return activeSchedules.rows.length;
+    } finally {
+      readConnection.release();
+    }
+  }
+
+  it('a denial waits for a scheduler tick in flight on the schedule and denies the release it added: no pending release is left on the denied request, and the schedule is kept', async () => {
+    await runUncommittedTickAfterApprovedRelease();
+
+    let denialSettled = false;
+    const denial = new DataRequestService(secondConnection)
+      .updateDataRequestStatus(dataRequest.data_request_id, 'denied')
+      .finally(() => {
+        denialSettled = true;
+      });
+
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    expect(denialSettled, 'the denial waits on the schedule row the tick holds').to.be.false;
+
+    await firstConnection.commit();
+    await denial;
+    await secondConnection.commit();
+
+    // The tick committed a pending release, and the denial that waited for it denied that release
+    // and revoked the approved one.
+    expect(await committedVersions(), 'the release the tick added is denied, not pending').to.have.deep.members([
+      { decision: 'revoked', ticket_id: ticketId },
+      { decision: 'denied', ticket_id: ticketId }
+    ]);
+    expect(await committedActiveScheduleCount(), 'active schedules after the denial').to.equal(1);
+  });
+
+  it('a delete waits for a scheduler tick in flight on the schedule and denies the release it added: no pending release is left on the deleted request', async () => {
+    await runUncommittedTickAfterApprovedRelease();
 
     let deleteSettled = false;
     const deletion = new DataRequestService(secondConnection)
@@ -523,19 +575,6 @@ describe('Data request status lock (integration)', function () {
       { decision: 'denied', ticket_id: ticketId }
     ]);
 
-    const readConnection = getAPIUserDBConnection();
-
-    try {
-      await readConnection.open();
-      const activeSchedules = await readConnection.sql(SQL`
-        SELECT download_schedule_id
-        FROM download_schedule
-        WHERE download_id = ${dataRequest.download_id} AND record_end_date IS NULL;
-      `);
-      await readConnection.commit();
-      expect(activeSchedules.rows, 'active schedules after the delete').to.have.length(0);
-    } finally {
-      readConnection.release();
-    }
+    expect(await committedActiveScheduleCount(), 'active schedules after the delete').to.equal(0);
   });
 });

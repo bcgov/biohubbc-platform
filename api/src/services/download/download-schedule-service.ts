@@ -168,6 +168,21 @@ export class DownloadScheduleService extends DBService {
   }
 
   /**
+   * Lock the active recurring schedule for a download, if it has one, until the transaction ends.
+   *
+   * Used when the download's data request is denied: the denial waits for a scheduler tick that has
+   * claimed the schedule, so the withdrawal that follows covers the version the tick added. The
+   * schedule itself is kept.
+   *
+   * @param {string} downloadId - The parent download ID.
+   * @return {Promise<void>}
+   * @memberof DownloadScheduleService
+   */
+  async lockActiveSchedule(downloadId: string): Promise<void> {
+    await this.downloadScheduleRepository.lockActiveScheduleByDownloadId(downloadId);
+  }
+
+  /**
    * Run every schedule whose next occurrence is due, for this scheduler tick.
    *
    * System context — this is the scheduler itself, not a user action, so there is no per-user
@@ -194,8 +209,9 @@ export class DownloadScheduleService extends DBService {
    * A download with no version has nothing to follow, so it is skipped with a warning.
    *
    * The request's status and the newest version are read without a lock, so a tick never waits for
-   * a status move, a build or a decision in flight. A denial that commits after the read does not
-   * stop the version this tick creates; the next due occurrence is skipped. A decision that commits
+   * a status move, a build or a decision in flight. A denial in flight does not stop the version this
+   * tick creates: the denial locks the schedule row this tick has claimed, so it waits for the tick
+   * and then denies that version, and the next due occurrence is skipped. A decision that commits
    * after the read applies to the version it names, not to the one the tick creates; a system
    * administrator decides that one on its own.
    *

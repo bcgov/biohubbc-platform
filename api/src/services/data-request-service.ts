@@ -444,7 +444,10 @@ export class DataRequestService extends DBService {
    * version of the request's download becomes revoked and each pending one denied, so a denied
    * request leaves nothing its team can open. The write takes every version's row lock: it waits
    * for a release decision in flight and withdraws what that decision commits, and a decision that
-   * comes behind it is refused when it is an approval. No other move changes a release already staged.
+   * comes behind it is refused when it is an approval. The download's schedule row, if it has one, is
+   * locked first: a scheduler tick that has claimed the schedule holds that row until it commits,
+   * so the denial waits for the tick and withdraws the version it added. The schedule is kept. No
+   * other move changes a release already staged.
    *
    * A request is approved from `reviewed` only. Approving one that is `requested` or `denied` is
    * refused, so a page that is out of date cannot show a request as approved with no release, or
@@ -491,6 +494,7 @@ export class DataRequestService extends DBService {
     }
 
     if (status === 'denied') {
+      await this.downloadScheduleService.lockActiveSchedule(dataRequest.download_id);
       await this.downloadService.withdrawDownloadVersions(dataRequest.download_id);
     }
 

@@ -1177,6 +1177,7 @@ describe('DataRequestService', () => {
       getTeamsStub: sinon.stub(TeamPolicyService.prototype, 'getTeamsByPolicyId').resolves(linkedTeams),
       deleteTeamPolicyStub: sinon.stub(TeamPolicyService.prototype, 'deleteTeamPolicy').resolves(),
       rerunStub: sinon.stub(DownloadService.prototype, 'rerunDownload').resolves(versionRecord),
+      lockScheduleStub: sinon.stub(DownloadScheduleService.prototype, 'lockActiveSchedule').resolves(),
       withdrawStub: sinon.stub(DownloadService.prototype, 'withdrawDownloadVersions').resolves()
     });
 
@@ -1305,14 +1306,19 @@ describe('DataRequestService', () => {
     }
 
     for (const currentStatus of ['requested', 'reviewed', 'approved', 'denied'] as const) {
-      it(`${currentStatus} -> denied withdraws the releases of the request’s download, after the status is set`, async () => {
-        const { lockStub, updateStatusStub, withdrawStub } = stubStatusChange(currentStatus, 'denied');
+      it(`${currentStatus} -> denied locks the download’s schedule, then withdraws the releases of the request’s download, after the status is set`, async () => {
+        const { lockStub, updateStatusStub, lockScheduleStub, withdrawStub } = stubStatusChange(
+          currentStatus,
+          'denied'
+        );
         const service = new DataRequestService(getMockDBConnection());
 
         await service.updateDataRequestStatus(mockDataRequest.data_request_id, 'denied');
 
+        expect(lockScheduleStub).to.have.been.calledOnceWithExactly(mockDataRequest.download_id);
         expect(withdrawStub).to.have.been.calledOnceWithExactly(mockDataRequest.download_id);
-        sinon.assert.callOrder(lockStub, updateStatusStub, withdrawStub);
+        // The schedule's lock comes before the withdrawal, so a scheduler tick in flight has committed its version.
+        sinon.assert.callOrder(lockStub, updateStatusStub, lockScheduleStub, withdrawStub);
       });
     }
 
@@ -1326,11 +1332,12 @@ describe('DataRequestService', () => {
 
     for (const [currentStatus, newStatus] of movesThatWithdrawNothing) {
       it(`${currentStatus} -> ${newStatus} withdraws no release`, async () => {
-        const { withdrawStub } = stubStatusChange(currentStatus, newStatus);
+        const { lockScheduleStub, withdrawStub } = stubStatusChange(currentStatus, newStatus);
         const service = new DataRequestService(getMockDBConnection());
 
         await service.updateDataRequestStatus(mockDataRequest.data_request_id, newStatus);
 
+        expect(lockScheduleStub).not.to.have.been.called;
         expect(withdrawStub).not.to.have.been.called;
       });
     }
