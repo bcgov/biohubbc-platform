@@ -30,6 +30,7 @@ import { TeamPolicyService } from './access-policy/team-policy-service';
 import { TeamService } from './access-policy/team-service';
 import { CodeService } from './code-service';
 import { DBService } from './db-service';
+import { DownloadScheduleService } from './download/download-schedule-service';
 import { DownloadService } from './download/download-service';
 import { ExpressionTreeService } from './expression-tree-service';
 import { TagRuleEvaluationService } from './tag-rule-evaluation-service';
@@ -54,6 +55,7 @@ export class DataRequestService extends DBService {
   featureIngestionRepository: FeatureIngestionRepository;
   codeService: CodeService;
   downloadService: DownloadService;
+  downloadScheduleService: DownloadScheduleService;
 
   /**
    * Creates an instance of DataRequestService.
@@ -74,6 +76,7 @@ export class DataRequestService extends DBService {
     this.featureIngestionRepository = new FeatureIngestionRepository(connection);
     this.codeService = new CodeService(connection);
     this.downloadService = new DownloadService(connection);
+    this.downloadScheduleService = new DownloadScheduleService(connection);
   }
 
   /**
@@ -428,14 +431,20 @@ export class DataRequestService extends DBService {
   }
 
   /**
-   * Set a data request's status, which is the status of its policy, and stage a data release when
-   * the request moves from `reviewed` to `approved`.
+   * Set a data request's status, which is the status of its policy, stage a data release when the
+   * request moves from `reviewed` to `approved`, and withdraw its releases when it is denied.
    *
    * The policy row is locked before the current status is read and stays locked until the
    * transaction ends, so two concurrent approvals are applied one after the other and the second
    * reads `approved` and stages nothing. A release is a pending version of the request's download
    * on the request's ticket; its insert and the publish of its build job ride the caller's
-   * transaction. No other move stages a release, and none changes a release already staged.
+   * transaction. No other move stages a release.
+   *
+   * Every move to `denied`, a repeat included, withdraws the releases already staged: each approved
+   * version of the request's download becomes revoked and each pending one denied, so a denied
+   * request leaves nothing its team can open. The write takes every version's row lock: it waits
+   * for a release decision in flight and withdraws what that decision commits, and a decision that
+   * comes behind it is refused when it is an approval. No other move changes a release already staged.
    *
    * A request is approved from `reviewed` only. Approving one that is `requested` or `denied` is
    * refused, so a page that is out of date cannot show a request as approved with no release, or
@@ -467,11 +476,8 @@ export class DataRequestService extends DBService {
     const current = await this.policyService.getPolicyWithLock(dataRequest.policy_id);
     const stagesRelease = current.status === 'reviewed' && status === 'approved';
 
-    if (status === 'approved' && current.status !== 'reviewed' && current.status !== 'approved') {
-      throw new ApiConflictError(
-        `This data request is ${current.status}. It can be approved only after it is reviewed. Reload the page to see its current status.`,
-        ['DataRequestService->updateDataRequestStatus', { dataRequestId, currentStatus: current.status }]
-      );
+    if (status === 'approved') {
+      this.assertDataRequestStatusTransition(dataRequestId, current.status, status, ['reviewed', 'approved']);
     }
 
     if (stagesRelease) {
@@ -484,6 +490,10 @@ export class DataRequestService extends DBService {
       await this.endPolicyTeamLinks(dataRequest.policy_id);
     }
 
+    if (status === 'denied') {
+      await this.downloadService.withdrawDownloadVersions(dataRequest.download_id);
+    }
+
     if (stagesRelease) {
       await this.downloadService.rerunDownload(dataRequest.download_id, dataRequest.ticket_id, 'pending');
     }
@@ -492,19 +502,22 @@ export class DataRequestService extends DBService {
   }
 
   /**
-   * Soft delete a data request, withdraw every release it was given and delete its policy.
+   * Soft delete a data request, withdraw every release it was given, end its download's schedule
+   * and delete its policy.
    *
-   * Deleting a request revokes what it gave. Its releases are withdrawn by denying every version
-   * of its download, so the requesting team no longer finds the download or any version of it.
+   * Deleting a request revokes what it gave. Its releases are withdrawn: each approved version of
+   * its download becomes revoked and each pending one denied, so the requesting team no longer
+   * finds the download or any version of it, and no decision is accepted for them afterwards.
+   * The download's schedule, if it has one, is ended, so no further version is built.
    * The download's team link is left: a download with no team is readable by its link alone.
    * Deleting the policy through `PolicyService` also rebuilds the search grants of any team the
    * policy is still linked to (requests created before requests were fulfilled through downloads).
    *
-   * The policy row is locked before anything is denied, as an approval staging a release locks it:
-   * an approval in flight commits its version before the denial runs, and one that comes after
-   * reads the deleted policy. A scheduled rerun takes no lock, so one that read the newest version
-   * just before the delete can still add a pending version; it cannot be approved, because the
-   * download belongs to a deleted request.
+   * The policy row is locked before anything is withdrawn, as an approval staging a release locks
+   * it: an approval in flight commits its version before the withdrawal runs, and one that comes
+   * after reads the deleted policy. The schedule is ended before the releases are withdrawn: a
+   * scheduler tick that has claimed the schedule holds its row lock until it commits, so ending the
+   * schedule waits for that tick, and the withdrawal then covers the version the tick added.
    *
    * @param {string} dataRequestId - Data request UUID.
    * @return {Promise<void>}
@@ -515,7 +528,8 @@ export class DataRequestService extends DBService {
     const dataRequest = await this.dataRequestRepository.getDataRequestById(dataRequestId);
 
     await this.policyService.getPolicyWithLock(dataRequest.policy_id);
-    await this.downloadService.denyDownloadVersions(dataRequest.download_id);
+    await this.downloadScheduleService.endActiveSchedule(dataRequest.download_id);
+    await this.downloadService.withdrawDownloadVersions(dataRequest.download_id);
 
     await this.dataRequestRepository.deleteDataRequest(dataRequestId);
     await this.policyService.deletePolicy(dataRequest.policy_id);
@@ -560,6 +574,37 @@ export class DataRequestService extends DBService {
     const policyTeams = await this.teamPolicyService.getTeamsByPolicyId(dataRequest.policy_id);
 
     return [...new Set([dataRequest.team_id, ...policyTeams.map((policyTeam) => policyTeam.team_id)])];
+  }
+
+  /**
+   * Validate a data request status move against an allowed current-status set.
+   *
+   * Pure business-rule assertion; no I/O. Called for a move to `approved` only, which the message names.
+   *
+   * @private
+   * @param {string} dataRequestId - Data request UUID (for error context).
+   * @param {PolicyStatus} currentStatus - The request's stored status.
+   * @param {PolicyStatus} nextStatus - The status being moved to.
+   * @param {PolicyStatus[]} allowedCurrentStatuses - Statuses from which `nextStatus` is reachable.
+   * @return {void}
+   * @throws {ApiConflictError} If `currentStatus` is not in `allowedCurrentStatuses`.
+   * @memberof DataRequestService
+   */
+  private assertDataRequestStatusTransition(
+    dataRequestId: string,
+    currentStatus: PolicyStatus,
+    nextStatus: PolicyStatus,
+    allowedCurrentStatuses: PolicyStatus[]
+  ): void {
+    if (!allowedCurrentStatuses.includes(currentStatus)) {
+      throw new ApiConflictError(
+        `This data request is ${currentStatus}. It can be approved only after it is reviewed. Reload the page to see its current status.`,
+        [
+          'DataRequestService->updateDataRequestStatus',
+          { dataRequestId, currentStatus, nextStatus, allowedCurrentStatuses }
+        ]
+      );
+    }
   }
 
   /**

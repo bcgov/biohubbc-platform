@@ -25,10 +25,12 @@ import { DownloadVersionDecision } from '../../models/download-version';
 import { PolicyEffect } from '../../models/policy-statement';
 import { DownloadRepository } from '../../repositories/download/download-repository';
 import { DownloadVersionRepository } from '../../repositories/download/download-version-repository';
+import { DataRequestService } from '../../services/data-request-service';
 import { DownloadPipelineService } from '../../services/download/download-pipeline-service';
 import { DownloadPolicyService } from '../../services/download/download-policy-service';
 import { DownloadService } from '../../services/download/download-service';
 import { ObjectStorageService } from '../../services/object-storage/object-storage-service';
+import { TagRuleEvaluationService } from '../../services/tag-rule-evaluation-service';
 import { TicketService } from '../../services/ticket-service';
 import { createTestFeature, createTestSubmission } from '../helpers/test-submission-helpers';
 
@@ -305,6 +307,11 @@ describe('Download version decision (integration)', function () {
       afterApproval.revision_count
     );
 
+    // An approved release is reset to pending before it is denied.
+    const cleared = await downloadService.updateDownloadVersionDecision(downloadId, downloadVersionId, 'pending');
+    expect(cleared).to.eql({ download_version_id: downloadVersionId, decision: 'pending' });
+    expect((await readDecision(downloadVersionId)).decision).to.equal('pending');
+
     // Deny.
     const denied = await downloadService.updateDownloadVersionDecision(downloadId, downloadVersionId, 'denied');
     expect(denied).to.eql({ download_version_id: downloadVersionId, decision: 'denied' });
@@ -369,5 +376,107 @@ describe('Download version decision (integration)', function () {
 
     expect(publishStub.called, 'approval publishes no build job').to.be.false;
     expect(await readBuild(downloadVersionId)).to.eql(built);
+  });
+
+  it('a release is approved only while its data request is approved: refused with a 409 on a reviewed request, accepted once the request is approved', async () => {
+    // pg-boss is not running here. The release the approval stages still lands in the transaction.
+    sinon.stub(DownloadService.dependencies, 'publishProcessDownloadJob').resolves({
+      status: 'published',
+      jobId: 'job-1'
+    });
+    sinon.stub(TagRuleEvaluationService.dependencies, 'publishEvaluateTicketTagRulesJob').resolves({
+      status: 'published',
+      jobId: 'job-1'
+    });
+
+    const ticket = await new TicketService(connection).createTicket({
+      subject: `Data release ${randomUUID().slice(0, 8)}`,
+      description: null,
+      priority: 'medium'
+    });
+    const dataRequestService = new DataRequestService(connection);
+    const dataRequest = await dataRequestService.createDataRequestForTicket(ticket.ticket_id, {
+      reason: 'Release approval test',
+      requested_by: connection.systemUserId(),
+      system_user_ids: [connection.systemUserId()]
+    });
+    const downloadId = dataRequest.download_id;
+
+    // A built, pending release on a request that is reviewed, not approved.
+    const reviewed = await dataRequestService.updateDataRequestStatus(dataRequest.data_request_id, 'reviewed');
+    expect(reviewed.status).to.equal('reviewed');
+    const downloadVersionId = await createPendingRelease(downloadId);
+    await connection.sql(
+      SQL`UPDATE download_version SET status = 'ready' WHERE download_version_id = ${downloadVersionId};`
+    );
+
+    await becomeSystemAdmin();
+
+    let error: unknown;
+    let resolved = false;
+    try {
+      await downloadService.updateDownloadVersionDecision(downloadId, downloadVersionId, 'approved');
+      resolved = true;
+    } catch (caught) {
+      error = caught;
+    }
+
+    expect(resolved, 'approving on a reviewed request should reject').to.be.false;
+    const httpError = ensureHTTPError(error);
+    expect(httpError.status, 'approving on a reviewed request should answer 409').to.equal(409);
+    expect(httpError.message).to.equal(
+      "This release's data request is reviewed. Approve the data request before approving its release."
+    );
+    expect((await readDecision(downloadVersionId)).decision).to.equal('pending');
+
+    // The other decisions do not depend on the request's status.
+    const denied = await downloadService.updateDownloadVersionDecision(downloadId, downloadVersionId, 'denied');
+    expect(denied).to.eql({ download_version_id: downloadVersionId, decision: 'denied' });
+    const reset = await downloadService.updateDownloadVersionDecision(downloadId, downloadVersionId, 'pending');
+    expect(reset).to.eql({ download_version_id: downloadVersionId, decision: 'pending' });
+
+    // Once the request is approved, the same call succeeds.
+    const approvedRequest = await dataRequestService.updateDataRequestStatus(dataRequest.data_request_id, 'approved');
+    expect(approvedRequest.status).to.equal('approved');
+
+    const approved = await downloadService.updateDownloadVersionDecision(downloadId, downloadVersionId, 'approved');
+    expect(approved).to.eql({ download_version_id: downloadVersionId, decision: 'approved' });
+    expect((await readDecision(downloadVersionId)).decision).to.equal('approved');
+  });
+
+  it('a self-serve download has no data request, so its release is approved with none', async () => {
+    sinon.stub(DownloadService.dependencies, 'publishProcessDownloadJob').resolves({
+      status: 'published',
+      jobId: 'job-1'
+    });
+
+    const { download_id } = await downloadService.createDownloadRequest({
+      name: `Self-serve request ${Date.now()}-${randomUUID().slice(0, 8)}`,
+      description: null,
+      expression: null,
+      requestedBy: connection.systemUserId()
+    });
+    const dataRequests = await connection.sql(SQL`
+      SELECT data_request_id FROM data_request WHERE download_id = ${download_id};
+    `);
+    expect(dataRequests.rowCount, 'a self-serve download has no data request').to.equal(0);
+
+    const { versions } = await downloadService.listDownloadVersions(download_id);
+    expect(versions).to.have.length(1);
+    const downloadVersionId = versions[0].download_version_id;
+    // No worker runs here. Stand in for the finished build: a release is approved only once it is ready.
+    await connection.sql(
+      SQL`UPDATE download_version SET status = 'ready' WHERE download_version_id = ${downloadVersionId};`
+    );
+
+    await becomeSystemAdmin();
+
+    // Created approved; reset it, then approve it again through the decision route's service.
+    const reset = await downloadService.updateDownloadVersionDecision(download_id, downloadVersionId, 'pending');
+    expect(reset).to.eql({ download_version_id: downloadVersionId, decision: 'pending' });
+
+    const approved = await downloadService.updateDownloadVersionDecision(download_id, downloadVersionId, 'approved');
+    expect(approved).to.eql({ download_version_id: downloadVersionId, decision: 'approved' });
+    expect((await readDecision(downloadVersionId)).decision).to.equal('approved');
   });
 });

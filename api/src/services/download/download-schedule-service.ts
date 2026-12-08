@@ -148,6 +148,26 @@ export class DownloadScheduleService extends DBService {
   }
 
   /**
+   * End the active recurring schedule for a download, if it has one.
+   *
+   * Used when the download's data request is deleted, so no further version is built for it. A
+   * download with no active schedule is left as it is.
+   *
+   * @param {string} downloadId - The parent download ID.
+   * @return {Promise<void>}
+   * @memberof DownloadScheduleService
+   */
+  async endActiveSchedule(downloadId: string): Promise<void> {
+    const schedule = await this.downloadScheduleRepository.findActiveScheduleByDownloadId(downloadId);
+
+    if (!schedule) {
+      return;
+    }
+
+    await this.downloadScheduleRepository.disableSchedule(schedule.download_schedule_id);
+  }
+
+  /**
    * Run every schedule whose next occurrence is due, for this scheduler tick.
    *
    * System context — this is the scheduler itself, not a user action, so there is no per-user
@@ -156,19 +176,28 @@ export class DownloadScheduleService extends DBService {
    * rerun. Advancing first means a completed occurrence is no longer due and can't be re-selected and
    * double-fired on the next poll.
    *
-   * A scheduled version does not release what a decision on the newest version is holding back. It
-   * takes the ticket of the download's newest version (of any decision) and follows that version's
-   * decision:
-   * - denied: the new version is denied too, with or without a ticket, so a denial stands for
-   *   every later scheduled version until a system administrator approves one;
+   * A download whose data request is denied is skipped: no version is created and nothing is built,
+   * because nobody outside the system administrators could open the result. Its schedule is advanced
+   * like any other before the skip, so a denial leaves no past-due occurrence that would fire on
+   * the first tick after the request stops being denied. The schedule row is otherwise untouched,
+   * so it runs again on its first due occurrence after the request is no longer denied.
+   *
+   * Otherwise, a scheduled version does not release what a decision on the newest version is
+   * holding back. It takes the ticket of the download's newest version (of any decision) and follows
+   * that version's decision:
+   * - denied or revoked: the new version is denied, with or without a ticket, so a release denied or
+   *   revoked on a request that is not denied holds back every later scheduled version until a
+   *   system administrator approves one;
    * - approved with no ticket: the new version is approved;
    * - anything else (pending, or approved on a ticket): the new version is pending, because each
    *   version on a ticket waits for its own review.
    * A download with no version has nothing to follow, so it is skipped with a warning.
    *
-   * The newest version is read without a lock, so a tick never waits for a build or a decision in
-   * flight on it. A decision that commits after the read applies to the version it names, not to
-   * the one the tick creates; a system administrator decides that one on its own.
+   * The request's status and the newest version are read without a lock, so a tick never waits for
+   * a status move, a build or a decision in flight. A denial that commits after the read does not
+   * stop the version this tick creates; the next due occurrence is skipped. A decision that commits
+   * after the read applies to the version it names, not to the one the tick creates; a system
+   * administrator decides that one on its own.
    *
    * @return {Promise<void>}
    * @memberof DownloadScheduleService
@@ -179,6 +208,17 @@ export class DownloadScheduleService extends DBService {
     for (const schedule of due) {
       const nextRunDate = computeNextRunDate(schedule.cron_expression, schedule.timezone, new Date());
       await this.downloadScheduleRepository.markRun(schedule.download_schedule_id, nextRunDate); // advance BEFORE rerun
+
+      const dataRequestStatus = await this.downloadService.findDataRequestStatusByDownloadId(schedule.download_id);
+
+      if (dataRequestStatus === 'denied') {
+        defaultLog.warn({
+          label: 'runDueSchedules',
+          message: 'Scheduled download belongs to a denied data request; skipping the rerun',
+          downloadId: schedule.download_id
+        });
+        continue;
+      }
 
       const latestVersion = await this.downloadService.findLatestDownloadVersion(schedule.download_id);
 
@@ -192,7 +232,8 @@ export class DownloadScheduleService extends DBService {
       }
 
       const isReleased = latestVersion.ticket_id === null && latestVersion.decision === 'approved';
-      const heldDecision = latestVersion.decision === 'denied' ? 'denied' : 'pending';
+      const heldDecision =
+        latestVersion.decision === 'denied' || latestVersion.decision === 'revoked' ? 'denied' : 'pending';
 
       await this.downloadService.rerunDownload(
         schedule.download_id,

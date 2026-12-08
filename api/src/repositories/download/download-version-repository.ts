@@ -9,6 +9,7 @@ import {
   DataRequestReleaseCheck,
   DownloadVersionDecision,
   DownloadVersionDecisionResult,
+  DownloadVersionDecisionTransition,
   DownloadVersionFeature,
   DownloadVersionFeatureTypeSet,
   DownloadVersionRecord,
@@ -397,7 +398,7 @@ export class DownloadVersionRepository extends BaseRepository {
    * Find a download's newest active version, whatever its decision.
    *
    * The scheduler reads it to decide the ticket and decision of the next scheduled version, so it
-   * must see a pending or denied version too. The row is not locked: a build holds the version's
+   * must see a pending, denied or revoked version too. The row is not locked: a build holds the version's
    * row lock while it stores the feature set, and a locking read would make the scheduler wait for
    * it.
    *
@@ -613,24 +614,51 @@ export class DownloadVersionRepository extends BaseRepository {
   }
 
   /**
-   * Deny every active version of a download in one statement. No other column is written.
+   * Apply a set of decision moves to the active versions of a download in one statement: a version
+   * whose decision is a move's `from_decision` is set to its `to_decision`. No other column is
+   * written, and a version no move names is not written at all. Which moves apply is the caller's
+   * rule.
    *
-   * Used when a data request is deleted, to withdraw every release it was given. A version that is
-   * already denied is written too: the update then takes every version's row lock, so it waits for
-   * a decision in flight on any version, not only the newest, and denies again a version that
-   * decision approved. A download has a handful of versions, so the write is not batched.
+   * Every active version of the download is row-locked first, whether or not a move names its
+   * decision. The lock is `FOR NO KEY UPDATE`, as in `getDownloadVersionWithLock`: it conflicts with
+   * a decision's lock and write, and does not block inserts of rows that reference a version
+   * (artifacts, exports), which `FOR UPDATE` would. The statement therefore waits for a decision in
+   * flight on any version, not only the newest, and applies the moves to the decision that
+   * committed: under READ COMMITTED the locking read returns the row as the other transaction left
+   * it. The locks are held until the caller's transaction ends, so a decision that comes behind
+   * this statement waits for it.
+   *
+   * The lock read is scoped to one download by `download_version_idx1` and is not batched: a
+   * download holds one version per approval and per scheduled run. The rows written are those the
+   * moves change.
    *
    * @param {string} downloadId - The parent download ID.
+   * @param {DownloadVersionDecisionTransition[]} transitions - The decision moves to apply.
    * @return {Promise<void>}
    * @memberof DownloadVersionRepository
    */
-  async denyDownloadVersions(downloadId: string): Promise<void> {
+  async updateDownloadVersionDecisions(
+    downloadId: string,
+    transitions: DownloadVersionDecisionTransition[]
+  ): Promise<void> {
     const sql = SQL`
-      UPDATE download_version
+      WITH locked AS (
+        SELECT
+          download_version_id,
+          decision
+        FROM download_version
+        WHERE download_id = ${downloadId}
+          AND record_end_date IS NULL
+        ORDER BY download_version_id
+        FOR NO KEY UPDATE
+      )
+      UPDATE download_version dv
       SET
-        decision = 'denied'
-      WHERE download_id = ${downloadId}
-        AND record_end_date IS NULL;
+        decision = t.to_decision::download_version_decision
+      FROM locked l
+      JOIN jsonb_to_recordset(${JSON.stringify(transitions)}::jsonb) AS t(from_decision text, to_decision text)
+        ON t.from_decision = l.decision::text
+      WHERE dv.download_version_id = l.download_version_id;
     `;
 
     await this.connection.sql(sql);
