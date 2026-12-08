@@ -39,14 +39,5 @@ export interface DownloadVersionFileFeatureSet {
 export interface StoreDownloadVersionFeatureSetPayload {
   downloadVersionId: string;
   source: DownloadSource;
-  statements: EffectiveDownloadStatement[];
+  statements: ActivePolicyStatementWithExpression[];
 }
-
-/**
- * A policy statement after resolving wildcard and overlapping ALLOW rules for a
- * concrete feature type.
- */
-export type EffectiveDownloadStatement = ActivePolicyStatementWithExpression & {
-  /** Multiple filtered ALLOW expressions for the same feature type are UNIONed. */
-  expression_ids?: string[];
-};

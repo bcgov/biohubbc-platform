@@ -176,6 +176,7 @@ describe('Download version decision (integration)', function () {
           effect: PolicyEffect.ALLOW,
           urn_submission_id: '*',
           urn_feature_type: featureTypeName,
+          urn_feature_id: '*',
           expression_id: null
         }
       ]

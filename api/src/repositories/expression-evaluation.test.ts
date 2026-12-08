@@ -9,7 +9,9 @@ import {
   buildBroadFeatureTypeSubquery,
   buildExpressionTreeCountFeatureIdsSubquery,
   buildExpressionTreeFeatureIdsSubquery,
-  buildUnfilteredExpressionTreeFeatureIdsSubquery
+  buildUnfilteredExpressionTreeFeatureIdsSubquery,
+  buildUrnExpressionTreeFeatureIdsSubquery,
+  buildUrnFeatureTypeSubquery
 } from './expression-evaluation';
 import { applyTaxonExpressionOperator } from './expression-predicate-sql';
 import { buildSubmissionUploadFeatureIdsSubquery } from './submission-upload-feature-search';
@@ -623,6 +625,100 @@ describe('expression-evaluation', () => {
       expect(sql).not.to.include('"ft"."record_end_date" is null');
       expect(sql.toLowerCase()).to.include('not exists');
       expect(sql).to.not.include('security_scope_anchor');
+    });
+  });
+
+  describe('buildUrnFeatureTypeSubquery', () => {
+    it('is the broad feature-type subquery when the URN names no submission and no feature', () => {
+      const sql = buildUrnFeatureTypeSubquery('fish', { submissionId: null, submissionFeatureId: null }, 42).toString();
+
+      expect(sql).to.equal(buildBroadFeatureTypeSubquery('fish', 42).toString());
+    });
+
+    it('limits the features to the submission the URN names', () => {
+      const sql = buildUrnFeatureTypeSubquery('fish', { submissionId: '14', submissionFeatureId: null }, 42).toString();
+
+      expect(sql).to.include('"ft"."name" = \'fish\'');
+      expect(sql).to.include('and "sf"."submission_id" = \'14\'::integer');
+      expect(sql).to.not.include('"sf"."submission_feature_id" =');
+    });
+
+    it('limits the features to the feature the URN names', () => {
+      const sql = buildUrnFeatureTypeSubquery('fish', { submissionId: null, submissionFeatureId: '77' }, 42).toString();
+
+      expect(sql).to.include('"ft"."name" = \'fish\'');
+      expect(sql).to.include('and "sf"."submission_feature_id" = \'77\'::integer');
+      expect(sql).to.not.include('"sf"."submission_id"');
+    });
+
+    it('applies both limits, and no access filter, for a URN naming a submission and a feature in a release', () => {
+      const sql = buildUrnFeatureTypeSubquery(
+        'fish',
+        { submissionId: '14', submissionFeatureId: '77' },
+        undefined
+      ).toString();
+
+      expect(sql).to.include('and "sf"."submission_id" = \'14\'::integer');
+      expect(sql).to.include('and "sf"."submission_feature_id" = \'77\'::integer');
+      expect(sql).to.not.include('rb_contains');
+    });
+  });
+
+  describe('buildUrnExpressionTreeFeatureIdsSubquery', () => {
+    const expressionTree: NormalizedExpressionTree = {
+      type: 'expression',
+      operator: 'AND',
+      clauses: [{ ...normalizedPredicate(47, null, { type: 'number', operator: 'GreaterThan', value: 5 }) }]
+    };
+
+    it('is the expression subquery when the URN names no submission and no feature', () => {
+      const sql = buildUrnExpressionTreeFeatureIdsSubquery(
+        'survey',
+        expressionTree,
+        { submissionId: null, submissionFeatureId: null },
+        42
+      ).toString();
+
+      expect(sql).to.equal(buildExpressionTreeFeatureIdsSubquery('survey', expressionTree, 42).toString());
+    });
+
+    it('limits the anchor features to the submission the URN names', () => {
+      const sql = buildUrnExpressionTreeFeatureIdsSubquery(
+        'survey',
+        expressionTree,
+        { submissionId: '14', submissionFeatureId: null },
+        42
+      ).toString();
+
+      expect(sql).to.include('submission_feature_property_number');
+      expect(sql).to.include('and "anchor_sf"."submission_id" = \'14\'::integer');
+      expect(sql).to.not.include('"anchor_sf"."submission_feature_id" =');
+    });
+
+    it('limits the anchor features to the feature the URN names', () => {
+      const sql = buildUrnExpressionTreeFeatureIdsSubquery(
+        'survey',
+        expressionTree,
+        { submissionId: null, submissionFeatureId: '77' },
+        42
+      ).toString();
+
+      expect(sql).to.include('submission_feature_property_number');
+      expect(sql).to.include('and "anchor_sf"."submission_feature_id" = \'77\'::integer');
+      expect(sql).to.not.include('"anchor_sf"."submission_id"');
+    });
+
+    it('applies both limits, and no access filter, for a URN naming a submission and a feature in a release', () => {
+      const sql = buildUrnExpressionTreeFeatureIdsSubquery(
+        'survey',
+        expressionTree,
+        { submissionId: '14', submissionFeatureId: '77' },
+        undefined
+      ).toString();
+
+      expect(sql).to.include('and "anchor_sf"."submission_id" = \'14\'::integer');
+      expect(sql).to.include('and "anchor_sf"."submission_feature_id" = \'77\'::integer');
+      expect(sql).to.not.include('rb_contains');
     });
   });
 

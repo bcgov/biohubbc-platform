@@ -7,10 +7,9 @@
 //     statement.
 //   - A request created before that rule can already hold a deny statement. A release would not
 //     apply it, so the request cannot be approved until the statement is removed.
-//   - A release applies a statement by feature type and expression only, so a data request's
-//     policy cannot hold a statement whose URN names a submission or a feature, and a request that
-//     already holds one cannot be approved until the statement is removed. The policy of a
-//     download that is not a data request's is not held to either rule.
+//   - A release applies an allow statement by its whole URN and its expression, so a data request's
+//     policy can hold an allow statement whose URN names a submission or a feature, and a request
+//     that holds one is approved like any other.
 //   - A request's team receives data through a release, so a request's policy cannot be linked to a
 //     team through the service.
 //
@@ -373,210 +372,6 @@ describe('Data request policy rules (integration)', function () {
     });
   });
 
-  // ── Statements narrowed to a submission or a feature ─────────────────
-
-  describe('a statement narrowed to a submission or a feature on a data request’s policy', () => {
-    /** How many statement rows, active or ended, a policy has. */
-    async function countStatementRows(policyId: string): Promise<number> {
-      const result = await connection.sql(SQL`
-        SELECT count(*)::integer AS count FROM policy_statement WHERE policy_id = ${policyId};
-      `);
-      return result.rows[0].count;
-    }
-
-    it('is refused with a 409 when created for one submission on a data request’s policy, and no row is written', async () => {
-      const submissionId = await createTestSubmission(connection);
-      const dataRequest = await createRequest();
-      const before = await statements(dataRequest.policy_id);
-      const rowsBefore = await countStatementRows(dataRequest.policy_id);
-
-      await expectHttpStatus(
-        () =>
-          new PolicyStatementService(connection).createPolicyStatement({
-            policy_id: dataRequest.policy_id,
-            effect: PolicyEffect.ALLOW,
-            submission_feature_urn: `urn:${submissionId}:survey:*`
-          }),
-        409,
-        'createPolicyStatement(urn:<submission>:survey:*) on a data request’s policy'
-      );
-
-      expect(await statements(dataRequest.policy_id), 'the policy’s statements').to.deep.equal(before);
-      expect(await countStatementRows(dataRequest.policy_id), 'statement rows of the policy').to.equal(rowsBefore);
-    });
-
-    it('is refused with a 409 when created for one feature on a data request’s policy, and no row is written', async () => {
-      const submissionId = await createTestSubmission(connection);
-      const featureId = await createTestFeature(connection, submissionId, 'survey', {
-        name: `dr-rules-narrowed-${randomUUID()}`
-      });
-      const dataRequest = await createRequest();
-      const before = await statements(dataRequest.policy_id);
-      const rowsBefore = await countStatementRows(dataRequest.policy_id);
-
-      await expectHttpStatus(
-        () =>
-          new PolicyStatementService(connection).createPolicyStatement({
-            policy_id: dataRequest.policy_id,
-            effect: PolicyEffect.ALLOW,
-            submission_feature_urn: `urn:*:survey:${featureId}`
-          }),
-        409,
-        'createPolicyStatement(urn:*:survey:<feature>) on a data request’s policy'
-      );
-
-      expect(await statements(dataRequest.policy_id), 'the policy’s statements').to.deep.equal(before);
-      expect(await countStatementRows(dataRequest.policy_id), 'statement rows of the policy').to.equal(rowsBefore);
-    });
-
-    it('is refused with a 409 when one of the request’s allow statements is changed to a narrowed URN, and the statement keeps its URN', async () => {
-      const submissionId = await createTestSubmission(connection);
-      const dataRequest = await createRequest();
-      const [statement] = await statements(dataRequest.policy_id);
-      expect(statement.submission_feature_urn, 'the request’s statement').to.equal('urn:*:survey:*');
-
-      await expectHttpStatus(
-        () =>
-          new PolicyStatementService(connection).updatePolicyStatement(statement.policy_statement_id, {
-            submission_feature_urn: `urn:${submissionId}:survey:*`
-          }),
-        409,
-        'updatePolicyStatement({ submission_feature_urn: urn:<submission>:survey:* }) on a data request’s policy'
-      );
-
-      const [read] = await statements(dataRequest.policy_id);
-      expect(read.policy_statement_id).to.equal(statement.policy_statement_id);
-      expect(read.submission_feature_urn, 'the URN after the refusal').to.equal('urn:*:survey:*');
-      expect(read.security_scope_id, 'the scope after the refusal').to.equal(statement.security_scope_id);
-    });
-
-    it('does not stop a statement of a feature type only being created on a data request’s policy', async () => {
-      const dataRequest = await createRequest();
-
-      const created = await new PolicyStatementService(connection).createPolicyStatement({
-        policy_id: dataRequest.policy_id,
-        effect: PolicyEffect.ALLOW,
-        submission_feature_urn: 'urn:*:telemetry:*'
-      });
-
-      expect(created.submission_feature_urn).to.equal('urn:*:telemetry:*');
-      expect(
-        (await statements(dataRequest.policy_id)).map((statement) => statement.submission_feature_urn)
-      ).to.have.members(['urn:*:survey:*', 'urn:*:telemetry:*']);
-    });
-
-    it('is still created on a policy no data request owns', async () => {
-      // A request exists alongside, so the guard's answer is this policy's own.
-      await createRequest();
-      const submissionId = await createTestSubmission(connection);
-      const policyId = await createPolicy(connection, `dr-rules-no-request-${randomUUID().slice(0, 8)}`, 'requested');
-
-      const created = await new PolicyStatementService(connection).createPolicyStatement({
-        policy_id: policyId,
-        effect: PolicyEffect.ALLOW,
-        submission_feature_urn: `urn:${submissionId}:survey:*`
-      });
-
-      expect(created.submission_feature_urn).to.equal(`urn:${submissionId}:survey:*`);
-      expect((await statements(policyId)).map((statement) => statement.policy_statement_id)).to.deep.equal([
-        created.policy_statement_id
-      ]);
-    });
-
-    it('is still saved on the policy of a download that is not a data request’s, as the statement dialog saves it', async () => {
-      // A submission download's policy: one statement naming its submission, owned by a download.
-      await createRequest();
-      const submissionId = await createTestSubmission(connection);
-      const policyId = await createPolicy(connection, `dr-rules-download-${randomUUID().slice(0, 8)}`, 'approved');
-      const statementService = new PolicyStatementService(connection);
-      const created = await statementService.createPolicyStatement({
-        policy_id: policyId,
-        effect: PolicyEffect.ALLOW,
-        submission_feature_urn: `urn:${submissionId}:*:*`
-      });
-      await new DownloadService(connection).createDownload({
-        policyId,
-        format: 'parquet',
-        requestedBy: connection.systemUserId()
-      });
-
-      // The dialog resubmits the effect and URN with every save.
-      const saved = await statementService.updatePolicyStatement(created.policy_statement_id, {
-        effect: PolicyEffect.ALLOW,
-        submission_feature_urn: `urn:${submissionId}:*:*`
-      });
-
-      expect(saved.submission_feature_urn).to.equal(`urn:${submissionId}:*:*`);
-    });
-  });
-
-  // ── A narrowed statement already stored ──────────────────────────────
-
-  describe('a narrowed statement already stored on a data request’s policy', () => {
-    /**
-     * Store an allow statement below the service, as a request created before the service refused a
-     * narrowed one has it. The URN parts are stored on the statement's `security_scope` row.
-     */
-    async function storeStatement(policyId: string, urn: string): Promise<string> {
-      return createPolicyStatement(connection, policyId, urn, PolicyEffect.ALLOW);
-    }
-
-    /** The URNs that name one submission, and one feature, of a new submission with one survey. */
-    async function narrowedUrns(): Promise<{ submissionUrn: string; featureUrn: string }> {
-      const submissionId = await createTestSubmission(connection);
-      const featureId = await createTestFeature(connection, submissionId, 'survey', {
-        name: `dr-rules-stored-narrowed-${randomUUID()}`
-      });
-      return { submissionUrn: `urn:${submissionId}:survey:*`, featureUrn: `urn:*:survey:${featureId}` };
-    }
-
-    for (const part of ['submission', 'feature'] as const) {
-      it(`refuses the approval that would stage a release with a 409 and writes nothing, until the statement naming a ${part} is ended`, async () => {
-        const urns = await narrowedUrns();
-        const dataRequest = await createRequest();
-        const narrowedStatementId = await storeStatement(
-          dataRequest.policy_id,
-          part === 'submission' ? urns.submissionUrn : urns.featureUrn
-        );
-        await moveStatus(dataRequest.data_request_id, 'reviewed');
-
-        await expectHttpStatus(
-          () => moveStatus(dataRequest.data_request_id, 'approved'),
-          409,
-          `updateDataRequestStatus(approved) with a statement naming a ${part} on the policy`
-        );
-
-        const refused = await new DataRequestService(connection).getDataRequestById(dataRequest.data_request_id);
-        expect(refused.status, 'the status after the refusal').to.equal('reviewed');
-        expect(await versionIds(dataRequest.download_id), 'releases after the refusal').to.deep.equal([]);
-
-        // The admin removes the narrowed statement; the same approval then stages a release.
-        await connection.sql(SQL`
-          UPDATE policy_statement
-          SET record_end_date = now()
-          WHERE policy_statement_id = ${narrowedStatementId};
-        `);
-
-        const approved = await moveStatus(dataRequest.data_request_id, 'approved');
-        expect(approved.status).to.equal('approved');
-        expect(await versionIds(dataRequest.download_id), 'releases staged by the approval').to.have.length(1);
-      });
-    }
-
-    it('does not stop the request being reviewed or denied', async () => {
-      const urns = await narrowedUrns();
-      const dataRequest = await createRequest();
-      await storeStatement(dataRequest.policy_id, urns.submissionUrn);
-
-      const reviewed = await moveStatus(dataRequest.data_request_id, 'reviewed');
-      expect(reviewed.status).to.equal('reviewed');
-
-      const denied = await moveStatus(dataRequest.data_request_id, 'denied');
-      expect(denied.status).to.equal('denied');
-      expect(await versionIds(dataRequest.download_id), 'releases').to.deep.equal([]);
-    });
-  });
-
   // ── Team links ───────────────────────────────────────────────────────
 
   describe('linking a team to a data request’s policy', () => {
@@ -636,6 +431,138 @@ describe('Data request policy rules (integration)', function () {
 
       expect(created.policy_id).to.equal(ordinaryPolicyId);
       expect(await countActiveTeamPolicies(ordinaryPolicyId), 'active team_policy rows of the policy').to.equal(1);
+    });
+  });
+
+  // ── SIMSBIOHUB-1247: statements naming a submission or a feature ─────
+
+  describe('a statement naming a submission or a feature on a data request’s policy is applied', () => {
+    /** A new submission with one survey: the ids a URN can name. */
+    async function createSubmissionWithSurvey(): Promise<{ submissionId: number; featureId: number }> {
+      const submissionId = await createTestSubmission(connection);
+      const featureId = await createTestFeature(connection, submissionId, 'survey', {
+        name: `dr-rules-applied-${randomUUID()}`
+      });
+      return { submissionId, featureId };
+    }
+
+    /** Create an allow statement on a request's policy through the service, and check it is returned and re-read with the URN. */
+    async function expectAllowStatementCreated(urn: string): Promise<void> {
+      const dataRequest = await createRequest();
+      const before = await statements(dataRequest.policy_id);
+
+      const created = await new PolicyStatementService(connection).createPolicyStatement({
+        policy_id: dataRequest.policy_id,
+        effect: PolicyEffect.ALLOW,
+        submission_feature_urn: urn
+      });
+
+      expect(created.effect, 'the returned effect').to.equal(PolicyEffect.ALLOW);
+      expect(created.submission_feature_urn, 'the returned URN').to.equal(urn);
+
+      const after = await statements(dataRequest.policy_id);
+      expect(after, 'the policy’s statements').to.have.length(before.length + 1);
+      const read = after.find((statement) => statement.policy_statement_id === created.policy_statement_id);
+      expect(read?.effect, 'the re-read effect').to.equal(PolicyEffect.ALLOW);
+      expect(read?.submission_feature_urn, 'the re-read URN').to.equal(urn);
+    }
+
+    /** Every version of a download with its build status and ticket, read below the service. */
+    async function versions(
+      downloadId: string
+    ): Promise<{ download_version_id: string; status: string; ticket_id: string | null }[]> {
+      const result = await connection.sql(SQL`
+        SELECT download_version_id, status, ticket_id FROM download_version WHERE download_id = ${downloadId};
+      `);
+      return result.rows.map((row) => ({
+        download_version_id: row.download_version_id as string,
+        status: row.status as string,
+        ticket_id: row.ticket_id as string | null
+      }));
+    }
+
+    /** Approve a reviewed request whose policy holds the allow statement, and check one pending release is staged on its ticket. */
+    async function expectApprovalStagesRelease(urn: string): Promise<void> {
+      const dataRequest = await createRequest();
+      // Stored below the service, so this case does not depend on the statement being accepted on save.
+      await createPolicyStatement(connection, dataRequest.policy_id, urn, PolicyEffect.ALLOW);
+      expect(
+        (await statements(dataRequest.policy_id)).map((statement) => statement.submission_feature_urn),
+        'the policy’s statements'
+      ).to.include(urn);
+      await moveStatus(dataRequest.data_request_id, 'reviewed');
+      const before = await versions(dataRequest.download_id);
+
+      const approved = await moveStatus(dataRequest.data_request_id, 'approved');
+
+      expect(approved.status).to.equal('approved');
+      const read = await new DataRequestService(connection).getDataRequestById(dataRequest.data_request_id);
+      expect(read.status, 'the re-read status').to.equal('approved');
+
+      const after = await versions(dataRequest.download_id);
+      expect(after, 'the download’s versions after the approval').to.have.length(before.length + 1);
+      const beforeIds = before.map((version) => version.download_version_id);
+      const staged = after.filter((version) => !beforeIds.includes(version.download_version_id));
+      expect(staged, 'versions staged by the approval').to.have.length(1);
+      expect(staged[0].status, 'the staged version’s status').to.equal('pending');
+      expect(staged[0].ticket_id, 'the staged version’s ticket').to.equal(dataRequest.ticket_id);
+    }
+
+    it('AC1 — an allow statement naming a submission (urn:<submission>:*:*) is saved on a request’s policy', async () => {
+      const { submissionId } = await createSubmissionWithSurvey();
+      await expectAllowStatementCreated(`urn:${submissionId}:*:*`);
+    });
+
+    it('AC1 — an allow statement naming a submission and a feature type (urn:<submission>:survey:*) is saved on a request’s policy', async () => {
+      const { submissionId } = await createSubmissionWithSurvey();
+      await expectAllowStatementCreated(`urn:${submissionId}:survey:*`);
+    });
+
+    it('AC1 — an allow statement naming a feature (urn:*:survey:<feature>) is saved on a request’s policy', async () => {
+      const { featureId } = await createSubmissionWithSurvey();
+      await expectAllowStatementCreated(`urn:*:survey:${featureId}`);
+    });
+
+    it('AC1 — an allow statement naming a submission, a feature type and a feature (urn:<submission>:survey:<feature>) is saved on a request’s policy', async () => {
+      const { submissionId, featureId } = await createSubmissionWithSurvey();
+      await expectAllowStatementCreated(`urn:${submissionId}:survey:${featureId}`);
+    });
+
+    it('AC1 — an allow statement with a wildcard in every part (urn:*:*:*) is saved on a request’s policy', async () => {
+      await expectAllowStatementCreated('urn:*:*:*');
+    });
+
+    it('AC1 — one of the request’s allow statements is updated to urn:<submission>:Survey:*, and is saved with the feature type lowercased', async () => {
+      const { submissionId } = await createSubmissionWithSurvey();
+      const dataRequest = await createRequest();
+      const [statement] = await statements(dataRequest.policy_id);
+      expect(statement.effect, 'the request’s statement').to.equal(PolicyEffect.ALLOW);
+      expect(statement.submission_feature_urn, 'the request’s statement').to.equal('urn:*:survey:*');
+
+      const updated = await new PolicyStatementService(connection).updatePolicyStatement(
+        statement.policy_statement_id,
+        { submission_feature_urn: `urn:${submissionId}:Survey:*` }
+      );
+
+      expect(updated.policy_statement_id).to.equal(statement.policy_statement_id);
+      expect(updated.effect, 'the returned effect').to.equal(PolicyEffect.ALLOW);
+      expect(updated.submission_feature_urn, 'the returned URN').to.equal(`urn:${submissionId}:survey:*`);
+
+      const after = await statements(dataRequest.policy_id);
+      expect(after, 'the policy’s statements').to.have.length(1);
+      expect(after[0].policy_statement_id).to.equal(statement.policy_statement_id);
+      expect(after[0].effect, 'the re-read effect').to.equal(PolicyEffect.ALLOW);
+      expect(after[0].submission_feature_urn, 'the re-read URN').to.equal(`urn:${submissionId}:survey:*`);
+    });
+
+    it('AC4 — a reviewed request whose policy has a statement naming a submission (urn:<submission>:survey:*) is approved, and one pending release is staged on its ticket', async () => {
+      const { submissionId } = await createSubmissionWithSurvey();
+      await expectApprovalStagesRelease(`urn:${submissionId}:survey:*`);
+    });
+
+    it('AC4 — a reviewed request whose policy has a statement naming a feature (urn:*:survey:<feature>) is approved, and one pending release is staged on its ticket', async () => {
+      const { featureId } = await createSubmissionWithSurvey();
+      await expectApprovalStagesRelease(`urn:*:survey:${featureId}`);
     });
   });
 });

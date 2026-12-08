@@ -62,6 +62,7 @@ describe('process-download-job', () => {
     effect: PolicyEffect.ALLOW,
     urn_submission_id: '*',
     urn_feature_type,
+    urn_feature_id: '*',
     expression_id
   });
 

@@ -1,5 +1,6 @@
 import { IDBConnection } from '../../database/db';
 import { normalizeFeatureUrn, parseFeatureUrn } from '../../database/urn-utils';
+import { ApiExecuteSQLError, ApiValidationError } from '../../errors/api-error';
 import { SecurityScope } from '../../models/security-scope';
 import { publishComputeScopeAnchorsJob, publishComputeScopeFeatureBitmapJob } from '../../queue/publisher';
 import { SecurityScopeRepository } from '../../repositories/authorization/security-scope-repository';
@@ -59,20 +60,54 @@ export class SecurityScopeService extends DBService {
    * The URN's feature type is normalized first, so a URN that differs only by the case of its feature type reuses the
    * same scope and matches the stored feature type name.
    *
+   * A submission or feature part must be `*` or an id in its plain form: digits with no leading zero. The parts are
+   * stored as text and the readers of a scope compare them as text, so an id written another way (`05`) would be
+   * a different scope from `5` and match no feature in the access check, though the database's integer cast accepts
+   * it. Such a URN is refused before anything is stored.
+   *
+   * The database then checks the URN when the scope is stored (the `security_scope` URN validation trigger): each
+   * part other than `*` must name an existing submission, feature type or feature; a named feature must be of the
+   * named type; and, when all three parts are named, the feature must be in the named submission. A URN it refuses is
+   * the caller's input, so the refusal is answered as a validation error carrying the trigger's reason, not as a
+   * failed query.
+   *
    * @param urn The submission_feature_urn (e.g., 'urn:10:telemetry:*')
    * @returns The security scope row (new or existing)
+   * @throws {ApiValidationError} If an id part is not in its plain form, or the database refuses the URN.
    */
   async ensureSecurityScope(urn: string): Promise<SecurityScope> {
     const normalizedUrn = normalizeFeatureUrn(urn);
     const scopeHash = SecurityScopeService.dependencies.computeScopeHash(normalizedUrn);
     const urnParts = parseFeatureUrn(normalizedUrn);
+
+    if (!isUrnIdPart(urnParts.submissionId) || !isUrnIdPart(urnParts.submissionFeatureId)) {
+      throw new ApiValidationError(
+        `The URN ${normalizedUrn} cannot be saved: its submission and feature parts must each be * or a number with no leading zero.`,
+        ['SecurityScopeService->ensureSecurityScope', { urn: normalizedUrn }]
+      );
+    }
+
     const scopeUrn: SecurityScopeUrn = {
       urn_submission_id: urnParts.submissionId,
       urn_feature_type: urnParts.featureTypeName,
       urn_feature_id: urnParts.submissionFeatureId
     };
 
-    const securityScope = await this.securityScopeRepository.ensureSecurityScope(scopeHash, scopeUrn);
+    let securityScope: SecurityScope;
+    try {
+      securityScope = await this.securityScopeRepository.ensureSecurityScope(scopeHash, scopeUrn);
+    } catch (error) {
+      const reason = getUrnRefusalReason(error);
+
+      if (reason === null) {
+        throw error;
+      }
+
+      throw new ApiValidationError(`The URN ${normalizedUrn} cannot be saved: ${reason}.`, [
+        'SecurityScopeService->ensureSecurityScope',
+        { urn: normalizedUrn }
+      ]);
+    }
 
     defaultLog.info({
       label: 'ensureSecurityScope',
@@ -530,4 +565,47 @@ export class SecurityScopeService extends DBService {
 
     await this.triggerAnchorComputationForSubmission(submissionId);
   }
+}
+
+/**
+ * Whether a URN's submission or feature part is `*` or an id in its plain form: digits with no leading zero.
+ *
+ * @param {string} urnIdPart - The submission or feature part of a URN.
+ * @return {boolean} True for `*` and for a plain id.
+ */
+function isUrnIdPart(urnIdPart: string): boolean {
+  return urnIdPart === '*' || /^[1-9]\d*$/.test(urnIdPart);
+}
+
+/**
+ * What the `security_scope` URN validation trigger raises, before its reason.
+ */
+const URN_VALIDATION_MESSAGE_PREFIX = 'Invalid security_scope URN: ';
+
+/**
+ * Read why the database refused a URN from the error a scope insert failed with.
+ *
+ * The trigger raises its own message for a part that names nothing, and its integer cast fails for an id too
+ * large for an `integer` column (a part that is not a plain id never reaches it).
+ *
+ * @param {unknown} error - The error thrown by the scope insert.
+ * @return {string | null} The reason, with no closing full stop, or null when the error is not a URN refusal.
+ */
+function getUrnRefusalReason(error: unknown): string | null {
+  if (!(error instanceof ApiExecuteSQLError)) {
+    return null;
+  }
+
+  const [cause] = error.errors;
+  const message = typeof cause === 'object' && 'message' in cause ? String(cause.message) : '';
+
+  if (message.startsWith(URN_VALIDATION_MESSAGE_PREFIX)) {
+    return message.slice(URN_VALIDATION_MESSAGE_PREFIX.length);
+  }
+
+  if (message.includes('type integer')) {
+    return 'its submission or feature id is too large';
+  }
+
+  return null;
 }

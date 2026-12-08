@@ -18,12 +18,12 @@ import { defaultPoolConfig, getAPIUserDBConnection, IDBConnection, initDBPool } 
 import { ensureHTTPError, HTTP409 } from '../../errors/http-error';
 import { DownloadSource } from '../../models/download';
 import { DownloadStatusEnum } from '../../models/download-status';
+import { ActivePolicyStatementWithExpression } from '../../repositories/authorization/policy-statement-repository';
 import { SecurityScopeRepository } from '../../repositories/authorization/security-scope-repository';
 import { DownloadRepository } from '../../repositories/download/download-repository';
 import { DownloadVersionRepository } from '../../repositories/download/download-version-repository';
 import { buildBroadFeatureTypeSubquery } from '../../repositories/expression-evaluation';
 import { DownloadPipelineService } from '../../services/download/download-pipeline-service';
-import { EffectiveDownloadStatement } from '../../services/download/download-pipeline-service.interface';
 import { DownloadPolicyService } from '../../services/download/download-policy-service';
 import { DownloadService } from '../../services/download/download-service';
 import { ObjectStorageService } from '../../services/object-storage/object-storage-service';
@@ -67,7 +67,7 @@ describe('Download version features (integration)', function () {
     downloadId: string;
     downloadVersionId: string;
     source: DownloadSource;
-    statements: EffectiveDownloadStatement[];
+    statements: ActivePolicyStatementWithExpression[];
     schemaLookup: Map<string, CsvPropertyDefinition[]>;
     /** The two feature types created for this test; the download's policy covers only these. */
     featureTypeNames: string[];
