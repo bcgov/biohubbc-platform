@@ -1847,7 +1847,7 @@ describe('Download Parquet pipeline (integration)', function () {
 
       // surveyA1 is selected by both statements.
       expect(storedIds).to.deep.equal(ascending([fixture.surveyA1, fixture.surveyA2, fixture.surveyB1]));
-      expect(storedIds.length, 'stored ids hold no feature twice').to.equal(new Set(storedIds).size);
+      expect(storedIds, 'stored ids hold no feature twice').to.have.lengthOf(new Set(storedIds).size);
       expect(storedSize, 'size of the stored set').to.equal(new Set(storedIds).size);
       expect(
         featureTypes.filter((featureTypeName) => featureTypeName === 'survey'),
