@@ -516,7 +516,7 @@ describe('Data request release withdrawal (integration)', function () {
     expect(
       await new DataRequestService(connection).findDataRequestById(unscheduled.data_request_id),
       'the unscheduled request after its delete'
-    ).to.equal(null);
+    ).to.be.null;
   });
 
   it('AC13 — no scheduled release while the request is denied: a due run during the denial adds no release and moves the schedule on; after reviewed and approved, the next due run adds one', async () => {

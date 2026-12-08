@@ -520,7 +520,7 @@ describe('DownloadRepository', () => {
       const sqlStub = sinon.stub().resolves(mockQueryResult([], 0));
       const repo = new DownloadRepository(getMockDBConnection({ sql: sqlStub }));
 
-      expect(await repo.findDataRequestStatusByDownloadId(downloadId)).to.equal(null);
+      expect(await repo.findDataRequestStatusByDownloadId(downloadId)).to.be.null;
     });
   });
 
