@@ -11,7 +11,6 @@ import { DownloadVersionRepository } from '../repositories/download/download-ver
 import { SubmissionValidationService } from '../services/submission-validation-service';
 import { JobQueues, TICKET_CREATED_NOTIFICATION_QUEUE_OPTIONS } from './jobs';
 import {
-  publishComputeScopeAnchorsJob,
   publishComputeScopeFeatureBitmapJob,
   publishComputeSubmissionFeatureClosureJob,
   publisherDependencies,
@@ -761,120 +760,6 @@ describe('publisher', () => {
     });
   });
 
-  describe('publishComputeScopeAnchorsJob', () => {
-    it('publishes job to correct queue with securityScopeId in payload', async () => {
-      const mockConnection = getMockDBConnection();
-      const sendStub = sinon.stub().resolves('anchors-job-id');
-      const createQueueStub = sinon.stub().resolves();
-      const mockBoss: MockPgBoss = { send: sendStub, createQueue: createQueueStub };
-
-      sinon.stub(publisherDependencies, 'getPgBoss').returns(mockBoss as unknown as PgBoss);
-
-      const data = { securityScopeId: 'scope-uuid-1', submissionId: null };
-      const result = await publishComputeScopeAnchorsJob(mockConnection, data);
-
-      expect(createQueueStub.calledOnce).to.be.true;
-      expect(createQueueStub.firstCall.args[0]).to.equal(JobQueues.COMPUTE_SCOPE_ANCHORS);
-      expect(sendStub.calledOnce).to.be.true;
-      expect(sendStub.firstCall.args[0]).to.equal(JobQueues.COMPUTE_SCOPE_ANCHORS);
-      expect(sendStub.firstCall.args[1]).to.deep.equal(data);
-      expect(result.status).to.equal('published');
-      expect((result as { status: 'published'; jobId: string }).jobId).to.equal('anchors-job-id');
-    });
-
-    it('uses 30 minute timeout with retry backoff and a 10 second delay', async () => {
-      const mockConnection = getMockDBConnection();
-      const sendStub = sinon.stub().resolves('anchors-job-id');
-      const createQueueStub = sinon.stub().resolves();
-      const mockBoss: MockPgBoss = { send: sendStub, createQueue: createQueueStub };
-
-      sinon.stub(publisherDependencies, 'getPgBoss').returns(mockBoss as unknown as PgBoss);
-
-      await publishComputeScopeAnchorsJob(mockConnection, { securityScopeId: 'scope-uuid-1', submissionId: null });
-
-      const options = sendStub.firstCall.args[2];
-      expect(options.retryLimit).to.equal(3);
-      expect(options.retryDelay).to.equal(60);
-      expect(options.retryBackoff).to.equal(true);
-      expect(options.expireInSeconds).to.equal(60 * 30);
-      expect(options.startAfter).to.equal(10);
-    });
-
-    it('passes db option using caller connection for transactional job insert', async () => {
-      const mockConnection = getMockDBConnection();
-      const sendStub = sinon.stub().resolves('anchors-job-id');
-      const createQueueStub = sinon.stub().resolves();
-      const mockBoss: MockPgBoss = { send: sendStub, createQueue: createQueueStub };
-
-      sinon.stub(publisherDependencies, 'getPgBoss').returns(mockBoss as unknown as PgBoss);
-
-      await publishComputeScopeAnchorsJob(mockConnection, { securityScopeId: 'scope-uuid-1', submissionId: null });
-
-      const options = sendStub.firstCall.args[2];
-      expect(options.db).to.exist;
-      expect(options.db.executeSql).to.be.a('function');
-    });
-
-    it('uses a per-scope singletonKey to coalesce repeated anchor computation jobs for the same scope', async () => {
-      const mockConnection = getMockDBConnection();
-      const sendStub = sinon.stub().resolves('anchors-job-id');
-      const createQueueStub = sinon.stub().resolves();
-      const mockBoss: MockPgBoss = { send: sendStub, createQueue: createQueueStub };
-
-      sinon.stub(publisherDependencies, 'getPgBoss').returns(mockBoss as unknown as PgBoss);
-
-      await publishComputeScopeAnchorsJob(mockConnection, { securityScopeId: 'scope-uuid-456', submissionId: null });
-
-      const options = sendStub.firstCall.args[2];
-      expect(options.singletonKey).to.equal('scope-anchors-scope-uuid-456');
-    });
-
-    it('uses a per-scope-and-submission singletonKey for submission-limited anchor computation jobs', async () => {
-      const mockConnection = getMockDBConnection();
-      const sendStub = sinon.stub().resolves('anchors-job-id');
-      const createQueueStub = sinon.stub().resolves();
-      const mockBoss: MockPgBoss = { send: sendStub, createQueue: createQueueStub };
-
-      sinon.stub(publisherDependencies, 'getPgBoss').returns(mockBoss as unknown as PgBoss);
-
-      await publishComputeScopeAnchorsJob(mockConnection, { securityScopeId: 'scope-uuid-456', submissionId: 42 });
-
-      const options = sendStub.firstCall.args[2];
-      expect(options.singletonKey).to.equal('scope-anchors-scope-uuid-456-submission-42');
-    });
-
-    it('returns duplicate status when send returns null', async () => {
-      const mockConnection = getMockDBConnection();
-      const sendStub = sinon.stub().resolves(null);
-      const createQueueStub = sinon.stub().resolves();
-      const mockBoss: MockPgBoss = { send: sendStub, createQueue: createQueueStub };
-
-      sinon.stub(publisherDependencies, 'getPgBoss').returns(mockBoss as unknown as PgBoss);
-
-      const result = await publishComputeScopeAnchorsJob(mockConnection, {
-        securityScopeId: 'scope-uuid-1',
-        submissionId: null
-      });
-
-      expect(result.status).to.equal('duplicate');
-      expect((result as { status: 'duplicate'; message: string }).message).to.equal(
-        'Job already exists for this security scope'
-      );
-    });
-
-    it('throws when pg-boss throws', async () => {
-      const mockConnection = getMockDBConnection();
-      sinon.stub(publisherDependencies, 'getPgBoss').throws(new Error('pg-boss not initialized'));
-
-      try {
-        await publishComputeScopeAnchorsJob(mockConnection, { securityScopeId: 'scope-uuid-1', submissionId: null });
-        expect.fail('expected publisher to throw');
-      } catch (error) {
-        expect((error as Error).message).to.equal('pg-boss not initialized');
-      }
-    });
-  });
-
   describe('publishComputeScopeFeatureBitmapJob', () => {
     it('publishes job to correct queue with securityScopeId in payload', async () => {
       const mockConnection = getMockDBConnection();
@@ -935,7 +820,7 @@ describe('publisher', () => {
       expect(options.db.executeSql).to.be.a('function');
     });
 
-    it('uses a per-scope singletonKey, distinct from the anchor job key, to coalesce repeated builds', async () => {
+    it('uses a per-scope singletonKey to coalesce repeated builds', async () => {
       const mockConnection = getMockDBConnection();
       const sendStub = sinon.stub().resolves('bitmap-job-id');
       const createQueueStub = sinon.stub().resolves();

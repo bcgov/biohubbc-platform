@@ -8,7 +8,6 @@ import { SubmissionValidationService } from '../services/submission-validation-s
 import { getLogger } from '../utils/logger';
 import { JobQueues, TICKET_CREATED_NOTIFICATION_QUEUE_OPTIONS } from './jobs';
 import { IApproveSubmissionUploadJobData } from './jobs/approve-submission-upload-job';
-import { IComputeScopeAnchorsJobData } from './jobs/compute-scope-anchors-job';
 import { IComputeScopeFeatureBitmapJobData } from './jobs/compute-scope-feature-bitmap-job';
 import { IComputeSubmissionFeatureClosureJobData } from './jobs/compute-submission-feature-closure-job';
 import { IEvaluateTicketTagRulesJobData } from './jobs/evaluate-ticket-tag-rules-job';
@@ -666,84 +665,6 @@ async function sendDelayedRecomputeJob<T extends object>(
     db: { executeSql: (text: string, values: any[]) => connection.query(text, values) }
   });
 }
-
-/**
- * Options for compute scope anchors jobs.
- */
-const COMPUTE_SCOPE_ANCHORS_OPTIONS: IPublishOptions = {
-  retryLimit: 3,
-  retryDelay: 60,
-  retryBackoff: true,
-  expireInSeconds: 60 * 30 // 30 minutes
-};
-
-/**
- * Publish a compute scope anchors job to the queue.
- *
- * Queues async anchor computation for a security scope. Each scope gets its
- * own delayed singleton job, and each (scope, submission) pair for runs limited
- * to one submission, so a burst of policy or security-rule edits coalesces into
- * one queued recompute without dropping recomputes for other scopes or
- * submissions.
- *
- * @param {IDBConnection} connection Database connection for transactional job insert
- * @param {IComputeScopeAnchorsJobData} data Job data containing securityScopeId
- * @param {IPublishOptions} [options={}] Job options
- * @return {*}  {Promise<PublishJobResult>} Result indicating success or duplicate
- * @throws Rethrows any error from pg-boss (`boss.createQueue` / `boss.send`) after logging it;
- *         callers' surrounding transaction rolls back automatically.
- */
-export const publishComputeScopeAnchorsJob = async (
-  connection: IDBConnection,
-  data: IComputeScopeAnchorsJobData,
-  options: IPublishOptions = {}
-): Promise<PublishJobResult> => {
-  try {
-    const mergedOptions = { ...COMPUTE_SCOPE_ANCHORS_OPTIONS, ...options };
-
-    // A whole-scope run and each submission-limited run coalesce separately: a queued run for one submission
-    // must not absorb a policy change or another submission's change, which it would not recompute.
-    const singletonKey =
-      data.submissionId === null
-        ? `scope-anchors-${data.securityScopeId}`
-        : `scope-anchors-${data.securityScopeId}-submission-${data.submissionId}`;
-
-    const jobId = await sendDelayedRecomputeJob(
-      connection,
-      JobQueues.COMPUTE_SCOPE_ANCHORS,
-      data,
-      mergedOptions,
-      singletonKey
-    );
-
-    if (jobId) {
-      defaultLog.info({
-        label: 'publishComputeScopeAnchorsJob',
-        message: 'Compute scope anchors job published',
-        jobId,
-        securityScopeId: data.securityScopeId
-      });
-
-      return { status: 'published', jobId };
-    }
-
-    defaultLog.warn({
-      label: 'publishComputeScopeAnchorsJob',
-      message: 'Job not published; the queued job for this key was rescheduled',
-      securityScopeId: data.securityScopeId
-    });
-
-    return { status: 'duplicate', message: 'Job already exists for this security scope' };
-  } catch (error) {
-    defaultLog.error({
-      label: 'publishComputeScopeAnchorsJob',
-      message: 'Failed to publish job',
-      securityScopeId: data.securityScopeId,
-      error
-    });
-    throw error;
-  }
-};
 
 /**
  * Options for compute scope feature bitmap jobs.

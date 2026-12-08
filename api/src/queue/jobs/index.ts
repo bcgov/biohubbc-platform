@@ -59,15 +59,6 @@ export const JobQueues = {
    */
   INDEX_SUBMISSION_FEATURES_FAILED: 'index-submission-features-failed',
   /**
-   * Compute scope anchors queue for async anchor computation after scope creation.
-   */
-  COMPUTE_SCOPE_ANCHORS: 'compute-scope-anchors',
-  /**
-   * Dead letter queue for failed compute-scope-anchors jobs.
-   * Jobs are moved here after all retries are exhausted.
-   */
-  COMPUTE_SCOPE_ANCHORS_FAILED: 'compute-scope-anchors-failed',
-  /**
    * Compute scope feature bitmap queue for async rebuild of a scope's granted feature ids after a policy change.
    */
   COMPUTE_SCOPE_FEATURE_BITMAP: 'compute-scope-feature-bitmap',

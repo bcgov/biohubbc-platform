@@ -238,9 +238,9 @@ export class TeamAuthorizationRepository extends BaseRepository {
    *
    * The only historical input is the immutable parent chain. Security assignments, scope entitlement,
    * team state, and membership are all evaluated as they exist now. This deliberately avoids the current-graph
-   * closure and anchor caches: the small parent chain is reconstructed directly, then matched against reusable
-   * security_scope and team_security_scope rows. Parent traversal is same-submission and cycle-safe and never
-   * projects ancestors through successors.
+   * closure and scope feature bitmap caches: the small parent chain is reconstructed directly, then matched against
+   * the URNs of reusable security_scope and team_security_scope rows. Parent traversal is same-submission and
+   * cycle-safe and never projects ancestors through successors.
    *
    * @param knex Knex instance used to bind the current system user id.
    * @param systemUserId Current caller id, or null for anonymous.

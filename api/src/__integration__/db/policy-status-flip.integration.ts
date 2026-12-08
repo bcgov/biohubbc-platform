@@ -7,7 +7,7 @@
 // delete runs through TeamPolicyService.deleteTeamPolicy. The DB is the source
 // of truth for assertions — we read row counts directly, not via stubs.
 //
-// pg-boss is not running in `make test-db`; the anchor-publish dependency is
+// pg-boss is not running in `make test-db`; the scope bitmap publisher is
 // stubbed so the materialize path can proceed without enqueueing jobs.
 //
 // Uses a transaction that is ROLLED BACK after each test, so no data is persisted.
@@ -41,9 +41,6 @@ describe('Policy status flip + lazy scope materialization (integration)', functi
     policyService = new PolicyService(connection);
     scopeService = new SecurityScopeService(connection);
 
-    sinon
-      .stub(SecurityScopeService.dependencies, 'publishComputeScopeAnchorsJob')
-      .resolves({ status: 'published', jobId: 'stub-job-id' });
     sinon
       .stub(SecurityScopeService.dependencies, 'publishComputeScopeFeatureBitmapJob')
       .resolves({ status: 'published', jobId: 'stub-job-id' });

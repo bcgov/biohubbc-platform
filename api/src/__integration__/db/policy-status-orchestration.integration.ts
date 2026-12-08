@@ -11,8 +11,8 @@
 // (PolicyService, TeamPolicyService, DataRequestService, DownloadPolicyService,
 // SecurityScopeService) runs against a real database. The pg-boss publisher is
 // stubbed because pg-boss is not running under `make test-db`; the stub also
-// makes invocation count assertable so we can pin which paths publish anchor
-// jobs and which intentionally do not.
+// makes invocation count assertable so we can pin which paths publish scope
+// bitmap build jobs and which intentionally do not.
 //
 // Uses a transaction that is ROLLED BACK after each test, so no data is persisted.
 //
@@ -74,11 +74,8 @@ describe('Policy status orchestration (integration)', function () {
 
     // pg-boss is not running under `make test-db`. The stub lets the production
     // orchestration proceed and exposes invocation counts so we can pin which
-    // code paths publish anchor jobs and which paths must stay silent.
+    // code paths publish scope bitmap build jobs and which paths must stay silent.
     publisherStub = sinon
-      .stub(SecurityScopeService.dependencies, 'publishComputeScopeAnchorsJob')
-      .resolves({ status: 'published', jobId: 'stub-job-id' });
-    sinon
       .stub(SecurityScopeService.dependencies, 'publishComputeScopeFeatureBitmapJob')
       .resolves({ status: 'published', jobId: 'stub-job-id' });
   });
@@ -224,7 +221,7 @@ describe('Policy status orchestration (integration)', function () {
     const scopeIds = await getScopeIdsForPolicy(policyId);
     expect(scopeIds).to.have.length(1);
 
-    // The anchor-computation job for the materialized scope is published exactly once.
+    // The full bitmap build for the materialized scope is published exactly once.
     expect(publisherStub.callCount).to.equal(1);
     expect(publisherStub.firstCall.args[1]).to.deep.equal({ securityScopeId: scopeIds[0], submissionId: null });
 
@@ -296,7 +293,7 @@ describe('Policy status orchestration (integration)', function () {
     expect(await countPolicyStatementScopes(policyId)).to.equal(1);
 
     // The reverse path rebuilds teams from the policy chain; it does not publish
-    // new anchor jobs because no new scopes are being materialized.
+    // bitmap builds because no new scopes are being materialized.
     expect(publisherStub.callCount).to.equal(publishCountBeforeFlip);
   });
 
@@ -347,13 +344,13 @@ describe('Policy status orchestration (integration)', function () {
     expect(await hasSecurityScopeRowForStatement(statementA)).to.equal(true);
     expect(await hasSecurityScopeRowForStatement(statementB)).to.equal(true);
 
-    // Rebuild path publishes no new anchor jobs.
+    // Rebuild path publishes no bitmap builds.
     expect(publisherStub.callCount).to.equal(publishCountBeforeFlip);
   });
 
-  // ── I3c: approved → denied revokes access without recomputing anchors ─
+  // ── I3c: approved → denied revokes access without rebuilding bitmaps ─
 
-  it('I3c: flipping an approved policy to denied removes the team grant and publishes no anchor jobs', async () => {
+  it('I3c: flipping an approved policy to denied removes the team grant and publishes no bitmap builds', async () => {
     const policyId = await createPolicy(connection, 'I3c-approved-denied');
     await createPolicyStatement(connection, policyId, 'urn:*:survey:*');
 
@@ -585,7 +582,7 @@ describe('Policy status orchestration (integration)', function () {
 
   // ── I8b: statement delete revokes team grants ───────────────────────
 
-  it('I8b: deleting the only ALLOW statement on an approved linked policy removes the team grant and publishes no anchor jobs', async () => {
+  it('I8b: deleting the only ALLOW statement on an approved linked policy removes the team grant and publishes no bitmap builds', async () => {
     const policyId = await createPolicy(connection, 'I8b-delete-only-statement');
     const statementId = await createPolicyStatement(connection, policyId, 'urn:*:survey:*');
 
@@ -806,9 +803,9 @@ describe('Policy status orchestration (integration)', function () {
     const scopeIds = await getScopeIdsForPolicy(policyId);
     expect(scopeIds).to.have.length(1);
 
-    // (a) Granting a second team materializes one anchor-publish for the
+    // (a) Granting a second team publishes one bitmap build for the
     // shared scope. Even though the scope_id already exists, the materialize
-    // path re-publishes so anchor recompute covers any cleaned-up rows.
+    // path re-publishes so the build covers any cleaned-up rows.
     await teamPolicyService.createTeamPolicy({ team_id: teamB, policy_id: policyId });
 
     expect(publisherStub.callCount - setupCalls).to.equal(1);

@@ -40,9 +40,9 @@ export class PolicyStatementService extends DBService {
    * Create a policy statement and refresh derived team access for the policy.
    *
    * The statement stores a reusable `security_scope_id` derived from the URN.
-   * Creating a statement does not directly mutate anchors; anchor jobs are
-   * queued through policy materialization when the policy has approved team
-   * access.
+   * Creating a statement does not directly write a scope feature bitmap; bitmap
+   * build jobs are queued through policy materialization when the policy has
+   * approved team access.
    *
    * A deny statement is refused on a data request's policy: its release is built with no requester
    * access filter and applies allow statements only, each by its whole URN and its expression.
@@ -128,7 +128,7 @@ export class PolicyStatementService extends DBService {
    * Changes to `policy_expression_id` only affect export filtering and do not
    * rebuild standing access. Changes to the policy id, effect, URN, or record
    * end date can change team grants, so the owning policy access cache is
-   * refreshed. Scope anchors are retained as reusable cache rows.
+   * refreshed. Scope feature bitmaps are retained as reusable cache rows.
    *
    * An update that sets the effect to deny is refused on a data request's policy: its release
    * applies allow statements only, each by its whole URN and its expression. An update that does
@@ -189,8 +189,8 @@ export class PolicyStatementService extends DBService {
    * Soft-delete a policy statement and rebuild affected team grants.
    *
    * Access is revoked by re-deriving `team_security_scope` from the remaining
-   * active approved policy chain. `security_scope_anchor` rows are left intact
-   * because anchors are reusable cache entries and do not grant access alone.
+   * active approved policy chain. Scope feature bitmaps (`security_scope.feature_ids`)
+   * are left intact because they are reusable cache entries and do not grant access alone.
    *
    * @param {string} policyStatementId - The id of the policy statement to delete
    * @return {Promise<void>}

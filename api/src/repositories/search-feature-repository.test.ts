@@ -118,7 +118,6 @@ describe('SearchFeatureRepository', () => {
       expect(sql).to.include('as "expression_matches"');
       expect(sql).to.include('"sf"."submission_feature_id" = "expression_matches"."submission_feature_id"');
       expect(sql).to.include('any_table');
-      expect(sql).to.not.include('security_scope_anchor');
     });
 
     it('should default to anonymous access when securityContext is omitted', async () => {
@@ -543,7 +542,6 @@ describe('SearchFeatureRepository', () => {
       expect(sql).to.match(/^with "caller_grants" as materialized \(/);
       expect(sql.match(/rb_or_agg/g)).to.have.length(1);
       expect(sql).to.include('caller_tm.system_user_id = 42');
-      expect(sql).to.not.include('security_scope_anchor');
       // "unfiltered" drops only the access/security filter, never search-result eligibility.
       expect(sql).to.include('sfc.source_submission_feature_id = sf.submission_feature_id');
       expect(sql).to.include('sfc.target_submission_feature_id = sf.submission_feature_id');
@@ -564,7 +562,6 @@ describe('SearchFeatureRepository', () => {
       expect(sql).to.include('submission_feature_security');
       // anonymous: every secured match is hidden, so no team-based accessibility probe is emitted
       expect(sql).to.not.include('team_member');
-      expect(sql).to.not.include('security_scope_anchor');
     });
 
     it('should return true when the EXISTS probe yields a row and false otherwise', async () => {

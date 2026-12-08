@@ -7,11 +7,3 @@ export interface SecurityScopeUrn {
   urn_feature_type: string;
   urn_feature_id: string;
 }
-
-/**
- * Result of a single anchor computation batch.
- * Contains the keyset cursor for the next batch.
- */
-export interface AnchorBatchResult {
-  pageLastId: number;
-}

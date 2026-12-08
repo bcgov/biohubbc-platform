@@ -424,7 +424,7 @@ describe('PolicyService', () => {
     });
 
     // C7: reviewed → approved + zero linked team_policies → no standing access,
-    // so both anchor materialization and team grants are skipped.
+    // so both scope materialization and team grants are skipped.
     it('skips scope materialization when approving a policy with no linked teams', async () => {
       const currentPolicy: Policy = { policy_id: '1', name: 'P', description: null, status: 'reviewed' };
       const updatedPolicy: Policy = { ...currentPolicy, status: 'approved' };

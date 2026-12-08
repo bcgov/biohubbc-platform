@@ -17,8 +17,7 @@
 //
 // Uses a transaction that is ROLLED BACK after each test, so no data is
 // persisted. pg-boss is not running in the `make test-db` environment, so the
-// anchor-computation publisher invoked indirectly via
-// The anchor-job publisher is stubbed in `beforeEach` — same pattern as
+// scope bitmap publisher is stubbed in `beforeEach`, the same pattern as
 // `security-scope-search.integration.ts`.
 //
 // Run: make test-db
@@ -87,12 +86,9 @@ describe('DataRequestService (integration)', function () {
     expressionTreeService = new ExpressionTreeService(connection);
 
     // pg-boss is not running in the `make test-db` environment. Each ALLOW statement created via
-    // `policyService.createPolicyWithStatements` materialises a security_scope row and enqueues an
-    // anchor-recomputation job — the queue insert is what fails. Stubbing the publisher lets the
+    // `policyService.createPolicyWithStatements` materialises a security_scope row and enqueues a
+    // scope bitmap build, and the queue insert is what fails. Stubbing the publisher lets the
     // policy / statement / scope rows write normally so the row-shape assertions below remain valid.
-    sinon
-      .stub(SecurityScopeService.dependencies, 'publishComputeScopeAnchorsJob')
-      .resolves({ status: 'published', jobId: 'stub-job-id' });
     sinon
       .stub(SecurityScopeService.dependencies, 'publishComputeScopeFeatureBitmapJob')
       .resolves({ status: 'published', jobId: 'stub-job-id' });

@@ -2,11 +2,6 @@ import type { SearchFeatureSecurityContext } from '../models/search';
 import { getNumberEnv } from '../utils/env-utils';
 
 /**
- * Anchor rows processed per keyset page in security-scope anchor maintenance.
- */
-export const SECURITY_SCOPE_ANCHOR_BATCH_SIZE = getNumberEnv('SECURITY_SCOPE_ANCHOR_BATCH_SIZE', 5000);
-
-/**
  * Submissions per transaction in a full build of a security scope's feature bitmap. The scope's row is
  * locked for one batch at a time, so this bounds how long a request can wait behind a build; each batch
  * that changes the bitmap rewrites it once.

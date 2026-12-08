@@ -7,10 +7,9 @@
 // has closure rows, and a current feature with ancestry rows but no self-loop.
 //
 // Each test's rows are written in a transaction that is ROLLED BACK, so no test data is persisted.
-// The "policy change publishes the scope jobs" block COMMITS pg-boss queue definitions: it creates
-// the scope anchor queue and, when no worker has, the bitmap queue. It deletes the bitmap queue it
-// created; the anchor queue definition stays. Job rows are sent through the test's connection and
-// roll back with it.
+// The "policy change publishes the scope jobs" block COMMITS a pg-boss queue definition: it creates
+// the bitmap queue when no worker has, and deletes it again afterwards. Job rows are sent through the
+// test's connection and roll back with it.
 //
 // Run: make test-db
 // Requires: make web (database must be running, migrations applied)
@@ -25,7 +24,6 @@ import { SecurityScopeService } from '../../services/access-policy/security-scop
 import { createTestUpload } from '../helpers/test-feature-property-helpers';
 import {
   buildFullScopeFeatureBitmap,
-  computeAnchors,
   createPolicy,
   createPolicyStatement,
   createTeam,
@@ -128,7 +126,7 @@ describe('Security scope feature bitmap (integration)', function () {
    * One submission holding a secured survey with a subtree, plus features outside what a
    * `urn:<submission>:survey:*` scope grants.
    *
-   *   survey (secured, anchor)
+   *   survey (secured, topmost match)
    *   ├── sampleSite              other type, current, self-loop
    *   │   └── samplePeriod        other type, current, self-loop
    *   ├── observation             other type, current, self-loop
@@ -212,29 +210,20 @@ describe('Security scope feature bitmap (integration)', function () {
     };
   }
 
-  async function getAnchorIds(securityScopeId: string): Promise<number[]> {
-    const result = await connection.sql(SQL`
-      SELECT anchor_submission_feature_id
-      FROM security_scope_anchor
-      WHERE security_scope_id = ${securityScopeId}
-      ORDER BY anchor_submission_feature_id;
-    `);
-
-    return result.rows.map((row) => row.anchor_submission_feature_id);
-  }
-
   /**
-   * Resolve the scope's URN, compute its anchors, then build its bitmap — the order the anchor and
-   * bitmap jobs run in. Returns false, building nothing, when the URN does not resolve.
+   * Resolve the scope's URN, then build its bitmap, the way the bitmap job does. Returns false, building
+   * nothing, when the URN does not resolve.
+   *
+   * @param {string} securityScopeId The scope to build.
+   * @return {*}  {Promise<boolean>} Whether the scope's URN resolved.
    */
-  async function computeAnchorsAndBuildBitmap(securityScopeId: string): Promise<boolean> {
+  async function resolveAndBuildBitmap(securityScopeId: string): Promise<boolean> {
     const urn = await scopeService.resolveUrnForScope(securityScopeId);
 
     if (!urn) {
       return false;
     }
 
-    await computeAnchors(scopeRepo, securityScopeId);
     await buildFullScopeFeatureBitmap(scopeService, securityScopeId, urn);
 
     return true;
@@ -265,36 +254,6 @@ describe('Security scope feature bitmap (integration)', function () {
     };
   }
 
-  /**
-   * What the scope's stored anchors grant: each anchor and its descendants (closure rows with
-   * `is_ancestor = true`, descendant on the source side), restricted to current features that have
-   * a closure self-loop.
-   */
-  async function getIdsGrantedByAnchors(securityScopeId: string): Promise<number[]> {
-    const result = await connection.sql(SQL`
-      SELECT DISTINCT closure.source_submission_feature_id AS submission_feature_id
-      FROM security_scope_anchor anchor
-      JOIN submission_feature_closure closure
-        ON closure.target_submission_feature_id = anchor.anchor_submission_feature_id
-       AND closure.is_ancestor = true
-      JOIN submission_feature feature
-        ON feature.submission_feature_id = closure.source_submission_feature_id
-      WHERE anchor.security_scope_id = ${securityScopeId}
-        AND feature.record_effective_date <= now()
-        AND (feature.record_end_date IS NULL OR now() < feature.record_end_date)
-        AND feature.successor_submission_feature_id IS NULL
-        AND EXISTS (
-          SELECT 1
-          FROM submission_feature_closure self_loop
-          WHERE self_loop.source_submission_feature_id = closure.source_submission_feature_id
-            AND self_loop.target_submission_feature_id = closure.source_submission_feature_id
-        )
-      ORDER BY 1;
-    `);
-
-    return result.rows.map((row) => row.submission_feature_id);
-  }
-
   // ── Tests ────────────────────────────────────────────────────────────
 
   it('security_scope has a nullable feature_ids roaringbitmap column and the extension is installed', async () => {
@@ -319,18 +278,14 @@ describe('Security scope feature bitmap (integration)', function () {
     expect(extensions.rows, 'roaringbitmap extension').to.have.length(1);
   });
 
-  it('the bitmap holds exactly the anchor and its current, self-looped descendants, run-optimised, and is empty rather than NULL for a scope that matches no secured feature', async () => {
+  it('the bitmap holds exactly the topmost secured match and its current, self-looped descendants, run-optimised, and is empty rather than NULL for a scope that matches no secured feature', async () => {
     const fixture = await seedSurveySubtree();
     const scopeId = await createResolvableScope(`urn:${fixture.submissionId}:survey:*`);
     // The dataset exists in the submission but is not secured, so this scope matches no secured feature.
     const emptyScopeId = await createResolvableScope(`urn:${fixture.submissionId}:dataset:*`);
 
-    expect(await computeAnchorsAndBuildBitmap(scopeId), 'survey scope resolves').to.be.true;
-    expect(await computeAnchorsAndBuildBitmap(emptyScopeId), 'dataset scope resolves').to.be.true;
-
-    // Fixture check: the survey is the scope's only anchor, and the empty scope has none.
-    expect(await getAnchorIds(scopeId)).to.eql([fixture.surveyId]);
-    expect(await getAnchorIds(emptyScopeId)).to.eql([]);
+    expect(await resolveAndBuildBitmap(scopeId), 'survey scope resolves').to.be.true;
+    expect(await resolveAndBuildBitmap(emptyScopeId), 'dataset scope resolves').to.be.true;
 
     const bitmap = await getBitmap(scopeId);
 
@@ -355,10 +310,10 @@ describe('Security scope feature bitmap (integration)', function () {
     const fixture = await seedSurveySubtree();
     const scopeId = await createResolvableScope(`urn:${fixture.submissionId}:survey:*`);
 
-    expect(await computeAnchorsAndBuildBitmap(scopeId), 'scope resolves').to.be.true;
+    expect(await resolveAndBuildBitmap(scopeId), 'scope resolves').to.be.true;
     const first = await getBitmap(scopeId);
 
-    expect(await computeAnchorsAndBuildBitmap(scopeId), 'scope resolves').to.be.true;
+    expect(await resolveAndBuildBitmap(scopeId), 'scope resolves').to.be.true;
     const second = await getBitmap(scopeId);
 
     expect(first.bytes, 'feature_ids after the first build').to.not.be.null;
@@ -366,43 +321,16 @@ describe('Security scope feature bitmap (integration)', function () {
     expect(second.bytes?.toString('hex')).to.equal(first.bytes?.toString('hex'));
   });
 
-  it('every resolvable scope bitmap equals the features its stored anchors grant', async function () {
-    this.timeout(120000);
-
-    // Test-created scopes with anchors, so the comparison is never limited to whatever is seeded.
+  it('a submission-wide scope holds every topmost secured feature of the submission and their current, self-looped descendants', async () => {
     const fixture = await seedSurveySubtree();
-    const surveyScopeId = await createResolvableScope(`urn:${fixture.submissionId}:survey:*`);
-    const submissionScopeId = await createResolvableScope(`urn:${fixture.submissionId}:*:*`);
+    const scopeId = await createResolvableScope(`urn:${fixture.submissionId}:*:*`);
 
-    const scopes = await connection.sql(SQL`
-      SELECT security_scope_id
-      FROM security_scope
-      ORDER BY security_scope_id;
-    `);
+    expect(await resolveAndBuildBitmap(scopeId), 'scope resolves').to.be.true;
 
-    const comparedScopeIds: string[] = [];
-    let comparedScopesWithAnchors = 0;
+    // The survey's subtree, plus the secured report outside it. The unsecured dataset is not granted by a scope.
+    const bitmap = await getBitmap(scopeId);
 
-    for (const scope of scopes.rows) {
-      const scopeId: string = scope.security_scope_id;
-
-      if (!(await computeAnchorsAndBuildBitmap(scopeId))) {
-        continue;
-      }
-
-      // Compare right after the build: bitmaps are not refreshed on uploads or rule changes yet.
-      const expectedIds = await getIdsGrantedByAnchors(scopeId);
-      const bitmap = await getBitmap(scopeId);
-
-      expect(bitmap.ids, `feature_ids of scope ${scopeId}`).to.eql(expectedIds);
-
-      comparedScopeIds.push(scopeId);
-      comparedScopesWithAnchors += expectedIds.length > 0 ? 1 : 0;
-    }
-
-    expect(comparedScopeIds).to.include.members([surveyScopeId, submissionScopeId]);
-    expect(comparedScopesWithAnchors, 'compared scopes that grant at least one feature').to.be.greaterThan(0);
-    expect(await getIdsGrantedByAnchors(surveyScopeId)).to.eql(fixture.grantedIds);
+    expect(bitmap.ids).to.eql([...fixture.grantedIds, fixture.unrelatedSecuredId].sort((a, b) => a - b));
   });
 
   // Publishes through the real pg-boss publishers: `SecurityScopeService.dependencies` is not stubbed.
@@ -413,8 +341,6 @@ describe('Security scope feature bitmap (integration)', function () {
 
     before(async () => {
       const boss = await initPgBoss();
-      // The worker creates the anchor queue with the `short` policy.
-      await boss.createQueue(JobQueues.COMPUTE_SCOPE_ANCHORS, { policy: 'short' });
 
       // A queue must exist before a job can be sent to it. Create the bitmap queue only when no
       // worker has, and remove it again afterwards, so the spec leaves no queue definition behind.
@@ -466,16 +392,12 @@ describe('Security scope feature bitmap (integration)', function () {
       return result.rows.map((row) => row.security_scope_id);
     }
 
-    it('an approved policy with an active ALLOW statement publishes one anchor job and one bitmap job for the statement scope', async () => {
+    it('an approved policy with an active ALLOW statement publishes one bitmap job for the statement scope', async () => {
       const { policyId, securityScopeId } = await createPolicyWithAllowStatement('approved');
 
       const materialized = await scopeService.materializePolicyStatementScopes(policyId);
 
       expect(materialized).to.be.true;
-      expect(
-        await getQueuedScopeIds(JobQueues.COMPUTE_SCOPE_ANCHORS, securityScopeId),
-        `${JobQueues.COMPUTE_SCOPE_ANCHORS} jobs for the scope`
-      ).to.eql([securityScopeId]);
       expect(
         await getQueuedScopeIds(JobQueues.COMPUTE_SCOPE_FEATURE_BITMAP, securityScopeId),
         `${JobQueues.COMPUTE_SCOPE_FEATURE_BITMAP} jobs for the scope`
@@ -524,17 +446,16 @@ describe('Security scope feature bitmap (integration)', function () {
       expect(await getBitmapIds(securityScopeId)).to.eql([1, 2, 3]);
     });
 
-    it('an unapproved policy with an active ALLOW statement publishes neither job', async () => {
+    it('an unapproved policy with an active ALLOW statement publishes no bitmap job', async () => {
       const { policyId, securityScopeId } = await createPolicyWithAllowStatement('requested');
 
       const materialized = await scopeService.materializePolicyStatementScopes(policyId);
 
       expect(materialized).to.be.false;
-      expect(await getQueuedScopeIds(JobQueues.COMPUTE_SCOPE_ANCHORS, securityScopeId)).to.eql([]);
       expect(await getQueuedScopeIds(JobQueues.COMPUTE_SCOPE_FEATURE_BITMAP, securityScopeId)).to.eql([]);
     });
 
-    it('an approved policy whose only ALLOW statement is ended publishes neither job', async () => {
+    it('an approved policy whose only ALLOW statement is ended publishes no bitmap job', async () => {
       const { policyId, statementId, securityScopeId } = await createPolicyWithAllowStatement('approved');
       await connection.sql(SQL`
         UPDATE policy_statement
@@ -545,7 +466,6 @@ describe('Security scope feature bitmap (integration)', function () {
       const materialized = await scopeService.materializePolicyStatementScopes(policyId);
 
       expect(materialized).to.be.false;
-      expect(await getQueuedScopeIds(JobQueues.COMPUTE_SCOPE_ANCHORS, securityScopeId)).to.eql([]);
       expect(await getQueuedScopeIds(JobQueues.COMPUTE_SCOPE_FEATURE_BITMAP, securityScopeId)).to.eql([]);
     });
 
@@ -587,21 +507,16 @@ describe('Security scope feature bitmap (integration)', function () {
     }
 
     // AC1 (a)
-    it('the submission trigger publishes one bitmap refresh job and one anchor job, each carrying the submission, for every team-linked scope matching it', async () => {
+    it('the submission trigger publishes one bitmap refresh job, carrying the submission, for every team-linked scope matching it', async () => {
       const submissionId = await createTestSubmission(connection);
       const submissionScopeId = await createTeamLinkedScope(`urn:${submissionId}:*:*`, `submission ${submissionId}`);
       const wildcardScopeId = await createTeamLinkedScope('urn:*:*:*', `wildcard ${submissionId}`);
 
-      await scopeService.triggerAnchorComputationForSubmission(submissionId);
+      await scopeService.publishScopeFeatureBitmapRefreshJobsForSubmission(submissionId);
 
       const bitmapJobs = await getQueuedSubmissionJobs(JobQueues.COMPUTE_SCOPE_FEATURE_BITMAP, submissionId);
-      const anchorJobs = await getQueuedSubmissionJobs(JobQueues.COMPUTE_SCOPE_ANCHORS, submissionId);
 
       for (const securityScopeId of [submissionScopeId, wildcardScopeId]) {
-        expect(
-          anchorJobs.filter((job) => job.securityScopeId === securityScopeId),
-          `${JobQueues.COMPUTE_SCOPE_ANCHORS} jobs for scope ${securityScopeId}`
-        ).to.eql([{ securityScopeId, submissionId }]);
         expect(
           bitmapJobs.filter((job) => job.securityScopeId === securityScopeId),
           `${JobQueues.COMPUTE_SCOPE_FEATURE_BITMAP} jobs for scope ${securityScopeId}`
@@ -610,7 +525,7 @@ describe('Security scope feature bitmap (integration)', function () {
     });
 
     // AC1 (b)
-    it('the submission trigger publishes neither job for a submission that no team-linked scope matches', async () => {
+    it('the submission trigger publishes no bitmap refresh job for a submission that no team-linked scope matches', async () => {
       // Team-linked wildcard scopes already in the database match every submission. End every live
       // team link (rolled back with the test) so that nothing matches this one.
       await connection.sql(SQL`
@@ -626,10 +541,9 @@ describe('Security scope feature bitmap (integration)', function () {
       // Fixture check: no scope matches the submission.
       expect(await scopeRepo.findScopeIdsMatchingSubmission(submissionId)).to.eql([]);
 
-      await scopeService.triggerAnchorComputationForSubmission(submissionId);
+      await scopeService.publishScopeFeatureBitmapRefreshJobsForSubmission(submissionId);
 
       expect(await getQueuedSubmissionJobs(JobQueues.COMPUTE_SCOPE_FEATURE_BITMAP, submissionId)).to.eql([]);
-      expect(await getQueuedSubmissionJobs(JobQueues.COMPUTE_SCOPE_ANCHORS, submissionId)).to.eql([]);
     });
   });
 });

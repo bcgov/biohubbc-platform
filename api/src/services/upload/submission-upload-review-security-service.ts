@@ -18,8 +18,8 @@ import { SubmissionUploadReviewService } from './submission-upload-review-servic
 /**
  * Coordinates review validation and current feature-security operations through domain services.
  *
- * Security can be changed on already-published features, which can make existing scope anchors stale or create
- * new ones, so every assignment change queues anchor recomputation limited to the submission. Removing
+ * Security can be changed on already-published features, which can change the features a scope grants in the
+ * submission, so every assignment change queues a scope feature bitmap refresh limited to the submission. Removing
  * assignments also clears the submission's ids from every matching scope bitmap in the same transaction.
  */
 export class SubmissionUploadReviewSecurityService extends DBService {
@@ -103,8 +103,8 @@ export class SubmissionUploadReviewSecurityService extends DBService {
    * @param {number} securityRuleId Rule identifier.
    * @param {number[]} submissionFeatureIds Selected IDs; otherwise expression matches or all upload features.
    * @param {ExpressionTree} [expression] Applied expression used only without an explicit selection.
-   * @returns {Promise<void>} Resolves after the desired assignment state is established and anchor
-   *   recomputation for the submission is queued.
+   * @returns {Promise<void>} Resolves after the desired assignment state is established and a scope feature
+   *   bitmap refresh for the submission is queued.
    */
   async insertSubmissionUploadReviewSecurityRuleAssignments(
     submissionId: number,
@@ -123,7 +123,7 @@ export class SubmissionUploadReviewSecurityService extends DBService {
       submissionUploadReviewId,
       featureScope: { submissionFeatureIds, expression }
     });
-    await this.securityScopeService.triggerAnchorComputationForSubmission(submissionId);
+    await this.securityScopeService.publishScopeFeatureBitmapRefreshJobsForSubmission(submissionId);
   }
 
   /**
@@ -136,7 +136,8 @@ export class SubmissionUploadReviewSecurityService extends DBService {
    * @param {number[]} submissionFeatureIds Selected IDs; otherwise expression matches or all upload features.
    * @param {ExpressionTree} [expression] Applied expression used only without an explicit selection.
    * @returns {Promise<void>} Resolves after the desired assignment state is established, the submission's
-   *   ids are removed from every matching scope bitmap, and anchor recomputation for the submission is queued.
+   *   ids are removed from every matching scope bitmap, and a scope feature bitmap refresh for the submission
+   *   is queued.
    */
   async deleteSubmissionUploadReviewSecurityRuleAssignments(
     submissionId: number,
@@ -165,7 +166,7 @@ export class SubmissionUploadReviewSecurityService extends DBService {
    * @param {number[]} submissionFeatureIds Selected IDs; otherwise expression matches or all upload features.
    * @param {ExpressionTree} [expression] Applied expression used only without an explicit selection.
    * @returns {Promise<void>} Resolves after reset, the submission's ids are removed from every matching
-   *   scope bitmap, and anchor recomputation for the submission is queued.
+   *   scope bitmap, and a scope feature bitmap refresh for the submission is queued.
    * @throws {ApiNotFoundError} When the review does not belong to the submission/upload.
    * @throws {ApiValidationError} When the review is not security-scoped.
    */
