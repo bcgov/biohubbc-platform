@@ -555,14 +555,16 @@ describe('Data request release withdrawal (integration)', function () {
 
     await makeScheduleDue(downloadId);
     const releasesBeforeApprovedRun = await ticketReleaseIds(dataRequest.ticket_id);
+    const versionsBeforeApprovedRun = await versionIds(downloadId);
 
     await new DownloadScheduleService(connection).runDueSchedules();
 
-    const releasesAfterApprovedRun = await ticketReleaseIds(dataRequest.ticket_id);
-    const added = releasesAfterApprovedRun.filter((id) => !releasesBeforeApprovedRun.includes(id));
+    // The run adds one release, on a ticket of its own, so the request's ticket is unchanged.
+    const added = (await versionIds(downloadId)).filter((id) => !versionsBeforeApprovedRun.includes(id));
     expect(added, 'releases added by the run after the approval').to.have.length(1);
-    expect(releasesAfterApprovedRun, 'the earlier releases are still on the ticket').to.include.members(
-      releasesBeforeApprovedRun
-    );
+    expect(
+      await ticketReleaseIds(dataRequest.ticket_id),
+      'the request’s ticket keeps its releases and gains none'
+    ).to.have.members(releasesBeforeApprovedRun);
   });
 });

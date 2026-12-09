@@ -26,6 +26,7 @@ import { DownloadPolicyService } from '../../services/download/download-policy-s
 import { DownloadService } from '../../services/download/download-service';
 import { ObjectStorageService } from '../../services/object-storage/object-storage-service';
 import { SubmissionFeatureClosureService } from '../../services/submission-feature-closure-service';
+import { TicketService } from '../../services/ticket-service';
 import { CsvPropertyDefinition } from '../../utils/csv-utils';
 import { createTestUpload } from '../helpers/test-feature-property-helpers';
 import { createPolicy, createPolicyStatement, secureFeature, setupFullAccess } from '../helpers/test-rbac-helpers';
@@ -547,6 +548,36 @@ describe('Download version feature set (integration)', function () {
 
       const stored = await readStoredSet(fixture.downloadVersionId);
       expect(stored.ids, 'rb_to_array(feature_ids)').to.eql(written);
+    });
+
+    it('a ticketed version of a download with no data request is stored filtered: the ungranted secured feature is absent', async () => {
+      // A scheduled run of a self-serve download puts its version on a ticket. The store decides the
+      // filter from isDataRequestRelease, and a ticket alone does not make a data request release.
+      const fixture = await createFixture();
+      sinon
+        .stub(DownloadService.dependencies, 'publishProcessDownloadJob')
+        .resolves({ status: 'published', jobId: 'stub-job-id' });
+      const ticket = await new TicketService(connection).createTicket({
+        subject: `Feature set test ${randomUUID().slice(0, 8)}`,
+        description: null,
+        priority: 'medium'
+      });
+      const version = await downloadService.rerunDownload(fixture.downloadId, ticket.ticket_id, 'pending');
+
+      const versionTicket = await connection.sql(SQL`
+        SELECT ticket_id FROM download_version WHERE download_version_id = ${version.download_version_id};
+      `);
+      expect(versionTicket.rows[0].ticket_id, 'the version is on the ticket').to.equal(ticket.ticket_id);
+
+      await pipelineService.storeDownloadVersionFeatureSet({
+        downloadVersionId: version.download_version_id,
+        source: fixture.source,
+        statements: fixture.statements
+      });
+
+      const stored = await readStoredSet(version.download_version_id);
+      expect(stored.ids, 'the stored set of the ticketed version').to.eql(expectedIds(fixture));
+      expect(stored.ids, 'the ungranted secured feature').to.not.include(fixture.securedNotGrantedId);
     });
 
     it('AC2 a second storeDownloadVersionFeatureSet call, after another feature becomes selectable, leaves the set unchanged and returns the same number', async () => {

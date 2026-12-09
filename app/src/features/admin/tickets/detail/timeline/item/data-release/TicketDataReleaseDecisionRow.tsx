@@ -7,14 +7,16 @@ import { ITicketDataReleaseDecisionRowProps } from './TicketTimelineDataReleaseI
 
 /**
  * Displays the data release decision actions, or the decision made, which resets to pending when selected. Approve
- * is disabled until the release is built. A failed build says how to replace it, on the newest release only: an older
- * one has already been replaced.
+ * is disabled until the release is built. A failed build says to deny the release, which its ticket needs before it
+ * can close, and how it is replaced, on the newest release only: an older one has already been replaced. When the
+ * ticket has a data request for the release's download, the release is replaced by approving the request again;
+ * otherwise it is a scheduled run's release, and the next run replaces it on a ticket of its own.
  *
  * @param {ITicketDataReleaseDecisionRowProps} props
  * @return {*}
  */
 export const TicketDataReleaseDecisionRow = (props: ITicketDataReleaseDecisionRowProps) => {
-  const { downloadVersion, isNewestRelease, onApprove, onDeny, onResetDecision } = props;
+  const { downloadVersion, isNewestRelease, hasDataRequestOnTicket, onApprove, onDeny, onResetDecision } = props;
   // A release is approved only once it is built: until then its contents are not fixed, and the API refuses it.
   const isBuilt = downloadVersion.status === 'ready' || downloadVersion.status === 'downloaded';
 
@@ -39,9 +41,14 @@ export const TicketDataReleaseDecisionRow = (props: ITicketDataReleaseDecisionRo
           <Button size="small" color="error" variant="contained" onClick={() => onDeny(downloadVersion)}>
             Deny
           </Button>
-          {downloadVersion.status === 'failed' && isNewestRelease && (
+          {downloadVersion.status === 'failed' && (
             <Typography variant="body2" color="text.secondary">
-              Build failed. Reset the data request to Reviewed and approve it again.
+              Build failed.{' '}
+              {isNewestRelease &&
+                (hasDataRequestOnTicket
+                  ? 'Reset the data request to Reviewed and approve it again. '
+                  : 'The next scheduled run, if any, will create a new release on its own ticket. ')}
+              Deny this release to close the ticket.
             </Typography>
           )}
         </Stack>
