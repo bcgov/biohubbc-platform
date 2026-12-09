@@ -36,6 +36,7 @@ const makeTicket = (): ITicketExtended => ({
   references: [],
   data_requests: [],
   submission_uploads: [],
+  download_versions: [],
   ticket_system_users: []
 });
 

@@ -17,7 +17,12 @@ import {
 import { ApiPaginationOptions } from '../zod-schema/pagination';
 import { BaseRepository } from './base-repository';
 import { SECURITY_APPLIED_STATUS } from './security-repository';
-import { buildSecurityFilter, isEffectivelySecured, isSubmissionFeatureCurrent } from './sql-fragments';
+import {
+  buildCallerGrantsQuery,
+  buildSecurityFilter,
+  isEffectivelySecured,
+  isSubmissionFeatureCurrent
+} from './sql-fragments';
 
 export interface ISubmissionFeature {
   id: string | null;
@@ -1044,8 +1049,11 @@ export class SubmissionRepository extends BaseRepository {
   ): Promise<SubmissionRecordWithSecurity> {
     const knex = getKnex();
     const tabSecurityFilter = buildSecurityFilter(knex, systemUserId, 'tab_submission_feature.submission_feature_id');
+    // caller_grants is declared for every caller: the anonymous filter never reads it, and PostgreSQL does not
+    // evaluate an unreferenced SELECT CTE.
     const query = knex.raw(
       `
+      WITH caller_grants AS MATERIALIZED (?)
       SELECT
         submission.submission_id,
         submission.uuid,
@@ -1149,6 +1157,7 @@ export class SubmissionRepository extends BaseRepository {
         submission.submission_id = ?;
     `,
       [
+        buildCallerGrantsQuery(knex, systemUserId),
         SECURITY_APPLIED_STATUS.PENDING,
         SECURITY_APPLIED_STATUS.UNSECURED,
         SECURITY_APPLIED_STATUS.SECURED,

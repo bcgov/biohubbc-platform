@@ -177,7 +177,7 @@ describe('Download version export state machine (integration)', function () {
     });
 
     // createDownloadRequest already materialized the current version — resolve it.
-    const download = await downloadRepo.findDownloadById(downloadId);
+    const download = await downloadRepo.findDownloadById(downloadId, false);
     const downloadVersionId = download!.download_version_id;
 
     // The version is born `pending`; the export gate requires `ready`. Status lives
@@ -202,7 +202,7 @@ describe('Download version export state machine (integration)', function () {
         uploaded_at: new Date().toISOString(),
         format: 'parquet'
       });
-      await versionRepo.createDownloadVersionArtifact(downloadVersionId, artifact_id, featureTypeName);
+      await versionRepo.createDownloadVersionArtifact(downloadVersionId, artifact_id, featureTypeName, null);
       artifactIds.push(artifact_id);
     }
 
@@ -778,7 +778,7 @@ describe('Download version export state machine (integration)', function () {
       const downloadVersionId = versionRows.rows[0].download_version_id;
 
       // The download points at that version.
-      const download = await downloadRepo.findDownloadById(downloadId);
+      const download = await downloadRepo.findDownloadById(downloadId, false);
       expect(download!.download_version_id).to.equal(downloadVersionId);
 
       // Parquet pipeline link path: createDownloadVersionArtifact writes a
@@ -792,7 +792,7 @@ describe('Download version export state machine (integration)', function () {
         uploaded_at: new Date().toISOString(),
         format: 'parquet'
       });
-      await versionRepo.createDownloadVersionArtifact(downloadVersionId, artifact_id, 'survey');
+      await versionRepo.createDownloadVersionArtifact(downloadVersionId, artifact_id, 'survey', null);
 
       const linkRows = await connection.sql(SQL`
         SELECT download_version_id, artifact_id, feature_type_name
@@ -931,7 +931,7 @@ describe('Download version export state machine (integration)', function () {
       // The export table has no status column — status + part_count are JOINed
       // from the group, so both exports read `ready` with part_count 2 despite
       // no per-export status write ever happening.
-      const exports = await exportService.listDownloadVersionExports(downloadId);
+      const { exports } = await exportService.listDownloadVersionExports(downloadId);
       expect(exports).to.have.length(2);
       for (const row of exports) {
         expect(row.status).to.equal(DownloadStatusEnum.READY);

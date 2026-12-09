@@ -6,7 +6,7 @@ import sinonChai from 'sinon-chai';
 import { getMockDBConnection, mockQueryResult } from '../../__mocks__/db';
 import { ApiExecuteSQLError, ApiNotFoundError } from '../../errors/api-error';
 import { DownloadStatusEnum } from '../../models/download-status';
-import { DownloadRepository } from './download-repository';
+import { BaseFeatureRow, DownloadRepository } from './download-repository';
 
 chai.use(sinonChai);
 
@@ -96,7 +96,7 @@ describe('DownloadRepository', () => {
       const mockDBConnection = getMockDBConnection({ sql: sqlStub });
 
       const repo = new DownloadRepository(mockDBConnection);
-      const download = await repo.getDownloadById('aaaa0000-0000-0000-0000-000000000001');
+      const download = await repo.getDownloadById('aaaa0000-0000-0000-0000-000000000001', false);
 
       expect(download).to.equal(row);
     });
@@ -108,7 +108,7 @@ describe('DownloadRepository', () => {
       const repo = new DownloadRepository(mockDBConnection);
 
       try {
-        await repo.getDownloadById('aaaa0000-0000-0000-0000-000000000001');
+        await repo.getDownloadById('aaaa0000-0000-0000-0000-000000000001', false);
         expect.fail('expected throw');
       } catch (err: any) {
         expect(err).to.be.instanceOf(ApiNotFoundError);
@@ -123,7 +123,7 @@ describe('DownloadRepository', () => {
       const mockDBConnection = getMockDBConnection({ sql: sqlStub });
 
       const repo = new DownloadRepository(mockDBConnection);
-      await repo.findDownloadById('aaaa0000-0000-0000-0000-000000000001');
+      await repo.findDownloadById('aaaa0000-0000-0000-0000-000000000001', false);
 
       expect(sqlStub).to.have.been.calledOnce;
       const sqlText = sqlStub.firstCall.args[0].text;
@@ -135,7 +135,7 @@ describe('DownloadRepository', () => {
       const mockDBConnection = getMockDBConnection({ sql: sqlStub });
 
       const repo = new DownloadRepository(mockDBConnection);
-      await repo.findDownloadById('aaaa0000-0000-0000-0000-000000000001');
+      await repo.findDownloadById('aaaa0000-0000-0000-0000-000000000001', false);
 
       const sqlText = sqlStub.firstCall.args[0].text;
       expect(sqlText).to.match(/LEFT JOIN\s+policy/i);
@@ -148,7 +148,7 @@ describe('DownloadRepository', () => {
       const mockDBConnection = getMockDBConnection({ sql: sqlStub });
 
       const repo = new DownloadRepository(mockDBConnection);
-      await repo.findDownloadById('aaaa0000-0000-0000-0000-000000000001');
+      await repo.findDownloadById('aaaa0000-0000-0000-0000-000000000001', false);
 
       const sqlText = sqlStub.firstCall.args[0].text;
       expect(sqlText).to.include('dv.download_version_id');
@@ -161,7 +161,7 @@ describe('DownloadRepository', () => {
       const mockDBConnection = getMockDBConnection({ sql: sqlStub });
 
       const repo = new DownloadRepository(mockDBConnection);
-      await repo.findDownloadById('aaaa0000-0000-0000-0000-000000000001');
+      await repo.findDownloadById('aaaa0000-0000-0000-0000-000000000001', false);
 
       const sqlText = sqlStub.firstCall.args[0].text;
       expect(sqlText).to.match(/INNER JOIN\s+LATERAL/i);
@@ -190,7 +190,7 @@ describe('DownloadRepository', () => {
       const mockDBConnection = getMockDBConnection({ sql: sqlStub });
 
       const repo = new DownloadRepository(mockDBConnection);
-      const result = await repo.findDownloadById('aaaa0000-0000-0000-0000-000000000001');
+      const result = await repo.findDownloadById('aaaa0000-0000-0000-0000-000000000001', false);
 
       expect(result).to.not.be.null;
       expect(result?.name).to.equal('My download');
@@ -215,11 +215,40 @@ describe('DownloadRepository', () => {
       const mockDBConnection = getMockDBConnection({ sql: sqlStub });
 
       const repo = new DownloadRepository(mockDBConnection);
-      const result = await repo.findDownloadById('aaaa0000-0000-0000-0000-000000000001');
+      const result = await repo.findDownloadById('aaaa0000-0000-0000-0000-000000000001', false);
 
       expect(result).to.not.be.null;
       expect(result?.name).to.equal('My download');
       expect(result?.description).to.be.null;
+    });
+  });
+
+  describe('approvedOnly', () => {
+    it('findDownloadById binds approvedOnly into the latest-version predicate', async () => {
+      const sqlStub = sinon.stub().resolves(mockQueryResult([], 0));
+      const repo = new DownloadRepository(getMockDBConnection({ sql: sqlStub }));
+
+      await repo.findDownloadById('aaaa0000-0000-0000-0000-000000000001', true);
+      await repo.findDownloadById('aaaa0000-0000-0000-0000-000000000001', false);
+
+      const statement = sqlStub.firstCall.args[0];
+      // The decision rule sits inside the LATERAL, before its ORDER BY, so "latest" is decided
+      // among approved versions.
+      expect(statement.text).to.match(/decision = 'approved'\)\s+ORDER BY create_date DESC/);
+      expect(statement.values).to.eql([true, 'aaaa0000-0000-0000-0000-000000000001']);
+      expect(sqlStub.secondCall.args[0].values).to.eql([false, 'aaaa0000-0000-0000-0000-000000000001']);
+    });
+
+    it('getDownloadsByTeamMembership binds approvedOnly into the latest-version predicate', async () => {
+      const knexStub = sinon.stub().resolves({ rowCount: 0, rows: [] } as unknown as QueryResult<any>);
+      const repo = new DownloadRepository(getMockDBConnection({ knex: knexStub }));
+
+      await repo.getDownloadsByTeamMembership(123, true);
+      await repo.getDownloadsByTeamMembership(123, false);
+
+      const approvedSql = knexStub.firstCall.args[0].toString();
+      expect(approvedSql).to.match(/\(NOT true::boolean OR decision = 'approved'\)\s+ORDER BY create_date DESC/);
+      expect(knexStub.secondCall.args[0].toString()).to.include("(NOT false::boolean OR decision = 'approved')");
     });
   });
 
@@ -236,7 +265,7 @@ describe('DownloadRepository', () => {
 
       const mockDBConnection = getMockDBConnection({ knex: async () => mockResponse });
       const repo = new DownloadRepository(mockDBConnection);
-      const result = await repo.getDownloadsByTeamMembership(123);
+      const result = await repo.getDownloadsByTeamMembership(123, false);
 
       expect(result.count).to.equal(2);
       expect(result.downloads).to.have.length(2);
@@ -251,7 +280,7 @@ describe('DownloadRepository', () => {
       const mockDBConnection = getMockDBConnection({ knex: knexStub });
 
       const repo = new DownloadRepository(mockDBConnection);
-      await repo.getDownloadsByTeamMembership(123);
+      await repo.getDownloadsByTeamMembership(123, false);
 
       expect(knexStub).to.have.been.calledOnce;
       const builtQuery = knexStub.firstCall.args[0];
@@ -270,7 +299,7 @@ describe('DownloadRepository', () => {
       const mockDBConnection = getMockDBConnection({ knex: knexStub });
 
       const repo = new DownloadRepository(mockDBConnection);
-      await repo.getDownloadsByTeamMembership(123);
+      await repo.getDownloadsByTeamMembership(123, false);
 
       const sqlText = knexStub.firstCall.args[0].toString();
       expect(sqlText).to.match(/inner join lateral/i);
@@ -290,7 +319,7 @@ describe('DownloadRepository', () => {
 
       const mockDBConnection = getMockDBConnection({ knex: async () => mockResponse });
       const repo = new DownloadRepository(mockDBConnection);
-      const result = await repo.getDownloadsByTeamMembership(123, { page: 2, limit: 10 });
+      const result = await repo.getDownloadsByTeamMembership(123, false, { page: 2, limit: 10 });
 
       expect(result.count).to.equal(5);
       expect(result.downloads).to.have.length(1);
@@ -304,7 +333,7 @@ describe('DownloadRepository', () => {
       const mockDBConnection = getMockDBConnection({ knex: knexStub });
 
       const repo = new DownloadRepository(mockDBConnection);
-      await repo.getDownloadsByTeamMembership(123, {
+      await repo.getDownloadsByTeamMembership(123, false, {
         page: 1,
         limit: 10,
         sort: 'create_date',
@@ -323,7 +352,7 @@ describe('DownloadRepository', () => {
 
       const mockDBConnection = getMockDBConnection({ knex: async () => mockResponse });
       const repo = new DownloadRepository(mockDBConnection);
-      const result = await repo.getDownloadsByTeamMembership(123);
+      const result = await repo.getDownloadsByTeamMembership(123, false);
 
       expect(result.downloads).to.eql([]);
       expect(result.count).to.equal(0);
@@ -437,59 +466,65 @@ describe('DownloadRepository', () => {
     });
   });
 
-  describe('streamFeatureBaseBySearchQueryAndType', () => {
-    it('yields batches via cursor with search subquery bindings', async () => {
-      const queryStub = sinon.stub();
+  describe('streamFeatureBaseByFeatureIds', () => {
+    const DOWNLOAD_ID = 'dddd0000-0000-0000-0000-000000000001';
+    const FEATURE_IDS = Buffer.from('feature-type-bitmap');
 
-      // DECLARE
+    it('declares a cursor over the given feature-id bitmap alone, with no feature type or version predicate', async () => {
+      // Verifies: the cursor iterates the feature type's own part of the set, so it never walks the
+      // version's whole set to filter it by type
+
+      // Step 1: Setup the DECLARE, one FETCH with data, an empty FETCH and the CLOSE
+      const queryStub = sinon.stub();
       queryStub.onCall(0).resolves({ rows: [], rowCount: 0 });
-      // FETCH with data
-      queryStub.onCall(1).resolves({
-        rows: [
-          {
-            submission_feature_id: 5,
-            uuid: 'uuid-5',
-            feature_type_name: 'observation',
-            data: { properties: {} },
-            parent_uuid: 'parent-uuid-5'
-          }
-        ],
-        rowCount: 1
-      });
-      // FETCH empty
+      const row: BaseFeatureRow = {
+        submission_feature_id: 5,
+        uuid: 'uuid-5',
+        feature_type_name: 'observation',
+        data: {},
+        parent_uuid: 'parent-uuid-5'
+      };
+      queryStub.onCall(1).resolves({ rows: [row], rowCount: 1 });
       queryStub.onCall(2).resolves({ rows: [], rowCount: 0 });
-      // CLOSE
       queryStub.onCall(3).resolves({ rows: [], rowCount: 0 });
 
+      // Step 2: Create repository with mocked connection
       const mockDBConnection = getMockDBConnection({ query: queryStub });
       const repo = new DownloadRepository(mockDBConnection);
 
-      const batches: any[][] = [];
-      for await (const batch of repo.streamFeatureBaseBySearchQueryAndType(
-        'dddd0000-0000-0000-0000-000000000001',
-        'SELECT submission_feature_id FROM search_results WHERE x = $1',
-        ['search-val'],
-        'observation'
-      )) {
+      // Step 3: Consume the stream
+      const batches: BaseFeatureRow[][] = [];
+      for await (const batch of repo.streamFeatureBaseByFeatureIds(DOWNLOAD_ID, 'observation', FEATURE_IDS, 50)) {
         batches.push(batch);
       }
 
+      // Step 4: The cursor iterates the bound bitmap (no array is built) and joins submission_feature
+      // by primary key; it reads no version row and filters by no feature type
+      const [declareSql, declareBindings] = queryStub.getCall(0).args;
+      expect(declareSql).to.include('DECLARE dl_pq_version_cursor_dddd0000_0000_0000_0000_000000000001_observation');
+      expect(declareSql).to.include('FROM rb_iterate($1::bytea::roaringbitmap)');
+      expect(declareSql).to.not.include('rb_to_array');
+      expect(declareSql).to.not.include('download_version');
+      expect(declareSql).to.not.include('ft.name =');
+      expect(declareSql).to.include('sf.submission_feature_id = version_feature.submission_feature_id');
+
+      // Step 5: The only binding is the feature type's bitmap
+      expect(declareBindings).to.deep.equal([FEATURE_IDS]);
+
+      // Step 6: The batch size drives FETCH, and the cursor is closed
+      expect(queryStub.getCall(1).args[0]).to.include('FETCH 50 FROM');
+      expect(queryStub.getCall(3).args[0]).to.include('CLOSE');
+
+      // Step 7: The fetched batch is yielded as it came from the cursor
       expect(batches).to.have.length(1);
       expect(batches[0][0]).to.have.property('submission_feature_id', 5);
-
-      // Verify DECLARE includes search SQL and feature type binding
-      const declareArgs = queryStub.getCall(0).args;
-      expect(declareArgs[0]).to.include('DECLARE');
-      expect(declareArgs[0]).to.include('submission_feature');
-      // Bindings include search value + feature type name
-      expect(declareArgs[1]).to.deep.equal(['search-val', 'observation']);
-
-      expect(queryStub.getCall(3).args[0]).to.include('CLOSE');
     });
 
     it('calls CLOSE even when FETCH throws', async () => {
-      const queryStub = sinon.stub();
+      // Verifies: a failed FETCH still closes the cursor before the error surfaces
 
+      // Step 1: DECLARE succeeds, the first FETCH rejects, CLOSE succeeds
+      const queryStub = sinon.stub();
       queryStub.onCall(0).resolves({ rows: [], rowCount: 0 });
       queryStub.onCall(1).rejects(new Error('Search cursor failure'));
       queryStub.onCall(2).resolves({ rows: [], rowCount: 0 });
@@ -497,20 +532,16 @@ describe('DownloadRepository', () => {
       const mockDBConnection = getMockDBConnection({ query: queryStub });
       const repo = new DownloadRepository(mockDBConnection);
 
+      // Step 2: Pull the first batch and capture the error
+      const stream = repo.streamFeatureBaseByFeatureIds(DOWNLOAD_ID, 'observation', FEATURE_IDS);
       try {
-        // eslint-disable-next-line @typescript-eslint/no-unused-vars
-        for await (const _batch of repo.streamFeatureBaseBySearchQueryAndType(
-          'dddd0000-0000-0000-0000-000000000001',
-          'SELECT sf_id FROM search WHERE x = $1',
-          ['val'],
-          'observation'
-        )) {
-          // should not reach here
-        }
+        await stream.next();
         expect.fail('Expected error');
       } catch (err: any) {
         expect(err.message).to.equal('Search cursor failure');
       }
+
+      // Step 3: The cursor was closed
 
       const closeCall = queryStub.getCalls().find((c) => String(c.args[0]).includes('CLOSE'));
       expect(closeCall).to.not.be.undefined;

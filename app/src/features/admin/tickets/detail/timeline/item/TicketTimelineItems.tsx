@@ -9,11 +9,13 @@ import {
   ICreateSubmissionUploadReviewRequest,
   ITicketExtended,
   SubmissionUploadReviewScope,
+  TicketDownloadVersion,
   TicketSubmissionUploadResponse
 } from 'interfaces/useTicketsApi.interface';
 import { getRelativeTimeLabel } from 'utils/date';
 import {
   CommentEvent,
+  DataReleaseEvent,
   DataRequestEvent,
   StatusEvent,
   TagEvent,
@@ -21,6 +23,7 @@ import {
   UploadEvent
 } from '../TicketTimeline.interface';
 import { TicketTimelineCommentItem } from './comment/TicketTimelineCommentItem';
+import { TicketTimelineDataReleaseItem } from './data-release/TicketTimelineDataReleaseItem';
 import { TicketTimelineDataRequestItem } from './data-request/TicketTimelineDataRequestItem';
 import { TicketTimelineStatusItem } from './status/TicketTimelineStatusItem';
 import { TicketTimelineTagItem } from './tag/TicketTimelineTagItem';
@@ -49,6 +52,11 @@ interface ITicketTimelineItemsProps {
     status: 'approved' | 'denied'
   ) => void;
   onConfirmSubmissionUploadDecisionReset: (upload: TicketSubmissionUploadResponse) => void;
+  onConfirmDownloadVersionDecisionUpdate: (
+    downloadVersion: TicketDownloadVersion,
+    decision: 'approved' | 'denied'
+  ) => void;
+  onConfirmDownloadVersionDecisionReset: (downloadVersion: TicketDownloadVersion) => void;
 }
 
 /**
@@ -72,53 +80,51 @@ export const TicketTimelineItems = (props: ITicketTimelineItemsProps) => {
     onCreateSubmissionUploadReview,
     onOpenSubmissionUploadReview,
     onConfirmSubmissionUploadDecisionUpdate,
-    onConfirmSubmissionUploadDecisionReset
+    onConfirmSubmissionUploadDecisionReset,
+    onConfirmDownloadVersionDecisionUpdate,
+    onConfirmDownloadVersionDecisionReset
   } = props;
 
   const timelineEvents: TimelineEvent[] = [
-    ...ticket.statuses.map(
-      (status): StatusEvent => ({
-        kind: 'status',
-        id: status.ticket_status_id,
-        create_date: status.create_date,
-        user_identifier: status.user_identifier,
-        status: status.status
-      })
-    ),
-    ...ticket.comments.map(
-      (comment): CommentEvent => ({
-        kind: 'comment',
-        id: comment.ticket_comment_id,
-        create_date: comment.create_date,
-        user_identifier: comment.user_identifier,
-        comment: comment.comment,
-        artifacts: comment.artifacts
-      })
-    ),
-    ...ticket.data_requests.map(
-      (dataRequest): DataRequestEvent => ({
-        kind: 'data_request',
-        id: dataRequest.data_request_id,
-        create_date: dataRequest.create_date ?? '',
-        data_request: dataRequest
-      })
-    ),
-    ...ticket.submission_uploads.map(
-      (upload): UploadEvent => ({
-        kind: 'upload',
-        id: `${upload.submission_id}-${upload.submission_upload_id}`,
-        create_date: upload.create_date,
-        upload
-      })
-    ),
-    ...tagEvents.map(
-      (tagEvent): TagEvent => ({
-        kind: 'tag',
-        id: `${tagEvent.ticket_tag_id}-${tagEvent.action}`,
-        create_date: tagEvent.event_date,
-        tag_event: tagEvent
-      })
-    )
+    ...ticket.statuses.map((status): StatusEvent => ({
+      kind: 'status',
+      id: status.ticket_status_id,
+      create_date: status.create_date,
+      user_identifier: status.user_identifier,
+      status: status.status
+    })),
+    ...ticket.comments.map((comment): CommentEvent => ({
+      kind: 'comment',
+      id: comment.ticket_comment_id,
+      create_date: comment.create_date,
+      user_identifier: comment.user_identifier,
+      comment: comment.comment,
+      artifacts: comment.artifacts
+    })),
+    ...ticket.data_requests.map((dataRequest): DataRequestEvent => ({
+      kind: 'data_request',
+      id: dataRequest.data_request_id,
+      create_date: dataRequest.create_date ?? '',
+      data_request: dataRequest
+    })),
+    ...ticket.submission_uploads.map((upload): UploadEvent => ({
+      kind: 'upload',
+      id: `${upload.submission_id}-${upload.submission_upload_id}`,
+      create_date: upload.create_date,
+      upload
+    })),
+    ...ticket.download_versions.map((downloadVersion): DataReleaseEvent => ({
+      kind: 'data_release',
+      id: downloadVersion.download_version_id,
+      create_date: downloadVersion.create_date,
+      download_version: downloadVersion
+    })),
+    ...tagEvents.map((tagEvent): TagEvent => ({
+      kind: 'tag',
+      id: `${tagEvent.ticket_tag_id}-${tagEvent.action}`,
+      create_date: tagEvent.event_date,
+      tag_event: tagEvent
+    }))
   ].toSorted((a, b) => new Date(a.create_date).getTime() - new Date(b.create_date).getTime());
 
   if (!timelineEvents.length) {
@@ -177,6 +183,26 @@ export const TicketTimelineItems = (props: ITicketTimelineItemsProps) => {
               onAccept={(upload) => onConfirmSubmissionUploadDecisionUpdate(upload, 'approved')}
               onReject={(upload) => onConfirmSubmissionUploadDecisionUpdate(upload, 'denied')}
               onResetDecision={onConfirmSubmissionUploadDecisionReset}
+            />
+          )
+        };
+
+      case 'data_release':
+        return {
+          id: item.id,
+          icon: <Icon path={TICKET_TIMELINE_ICONS.data_release} size={0.75} />,
+          children: (
+            <TicketTimelineDataReleaseItem
+              downloadVersion={item.download_version}
+              dateLabel={
+                getRelativeTimeLabel(item.create_date, {
+                  maxRelativeDays: 30,
+                  absoluteFormat: DATE_FORMAT.ShortMediumDateFormat
+                }) ?? ''
+              }
+              onApprove={(downloadVersion) => onConfirmDownloadVersionDecisionUpdate(downloadVersion, 'approved')}
+              onDeny={(downloadVersion) => onConfirmDownloadVersionDecisionUpdate(downloadVersion, 'denied')}
+              onResetDecision={onConfirmDownloadVersionDecisionReset}
             />
           )
         };

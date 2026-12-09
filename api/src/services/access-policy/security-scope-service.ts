@@ -1,7 +1,7 @@
 import { IDBConnection } from '../../database/db';
 import { normalizeFeatureUrn, parseFeatureUrn } from '../../database/urn-utils';
 import { SecurityScope } from '../../models/security-scope';
-import { publishComputeScopeAnchorsJob } from '../../queue/publisher';
+import { publishComputeScopeAnchorsJob, publishComputeScopeFeatureBitmapJob } from '../../queue/publisher';
 import { SecurityScopeRepository } from '../../repositories/authorization/security-scope-repository';
 import { TeamPolicyRepository } from '../../repositories/authorization/team-policy-repository';
 import { getLogger } from '../../utils/logger';
@@ -43,6 +43,7 @@ export class SecurityScopeService extends DBService {
    */
   static readonly dependencies = {
     publishComputeScopeAnchorsJob,
+    publishComputeScopeFeatureBitmapJob,
     computeScopeHash
   };
 
@@ -117,16 +118,20 @@ export class SecurityScopeService extends DBService {
   /**
    * Materialize the policy-wide access-cache rows for a policy's ALLOW statements.
    *
-   * Publishes one anchor-computation job per active ALLOW statement scope on the
-   * policy. Scope rows are created when statements are written and are shared
-   * across every team that links to the same policy.
+   * Clears the feature bitmap of each statement scope that no team holds, then
+   * publishes one anchor-computation job and one feature-bitmap build job per
+   * active ALLOW statement scope on the policy. A bitmap is refreshed only while
+   * its scope is held, so a scope that is picked up again grants nothing until
+   * its build has run, rather than granting from a bitmap that went out of date. Scope rows are created when
+   * statements are written and are shared across every team that links to the
+   * same policy.
    *
    * Both access gates (`policy.status='approved'`, `policy_statement.effect='ALLOW'`)
    * live in the SQL that returns the statement list. When the repository
    * returns `[]` — either gate filtered everything out — the method
    * short-circuits and returns `false` so callers can skip the team-grant step.
    * Statements are processed sequentially (not via `Promise.all`) so a
-   * publish-anchor-job failure aborts before more work is queued.
+   * publish failure of either job aborts before more work is queued.
    *
    * This is the policy-wide half of the lazy-materialization entry point.
    * Callers that also need to grant team access for this policy should invoke
@@ -140,20 +145,69 @@ export class SecurityScopeService extends DBService {
    *   had no active ALLOW statements (gate-filtered or not approved)
    */
   async materializePolicyStatementScopes(policyId: string): Promise<boolean> {
-    const statements = await this.securityScopeRepository.findActiveAllowStatementsForApprovedPolicy(policyId);
+    const materializedPolicyIds = await this.materializeStatementScopesForPolicies([policyId]);
 
-    if (statements.length === 0) {
-      return false;
+    return materializedPolicyIds.has(policyId);
+  }
+
+  /**
+   * Materialize the policy-wide access-cache rows for the ALLOW statements of several policies, in
+   * one pass: {@link materializePolicyStatementScopes} for a request that links more than one policy.
+   *
+   * The scopes of every policy are locked in a single statement, in `security_scope_id` order. A
+   * request that locked for one policy and then the next would take the rows out of that order and
+   * could deadlock with another writer of the same rows. A scope shared by two of the policies is
+   * cleared and queued once.
+   *
+   * @param policyIds UUIDs of the policies whose ALLOW statements should be materialized
+   * @returns The policies whose statement scopes were materialized: those that are approved and
+   *   have at least one active ALLOW statement
+   */
+  async materializeStatementScopesForPolicies(policyIds: string[]): Promise<Set<string>> {
+    const materializedPolicyIds = new Set<string>();
+    const scopeIds = new Set<string>();
+
+    for (const policyId of policyIds) {
+      const statements = await this.securityScopeRepository.findActiveAllowStatementsForApprovedPolicy(policyId);
+
+      if (statements.length > 0) {
+        materializedPolicyIds.add(policyId);
+      }
+
+      for (const statement of statements) {
+        scopeIds.add(statement.security_scope_id);
+      }
     }
 
-    for (const statement of statements) {
+    if (scopeIds.size === 0) {
+      return materializedPolicyIds;
+    }
+
+    // A scope no team holds has had no bitmap refresh while it was unheld. Clear its bitmap before the
+    // caller grants it, so it grants nothing until the build queued below has run.
+    // The lock and the clear are two statements: the clear re-checks for holders after the lock is held.
+    // The request waits a bounded time for the rows: a bitmap writer holds a scope's row for one batch.
+    await this.securityScopeRepository.setScopeLockTimeout();
+    const unheldScopes = await this.securityScopeRepository.lockUnheldSecurityScopesForFeatureIdsUpdate([...scopeIds]);
+
+    if (unheldScopes.length > 0) {
+      await this.securityScopeRepository.updateUnheldSecurityScopeFeatureIdsToNull(
+        unheldScopes.map((scope) => scope.security_scope_id)
+      );
+    }
+
+    for (const securityScopeId of scopeIds) {
       await SecurityScopeService.dependencies.publishComputeScopeAnchorsJob(this.connection, {
-        securityScopeId: statement.security_scope_id,
+        securityScopeId,
+        submissionId: null
+      });
+      await SecurityScopeService.dependencies.publishComputeScopeFeatureBitmapJob(this.connection, {
+        securityScopeId,
         submissionId: null
       });
     }
 
-    return true;
+    return materializedPolicyIds;
   }
 
   /**
@@ -242,14 +296,17 @@ export class SecurityScopeService extends DBService {
   }
 
   /**
-   * Find scopes matching a submission and trigger anchor recomputation.
+   * Find scopes matching a submission and trigger anchor recomputation and a feature bitmap refresh.
    *
-   * Called when security rules are applied to features in a submission.
+   * Called when a submission's feature graph is rebuilt or its security rule assignments change.
    * New secured features may become anchors for existing scopes that cover
-   * the affected submission's URN pattern. Each job is limited to the submission,
-   * so a wildcard scope does not rescan every other submission's features.
+   * the affected submission's URN pattern, and the features each scope grants in that
+   * submission may change. Each job is limited to the submission, so a wildcard scope
+   * does not rescan every other submission's features: the anchor job recomputes the
+   * submission's anchors, and the bitmap job refreshes the submission's part of the
+   * scope's `feature_ids`.
    *
-   * @param submissionId The submission whose features gained security rules
+   * @param submissionId The submission whose feature graph or security rule assignments changed
    */
   async triggerAnchorComputationForSubmission(submissionId: number): Promise<void> {
     const scopes = await this.securityScopeRepository.findScopeIdsMatchingSubmission(submissionId);
@@ -260,6 +317,10 @@ export class SecurityScopeService extends DBService {
 
     for (const scope of scopes) {
       await SecurityScopeService.dependencies.publishComputeScopeAnchorsJob(this.connection, {
+        securityScopeId: scope.security_scope_id,
+        submissionId
+      });
+      await SecurityScopeService.dependencies.publishComputeScopeFeatureBitmapJob(this.connection, {
         securityScopeId: scope.security_scope_id,
         submissionId
       });
@@ -340,5 +401,133 @@ export class SecurityScopeService extends DBService {
     submissionId: number | null
   ): Promise<AnchorBatchResult | null> {
     return this.securityScopeRepository.computeAnchorBatch(securityScopeId, urn, afterId, submissionId);
+  }
+
+  /**
+   * Lock a security scope's row for a write to its feature bitmap, until the transaction ends.
+   *
+   * The bitmap job takes this lock before it resolves the scope's URN. A request that gives the
+   * scope to a team holds the same lock from the moment it clears the bitmap until it commits, so
+   * the job waits for that commit and then resolves the URN from committed data. Resolved the other
+   * way round, a job that started inside a policy's approval would see the policy as not yet
+   * approved and skip the build, leaving the cleared bitmap NULL with no build queued.
+   *
+   * @param securityScopeId UUID of the security scope
+   */
+  async lockScopeFeatureBitmap(securityScopeId: string): Promise<void> {
+    await this.securityScopeRepository.lockSecurityScopeForFeatureIdsUpdate(securityScopeId);
+  }
+
+  /**
+   * Start a full build of a security scope's feature bitmap: give the scope an empty bitmap if it has
+   * none. The build then runs {@link buildScopeFeatureBitmapBatch} until it returns null.
+   *
+   * The caller holds the scope's row lock ({@link lockScopeFeatureBitmap}).
+   *
+   * @param securityScopeId UUID of the security scope
+   */
+  async startScopeFeatureBitmapBuild(securityScopeId: string): Promise<void> {
+    await this.securityScopeRepository.updateSecurityScopeFeatureIdsToEmptyIfNull(securityScopeId);
+  }
+
+  /**
+   * Build one keyset batch of a security scope's feature bitmap: replace the next batch of submissions'
+   * part of it with what the scope grants in them.
+   *
+   * A scope URN naming one submission has one batch, that submission; a wildcard scope pages through
+   * every submission. The scope's row is locked for this batch only, so the batch waits for any other
+   * writer of the bitmap (a refresh, a rule removal) and then works from what it committed, and a
+   * request waits behind one batch at most. A batch on unchanged data writes nothing, so a retry is safe.
+   *
+   * @param securityScopeId UUID of the security scope
+   * @param urn URN components resolved via `resolveUrnForScope`
+   * @param afterSubmissionId Keyset cursor — pass 0 to start from the beginning
+   * @returns The last submission id of the batch, or null when no submissions remain
+   */
+  async buildScopeFeatureBitmapBatch(
+    securityScopeId: string,
+    urn: SecurityScopeUrn,
+    afterSubmissionId: number
+  ): Promise<number | null> {
+    const urnSubmissionId = SecurityScopeService.getAnchorSubmissionId(urn, null);
+    let submissionIds: number[];
+
+    if (urnSubmissionId === null) {
+      const submissions = await this.securityScopeRepository.findSubmissionIdsForFeatureIdsBuild(afterSubmissionId);
+      submissionIds = submissions.map((submission) => submission.submission_id);
+    } else {
+      submissionIds = afterSubmissionId < urnSubmissionId ? [urnSubmissionId] : [];
+    }
+
+    if (submissionIds.length === 0) {
+      return null;
+    }
+
+    await this.securityScopeRepository.lockSecurityScopeForFeatureIdsUpdate(securityScopeId);
+    await this.securityScopeRepository.updateSecurityScopeFeatureIdsForSubmissions(securityScopeId, urn, submissionIds);
+
+    return submissionIds[submissionIds.length - 1];
+  }
+
+  /**
+   * Refresh one submission's part of a security scope's feature bitmap, leaving the ids of every
+   * other submission as they are.
+   *
+   * The scope's row is locked first, so the refresh waits for any other writer of the bitmap (a full
+   * build's batch, another refresh) and then works from what it committed. A bitmap that was never
+   * built stays NULL, and an unchanged bitmap is not rewritten, so a retry is safe.
+   *
+   * @param securityScopeId UUID of the security scope
+   * @param urn URN components resolved via `resolveUrnForScope`
+   * @param submissionId Submission whose ids are replaced in the bitmap
+   */
+  async refreshScopeFeatureBitmapForSubmission(
+    securityScopeId: string,
+    urn: SecurityScopeUrn,
+    submissionId: number
+  ): Promise<void> {
+    await this.securityScopeRepository.lockSecurityScopeForFeatureIdsUpdate(securityScopeId);
+    await this.securityScopeRepository.updateSecurityScopeFeatureIdsForSubmissions(securityScopeId, urn, [
+      submissionId
+    ]);
+  }
+
+  /**
+   * Remove a submission's ids from the feature bitmap of every security scope whose URN matches it,
+   * then queue the recomputation that adds back what each scope still grants.
+   *
+   * Called in the transaction that removes rule assignments, after the rows are deleted, so no bitmap
+   * keeps granting a feature that was covered only through a removed rule once the removal commits.
+   * Every matching scope is cleared, with or without a linked team.
+   *
+   * The matching rows are locked first, so the clear waits for any other writer of those bitmaps (a
+   * full build's batch, a refresh) and then works from what it committed. A scope committed while a lock
+   * pass was waiting is not seen by that pass, so the pass is repeated until it locks nothing new.
+   *
+   * @param submissionId The submission whose rule assignments were removed
+   */
+  async revokeSubmissionFromScopeFeatureBitmaps(submissionId: number): Promise<void> {
+    const lockedScopeIds = new Set<string>();
+    let lockedNewScope = true;
+
+    // The request waits a bounded time for the rows: a bitmap writer holds a scope's row for one batch.
+    await this.securityScopeRepository.setScopeLockTimeout();
+
+    while (lockedNewScope) {
+      const scopes = await this.securityScopeRepository.lockSecurityScopesForSubmissionFeatureIdsUpdate(submissionId);
+
+      lockedNewScope = scopes.some((scope) => !lockedScopeIds.has(scope.security_scope_id));
+
+      for (const scope of scopes) {
+        lockedScopeIds.add(scope.security_scope_id);
+      }
+    }
+
+    // No matching scope means no bitmap to clear, so the scan of the submission's features is skipped.
+    if (lockedScopeIds.size > 0) {
+      await this.securityScopeRepository.updateSecurityScopeFeatureIdsWithoutSubmission(submissionId);
+    }
+
+    await this.triggerAnchorComputationForSubmission(submissionId);
   }
 }

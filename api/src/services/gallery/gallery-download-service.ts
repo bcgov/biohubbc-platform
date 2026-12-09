@@ -58,7 +58,8 @@ export class GalleryDownloadService extends DBService {
   async addDownloadToGallery(galleryId: number, downloadId: string, sort?: number | null): Promise<void> {
     await this.galleryRepository.getGalleryById(galleryId);
 
-    await this.downloadRepository.getDownloadById(downloadId);
+    // An existence check on a system-admin-only route, so it does not depend on a version's decision.
+    await this.downloadRepository.getDownloadById(downloadId, false);
 
     if (await this.galleryDownloadRepository.galleryDownloadExists(galleryId, downloadId)) {
       throw new HTTP409('Download already exists in this gallery');

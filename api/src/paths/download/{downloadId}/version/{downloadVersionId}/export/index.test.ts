@@ -187,8 +187,9 @@ describe('paths/download/{downloadId}/version/{downloadVersionId}/export/index',
     const versionStub = sinon
       .stub(DownloadService.prototype, 'getDownloadVersion')
       .resolves(createMockDownloadVersionStatusRecord({ download_id: DOWNLOAD_ID, download_version_id: VERSION_ID }));
-    const listStub = sinon.stub(DownloadExportService.prototype, 'listDownloadVersionExports').resolves(rows);
-    const countStub = sinon.stub(DownloadExportService.prototype, 'listDownloadVersionExportsCount').resolves(1);
+    const listStub = sinon
+      .stub(DownloadExportService.prototype, 'listDownloadVersionExports')
+      .resolves({ exports: rows, count: 1 });
     const { mockReq, mockRes, mockNext } = getRequestHandlerMocks();
     mockReq.keycloak_token = 'token';
     mockReq.params = { downloadId: DOWNLOAD_ID, downloadVersionId: VERSION_ID };
@@ -202,7 +203,6 @@ describe('paths/download/{downloadId}/version/{downloadVersionId}/export/index',
       { page: 1, limit: 10, sort: undefined, order: undefined },
       VERSION_ID
     );
-    expect(countStub).to.have.been.calledOnceWith(DOWNLOAD_ID, VERSION_ID);
     expect(mockRes.statusValue).to.equal(200);
     expect(mockRes.jsonValue.exports).to.eql(rows);
   });

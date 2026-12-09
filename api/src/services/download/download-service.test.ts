@@ -12,6 +12,8 @@ import {
 import { DOWNLOAD_NAME_MAX_LENGTH } from '../../constants/download';
 import { HTTP400, HTTP403, HTTP404, HTTP409 } from '../../errors/http-error';
 import { CreateDownload } from '../../models/download';
+import { DownloadStatusEnum } from '../../models/download-status';
+import { DownloadVersionFeature } from '../../models/download-version';
 import { ExpressionTree } from '../../models/expression-tree';
 import { DownloadRepository } from '../../repositories/download/download-repository';
 import { DownloadVersionExportRepository } from '../../repositories/download/download-version-export-repository';
@@ -20,18 +22,26 @@ import { TeamService } from '../access-policy/team-service';
 import { ExpressionTreeService } from '../expression-tree-service';
 import { ObjectStorageService } from '../object-storage/object-storage-service';
 import { SubmissionService } from '../submission-service';
+import { UserService } from '../user-service';
 import { DownloadPolicyService } from './download-policy-service';
 import { DownloadService, groupExportsByDownloadId } from './download-service';
 
 chai.use(sinonChai);
 
 describe('DownloadService', () => {
+  // The caller's role, as every read sees it. A non-admin unless a test says otherwise.
+  let isSystemAdministratorStub: sinon.SinonStub<[], Promise<boolean>>;
+
+  beforeEach(() => {
+    isSystemAdministratorStub = sinon.stub(UserService.prototype, 'isSystemAdministrator').resolves(false);
+  });
+
   afterEach(() => {
     sinon.restore();
   });
 
   describe('findDownloadById', () => {
-    it('delegates to repository', async () => {
+    it('reads the download at its newest approved version for a non-admin', async () => {
       const mockDBConnection = getMockDBConnection();
       const service = new DownloadService(mockDBConnection);
 
@@ -39,39 +49,88 @@ describe('DownloadService', () => {
 
       const result = await service.findDownloadById('aaaa0000-0000-0000-0000-000000000001');
 
-      expect(stub).to.have.been.calledOnceWith('aaaa0000-0000-0000-0000-000000000001');
+      expect(stub).to.have.been.calledOnceWithExactly('aaaa0000-0000-0000-0000-000000000001', true);
       expect(result).to.be.null;
+    });
+
+    it('reads the download at its newest version of any decision for a system admin', async () => {
+      isSystemAdministratorStub.resolves(true);
+      const service = new DownloadService(getMockDBConnection());
+      const download = createMockDownloadRecord();
+
+      const stub = sinon.stub(DownloadRepository.prototype, 'findDownloadById').resolves(download);
+
+      const result = await service.findDownloadById(download.download_id);
+
+      expect(stub).to.have.been.calledOnceWithExactly(download.download_id, false);
+      expect(result).to.eql(download);
     });
   });
 
   describe('listDownloadVersions', () => {
-    it('lists versions without applying route-level authorization', async () => {
-      const mockDBConnection = getMockDBConnection();
-      const service = new DownloadService(mockDBConnection);
-      const downloadId = 'aaaa0000-0000-0000-0000-000000000001';
+    const downloadId = 'aaaa0000-0000-0000-0000-000000000001';
+
+    it('returns the page and the count without applying route-level authorization', async () => {
+      const service = new DownloadService(getMockDBConnection());
       const rows = [createMockDownloadVersionStatusRecord({ download_id: downloadId })];
 
       const listStub = sinon.stub(DownloadVersionRepository.prototype, 'listDownloadVersions').resolves(rows);
+      const countStub = sinon.stub(DownloadVersionRepository.prototype, 'listDownloadVersionsCount').resolves(3);
 
       const result = await service.listDownloadVersions(downloadId, { page: 1, limit: 10 });
 
-      expect(listStub).to.have.been.calledOnceWith(downloadId, { page: 1, limit: 10 });
-      expect(result).to.eql(rows);
+      expect(listStub).to.have.been.calledOnceWithExactly(downloadId, true, { page: 1, limit: 10 });
+      expect(countStub).to.have.been.calledOnceWithExactly(downloadId, true);
+      expect(result).to.eql({ versions: rows, count: 3 });
+    });
+
+    it('lists and counts versions of every decision for a system admin', async () => {
+      isSystemAdministratorStub.resolves(true);
+      const service = new DownloadService(getMockDBConnection());
+
+      const listStub = sinon.stub(DownloadVersionRepository.prototype, 'listDownloadVersions').resolves([]);
+      const countStub = sinon.stub(DownloadVersionRepository.prototype, 'listDownloadVersionsCount').resolves(4);
+
+      const result = await service.listDownloadVersions(downloadId);
+
+      expect(listStub).to.have.been.calledOnceWithExactly(downloadId, false, undefined);
+      expect(countStub).to.have.been.calledOnceWithExactly(downloadId, false);
+      expect(result.count).to.equal(4);
+    });
+
+    it('looks the caller up once for the page and the count', async () => {
+      sinon.stub(DownloadVersionRepository.prototype, 'listDownloadVersions').resolves([]);
+      sinon.stub(DownloadVersionRepository.prototype, 'listDownloadVersionsCount').resolves(0);
+
+      await new DownloadService(getMockDBConnection()).listDownloadVersions(downloadId);
+
+      expect(isSystemAdministratorStub).to.have.been.calledOnce;
     });
   });
 
-  describe('listDownloadVersionsCount', () => {
-    it('counts versions without applying route-level authorization', async () => {
-      const mockDBConnection = getMockDBConnection();
-      const service = new DownloadService(mockDBConnection);
-      const downloadId = 'aaaa0000-0000-0000-0000-000000000001';
+  describe('findDownloadVersionsByTicketId', () => {
+    it('returns the repository rows for the ticket without reading the caller role', async () => {
+      // Verifies: a plain delegate; who receives releases is the calling service's rule
+      const service = new DownloadService(getMockDBConnection());
+      const ticketId = 'eeee0000-0000-0000-0000-000000000001';
+      const rows = [
+        {
+          download_version_id: 'dddd0000-0000-0000-0000-000000000001',
+          download_id: 'aaaa0000-0000-0000-0000-000000000001',
+          name: 'Moose telemetry',
+          status: DownloadStatusEnum.READY,
+          decision: 'pending' as const,
+          create_date: '2026-11-30T00:00:00.000Z',
+          feature_type_counts: [{ feature_type_name: 'animal', feature_count: 12 }]
+        }
+      ];
+      const findStub = sinon.stub(DownloadVersionRepository.prototype, 'findDownloadVersionsByTicketId').resolves(rows);
 
-      const countStub = sinon.stub(DownloadVersionRepository.prototype, 'listDownloadVersionsCount').resolves(3);
+      const result = await service.findDownloadVersionsByTicketId(ticketId);
 
-      const result = await service.listDownloadVersionsCount(downloadId);
-
-      expect(countStub).to.have.been.calledOnceWith(downloadId);
-      expect(result).to.equal(3);
+      expect(findStub).to.have.been.calledOnceWithExactly(ticketId);
+      expect(result).to.equal(rows);
+      expect(isSystemAdministratorStub).to.not.have.been.called;
     });
   });
 
@@ -101,6 +160,226 @@ describe('DownloadService', () => {
         expect(error).to.be.instanceOf(HTTP404);
       }
     });
+
+    it('returns an approved version without reading the caller role', async () => {
+      const service = new DownloadService(getMockDBConnection());
+      const downloadId = 'aaaa0000-0000-0000-0000-000000000001';
+      const version = createMockDownloadVersionStatusRecord({ download_id: downloadId, decision: 'approved' });
+      sinon.stub(DownloadVersionRepository.prototype, 'getDownloadVersion').resolves(version);
+
+      expect(await service.getDownloadVersion(downloadId, version.download_version_id)).to.eql(version);
+      expect(isSystemAdministratorStub).not.to.have.been.called;
+    });
+
+    for (const decision of ['pending', 'denied'] as const) {
+      it(`returns 404 for a ${decision} version when the caller is not a system admin`, async () => {
+        const service = new DownloadService(getMockDBConnection());
+        const downloadId = 'aaaa0000-0000-0000-0000-000000000001';
+        const version = createMockDownloadVersionStatusRecord({ download_id: downloadId, decision });
+        sinon.stub(DownloadVersionRepository.prototype, 'getDownloadVersion').resolves(version);
+
+        try {
+          await service.getDownloadVersion(downloadId, version.download_version_id);
+          expect.fail();
+        } catch (error) {
+          expect(error).to.be.instanceOf(HTTP404);
+        }
+      });
+
+      it(`returns a ${decision} version to a system admin`, async () => {
+        isSystemAdministratorStub.resolves(true);
+        const service = new DownloadService(getMockDBConnection());
+        const downloadId = 'aaaa0000-0000-0000-0000-000000000001';
+        const version = createMockDownloadVersionStatusRecord({ download_id: downloadId, decision });
+        sinon.stub(DownloadVersionRepository.prototype, 'getDownloadVersion').resolves(version);
+
+        expect(await service.getDownloadVersion(downloadId, version.download_version_id)).to.eql(version);
+      });
+    }
+  });
+
+  describe('updateDownloadVersionDecision', () => {
+    const downloadId = 'aaaa0000-0000-0000-0000-000000000001';
+    const versionId = 'dddd0000-0000-0000-0000-000000000001';
+
+    const stubLockedVersion = (overrides: Parameters<typeof createMockDownloadVersionStatusRecord>[0]) =>
+      sinon.stub(DownloadVersionRepository.prototype, 'getDownloadVersionWithLock').resolves(
+        createMockDownloadVersionStatusRecord({
+          download_version_id: versionId,
+          download_id: downloadId,
+          ...overrides
+        })
+      );
+
+    it('locks the version, then writes a decision that differs from the stored one', async () => {
+      const lockStub = stubLockedVersion({ decision: 'pending' });
+      const updateStub = sinon
+        .stub(DownloadVersionRepository.prototype, 'updateDownloadVersionDecision')
+        .resolves({ download_version_id: versionId, decision: 'approved' });
+
+      const result = await new DownloadService(getMockDBConnection()).updateDownloadVersionDecision(
+        downloadId,
+        versionId,
+        'approved'
+      );
+
+      expect(result).to.eql({ download_version_id: versionId, decision: 'approved' });
+      expect(lockStub).to.have.been.calledOnceWithExactly(versionId);
+      expect(updateStub).to.have.been.calledOnceWithExactly(versionId, 'approved');
+      expect(lockStub).to.have.been.calledBefore(updateStub);
+    });
+
+    it('returns the stored decision without writing when it already equals the requested one', async () => {
+      stubLockedVersion({ decision: 'denied' });
+      const updateStub = sinon.stub(DownloadVersionRepository.prototype, 'updateDownloadVersionDecision');
+
+      const result = await new DownloadService(getMockDBConnection()).updateDownloadVersionDecision(
+        downloadId,
+        versionId,
+        'denied'
+      );
+
+      expect(result).to.eql({ download_version_id: versionId, decision: 'denied' });
+      expect(updateStub).not.to.have.been.called;
+    });
+
+    it('returns 404 and writes nothing when the version belongs to another download', async () => {
+      stubLockedVersion({ download_id: 'aaaa0000-0000-0000-0000-000000000002', decision: 'pending' });
+      const updateStub = sinon.stub(DownloadVersionRepository.prototype, 'updateDownloadVersionDecision');
+
+      try {
+        await new DownloadService(getMockDBConnection()).updateDownloadVersionDecision(
+          downloadId,
+          versionId,
+          'approved'
+        );
+        expect.fail();
+      } catch (error) {
+        expect(error).to.be.instanceOf(HTTP404);
+      }
+
+      expect(updateStub).not.to.have.been.called;
+    });
+
+    it('decides a version with no ticket, and publishes no build job', async () => {
+      stubLockedVersion({ decision: 'approved' });
+      sinon
+        .stub(DownloadVersionRepository.prototype, 'updateDownloadVersionDecision')
+        .resolves({ download_version_id: versionId, decision: 'denied' });
+      const publishStub = sinon.stub(DownloadService.dependencies, 'publishProcessDownloadJob');
+
+      const result = await new DownloadService(getMockDBConnection()).updateDownloadVersionDecision(
+        downloadId,
+        versionId,
+        'denied'
+      );
+
+      expect(result.decision).to.equal('denied');
+      expect(publishStub).not.to.have.been.called;
+    });
+  });
+
+  describe('listDownloadVersionFeatures', () => {
+    const downloadId = 'aaaa0000-0000-0000-0000-000000000001';
+    const versionId = 'dddd0000-0000-0000-0000-000000000001';
+    const pagination = { page: 2, limit: 5 };
+    const feature: DownloadVersionFeature = {
+      submission_feature_id: 7,
+      uuid: 'ffff0000-0000-0000-0000-000000000007',
+      submission_id: 3,
+      feature_type_name: 'observation'
+    };
+
+    const stubVersion = (status: DownloadStatusEnum, featureCount: number | null = null) =>
+      sinon.stub(DownloadVersionRepository.prototype, 'getDownloadVersion').resolves(
+        createMockDownloadVersionStatusRecord({
+          download_id: downloadId,
+          download_version_id: versionId,
+          status,
+          feature_count: featureCount
+        })
+      );
+
+    it('refuses a version that is not ready with HTTP409 before reading its feature set', async () => {
+      // Verifies: only a ready version is listed; a processing version may hold a set that has no files yet
+
+      // Step 1: Stub a processing version and the stored-set check
+      stubVersion(DownloadStatusEnum.PROCESSING);
+      const hasSetStub = sinon.stub(DownloadVersionRepository.prototype, 'hasDownloadVersionFeatureSet').resolves(true);
+      const service = new DownloadService(getMockDBConnection());
+
+      // Step 2: Call the list and capture the error
+      let caught: unknown;
+      try {
+        await service.listDownloadVersionFeatures(downloadId, versionId, pagination);
+      } catch (error) {
+        caught = error;
+      }
+
+      // Step 3: HTTP409, and the set was never read
+      expect(caught).to.be.instanceOf(HTTP409);
+      expect(hasSetStub).not.to.have.been.called;
+    });
+
+    it("lists a page of the stored set with the version's feature_count as count", async () => {
+      // Verifies: the list is cut from the stored set, and the count is the version's feature_count
+      // (the set's size, written by the build), not the page's length
+
+      // Step 1: Stub a ready version of 11 features with a stored set
+      stubVersion(DownloadStatusEnum.READY, 11);
+      sinon.stub(DownloadVersionRepository.prototype, 'hasDownloadVersionFeatureSet').resolves(true);
+      const listStub = sinon
+        .stub(DownloadVersionRepository.prototype, 'listDownloadVersionFeatures')
+        .resolves([feature]);
+      const service = new DownloadService(getMockDBConnection());
+
+      // Step 2: Call the list
+      const result = await service.listDownloadVersionFeatures(downloadId, versionId, pagination);
+
+      // Step 3: The page was read by version id with the caller's pagination
+      expect(listStub).to.have.been.calledOnceWith(versionId, pagination);
+
+      // Step 4: The count is the version's feature_count, not the page's length
+      expect(result).to.eql({ features: [feature], count: 11 });
+    });
+
+    it('treats an empty stored set as an empty list, not as a version with no set', async () => {
+      // Verifies: an empty stored set is listed, not refused (only a missing set is refused)
+
+      // Step 1: Stub a ready version whose stored set is empty
+      stubVersion(DownloadStatusEnum.READY, 0);
+      sinon.stub(DownloadVersionRepository.prototype, 'hasDownloadVersionFeatureSet').resolves(true);
+      sinon.stub(DownloadVersionRepository.prototype, 'listDownloadVersionFeatures').resolves([]);
+      const service = new DownloadService(getMockDBConnection());
+
+      // Step 2: Call the list
+      const result = await service.listDownloadVersionFeatures(downloadId, versionId, pagination);
+
+      // Step 3: An empty page with a count of 0
+      expect(result).to.eql({ features: [], count: 0 });
+    });
+
+    it('refuses a version with no stored set with HTTP409 and lists nothing', async () => {
+      // Verifies: a version built before the set was stored has no feature list (AC5: no backfill)
+
+      // Step 1: Stub a ready version with no stored set
+      stubVersion(DownloadStatusEnum.READY, 2);
+      sinon.stub(DownloadVersionRepository.prototype, 'hasDownloadVersionFeatureSet').resolves(false);
+      const listStub = sinon.stub(DownloadVersionRepository.prototype, 'listDownloadVersionFeatures');
+      const service = new DownloadService(getMockDBConnection());
+
+      // Step 2: Call the list and capture the error
+      let caught: unknown;
+      try {
+        await service.listDownloadVersionFeatures(downloadId, versionId, pagination);
+      } catch (error) {
+        caught = error;
+      }
+
+      // Step 3: HTTP409, and no page was read
+      expect(caught).to.be.instanceOf(HTTP409);
+      expect(listStub).not.to.have.been.called;
+    });
   });
 
   describe('getDownloadsByTeamMembership', () => {
@@ -117,7 +396,7 @@ describe('DownloadService', () => {
 
       const result = await service.getDownloadsByTeamMembership(42);
 
-      expect(listStub).to.have.been.calledOnceWith(42);
+      expect(listStub).to.have.been.calledOnceWithExactly(42, true, undefined);
       expect(exportsStub).not.to.have.been.called;
       expect(result).to.deep.equal({ downloads: [], count: 0 });
     });
@@ -190,7 +469,24 @@ describe('DownloadService', () => {
 
       await service.getDownloadsByTeamMembership(42);
 
-      expect(exportsStub).to.have.been.calledOnceWith(ids);
+      expect(exportsStub).to.have.been.calledOnceWithExactly(ids, true);
+    });
+
+    it('lists downloads and exports of every decision for a system admin', async () => {
+      isSystemAdministratorStub.resolves(true);
+      const service = new DownloadService(getMockDBConnection());
+
+      const listStub = sinon
+        .stub(DownloadRepository.prototype, 'getDownloadsByTeamMembership')
+        .resolves({ downloads: [createMockDownloadRecord({ download_id: 'one' })], count: 1 });
+      const exportsStub = sinon
+        .stub(DownloadVersionExportRepository.prototype, 'listDownloadVersionExportsByDownloadIds')
+        .resolves([]);
+
+      await service.getDownloadsByTeamMembership(42, { page: 1, limit: 10 });
+
+      expect(listStub).to.have.been.calledOnceWithExactly(42, false, { page: 1, limit: 10 });
+      expect(exportsStub).to.have.been.calledOnceWithExactly(['one'], false);
     });
   });
 
@@ -362,7 +658,7 @@ describe('DownloadService', () => {
       await service.createDownloadRequest(basePayload());
 
       // Step 5: Exactly one version is created, off the download_id returned by createDownload.
-      expect(createVersionStub).to.have.been.calledOnceWith('download-uuid-1');
+      expect(createVersionStub).to.have.been.calledOnceWithExactly('download-uuid-1', null, 'approved');
 
       // Step 6: The worker job is enqueued with the new version id — no pointer write.
       expect(publishStub).to.have.been.calledOnce;
@@ -526,9 +822,9 @@ describe('DownloadService', () => {
         jobId: 'job-1'
       });
 
-      await service.rerunDownload(DOWNLOAD_ID);
+      await service.rerunDownload(DOWNLOAD_ID, null, 'approved');
 
-      expect(createVersionStub).to.have.been.calledOnceWith(DOWNLOAD_ID);
+      expect(createVersionStub).to.have.been.calledOnceWithExactly(DOWNLOAD_ID, null, 'approved');
       expect(publishStub).to.have.been.calledOnceWith(mockDBConnection, { downloadVersionId: 'ver-1' });
     });
 
@@ -544,7 +840,7 @@ describe('DownloadService', () => {
         jobId: 'job-1'
       });
 
-      await service.rerunDownload(DOWNLOAD_ID);
+      await service.rerunDownload(DOWNLOAD_ID, null, 'approved');
 
       expect(createVersionStub).to.have.been.calledBefore(publishStub);
     });
@@ -559,7 +855,7 @@ describe('DownloadService', () => {
       const publishStub = sinon.stub(DownloadService.dependencies, 'publishProcessDownloadJob');
 
       try {
-        await service.rerunDownload(DOWNLOAD_ID);
+        await service.rerunDownload(DOWNLOAD_ID, null, 'approved');
         expect.fail();
       } catch (error) {
         expect((error as Error).message).to.equal('version creation failed');
@@ -578,7 +874,7 @@ describe('DownloadService', () => {
         jobId: 'job-1'
       });
 
-      const result = await service.rerunDownload(DOWNLOAD_ID);
+      const result = await service.rerunDownload(DOWNLOAD_ID, null, 'approved');
 
       expect(result).to.eql(mockVersion);
     });
@@ -598,6 +894,21 @@ describe('DownloadService', () => {
   });
 
   describe('getAuthorizedDownload', () => {
+    it('uses the admin flag it is given and does not look the caller up again', async () => {
+      const service = new DownloadService(getMockDBConnection());
+      const mockDownload = createMockDownloadRecord();
+      const claimedStub = sinon.stub(DownloadRepository.prototype, 'isDownloadClaimedByTeam').resolves(true);
+      const findStub = sinon.stub(DownloadRepository.prototype, 'findDownloadById').resolves(mockDownload);
+
+      const result = await service.getAuthorizedDownload(mockDownload.download_id, 99, true);
+
+      expect(result).to.eql(mockDownload);
+      expect(isSystemAdministratorStub).not.to.have.been.called;
+      // A system admin skips the team check and reads the newest version of any decision.
+      expect(claimedStub).not.to.have.been.called;
+      expect(findStub).to.have.been.calledOnceWithExactly(mockDownload.download_id, false);
+    });
+
     it('returns download when anonymous (no teams)', async () => {
       const mockDBConnection = getMockDBConnection();
       const service = new DownloadService(mockDBConnection);
@@ -630,9 +941,85 @@ describe('DownloadService', () => {
       const service = new DownloadService(mockDBConnection);
 
       sinon.stub(DownloadRepository.prototype, 'findDownloadById').resolves(null);
+      sinon.stub(DownloadRepository.prototype, 'isDownloadClaimedByTeam').resolves(false);
 
       try {
         await service.getAuthorizedDownload('nonexistent', null);
+        expect.fail();
+      } catch (error) {
+        expect(error).to.be.instanceOf(HTTP404);
+      }
+    });
+
+    it('reads the download at its newest approved version for a team member', async () => {
+      const service = new DownloadService(getMockDBConnection());
+      const mockDownload = createMockDownloadRecord();
+
+      const findStub = sinon.stub(DownloadRepository.prototype, 'findDownloadById').resolves(mockDownload);
+      sinon.stub(DownloadRepository.prototype, 'isDownloadClaimedByTeam').resolves(true);
+      sinon.stub(DownloadRepository.prototype, 'isUserAuthorizedForDownload').resolves(true);
+
+      await service.getAuthorizedDownload(mockDownload.download_id, 42);
+
+      expect(findStub).to.have.been.calledOnceWithExactly(mockDownload.download_id, true);
+    });
+
+    it('throws HTTP404 for a team member when the download has no approved version', async () => {
+      const service = new DownloadService(getMockDBConnection());
+
+      sinon.stub(DownloadRepository.prototype, 'findDownloadById').resolves(null);
+      sinon.stub(DownloadRepository.prototype, 'isDownloadClaimedByTeam').resolves(true);
+      sinon.stub(DownloadRepository.prototype, 'isUserAuthorizedForDownload').resolves(true);
+
+      try {
+        await service.getAuthorizedDownload('aaaa0000-0000-0000-0000-000000000042', 42);
+        expect.fail();
+      } catch (error) {
+        expect(error).to.be.instanceOf(HTTP404);
+      }
+    });
+
+    it('refuses a non-member with HTTP403 before reading the download, whatever its versions', async () => {
+      const service = new DownloadService(getMockDBConnection());
+
+      const findStub = sinon.stub(DownloadRepository.prototype, 'findDownloadById').resolves(null);
+      sinon.stub(DownloadRepository.prototype, 'isDownloadClaimedByTeam').resolves(true);
+      sinon.stub(DownloadRepository.prototype, 'isUserAuthorizedForDownload').resolves(false);
+
+      try {
+        await service.getAuthorizedDownload('aaaa0000-0000-0000-0000-000000000042', 99);
+        expect.fail();
+      } catch (error) {
+        expect(error).to.be.instanceOf(HTTP403);
+      }
+      expect(findStub).not.to.have.been.called;
+    });
+
+    it('returns the download to a system admin without the team check, at its newest version of any decision', async () => {
+      isSystemAdministratorStub.resolves(true);
+      const service = new DownloadService(getMockDBConnection());
+      const mockDownload = createMockDownloadRecord();
+
+      const findStub = sinon.stub(DownloadRepository.prototype, 'findDownloadById').resolves(mockDownload);
+      const claimedStub = sinon.stub(DownloadRepository.prototype, 'isDownloadClaimedByTeam');
+      const membershipStub = sinon.stub(DownloadRepository.prototype, 'isUserAuthorizedForDownload');
+
+      const result = await service.getAuthorizedDownload(mockDownload.download_id, 99);
+
+      expect(result).to.eql(mockDownload);
+      expect(findStub).to.have.been.calledOnceWithExactly(mockDownload.download_id, false);
+      expect(claimedStub).not.to.have.been.called;
+      expect(membershipStub).not.to.have.been.called;
+    });
+
+    it('throws HTTP404 for a system admin when the download does not exist', async () => {
+      isSystemAdministratorStub.resolves(true);
+      const service = new DownloadService(getMockDBConnection());
+
+      sinon.stub(DownloadRepository.prototype, 'findDownloadById').resolves(null);
+
+      try {
+        await service.getAuthorizedDownload('nonexistent', 99);
         expect.fail();
       } catch (error) {
         expect(error).to.be.instanceOf(HTTP404);
@@ -712,6 +1099,19 @@ describe('DownloadService', () => {
       expect(membershipStub).not.to.have.been.called;
     });
 
+    it('finds the download whatever its versions are decided as, without reading the caller role', async () => {
+      const findStub = sinon
+        .stub(DownloadRepository.prototype, 'findDownloadById')
+        .resolves(createMockDownloadRecord());
+      sinon.stub(DownloadRepository.prototype, 'isDownloadClaimedByTeam').resolves(false);
+      const service = new DownloadService(getMockDBConnection());
+
+      await service.isUserAuthorizedForDownload('aaaa0000-0000-0000-0000-000000000001', null);
+
+      expect(findStub).to.have.been.calledOnceWithExactly('aaaa0000-0000-0000-0000-000000000001', false);
+      expect(isSystemAdministratorStub).not.to.have.been.called;
+    });
+
     it('returns the repository membership result for an authenticated request to a claimed download', async () => {
       const mockDBConnection = getMockDBConnection();
       sinon.stub(DownloadRepository.prototype, 'findDownloadById').resolves(createMockDownloadRecord());
@@ -752,11 +1152,15 @@ describe('DownloadService', () => {
       const mockDBConnection = getMockDBConnection();
       const service = new DownloadService(mockDBConnection);
 
-      sinon.stub(DownloadRepository.prototype, 'findDownloadById').resolves(createMockDownloadRecord());
+      const findStub = sinon
+        .stub(DownloadRepository.prototype, 'findDownloadById')
+        .resolves(createMockDownloadRecord());
       sinon.stub(DownloadRepository.prototype, 'isDownloadClaimedByTeam').resolves(false);
       const linkStub = sinon.stub(service, 'linkDownloadToNewTeam').resolves();
 
       await service.claimDownload('aaaa0000-0000-0000-0000-000000000042', 42);
+
+      expect(findStub).to.have.been.calledOnceWithExactly('aaaa0000-0000-0000-0000-000000000042', true);
 
       expect(linkStub).to.have.been.calledOnceWith(
         'aaaa0000-0000-0000-0000-000000000042',

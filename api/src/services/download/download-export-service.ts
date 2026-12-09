@@ -24,6 +24,7 @@ import { parseExportPartKey, parseFeatureTypeFromParquetKey } from '../../utils/
 import { ApiPaginationOptions } from '../../zod-schema/pagination';
 import { DBService } from '../db-service';
 import { BucketType, ObjectStorageService } from '../object-storage/object-storage-service';
+import { UserService } from '../user-service';
 import { DownloadExportPipelineService } from './download-export-pipeline-service';
 import { DownloadService } from './download-service';
 
@@ -55,6 +56,7 @@ export class DownloadExportService extends DBService {
   downloadVersionExportRepository: DownloadVersionExportRepository;
   downloadExportPipelineService: DownloadExportPipelineService;
   downloadVersionRepository: DownloadVersionRepository;
+  userService: UserService;
 
   /**
    * Mutable dependency bag used by tests to avoid stubbing module namespace exports under ESM.
@@ -75,6 +77,7 @@ export class DownloadExportService extends DBService {
     this.downloadVersionExportRepository = new DownloadVersionExportRepository(connection);
     this.downloadExportPipelineService = new DownloadExportPipelineService(connection);
     this.downloadVersionRepository = new DownloadVersionRepository(connection);
+    this.userService = new UserService(connection);
   }
 
   /**
@@ -342,30 +345,33 @@ export class DownloadExportService extends DBService {
   }
 
   /**
-   * List exports for a download, newest first, with `part_count` per row.
+   * List one page of a download's exports, newest first, with `part_count` per row, and count all
+   * of them. Anyone but a system admin gets the exports of approved versions only; the caller is
+   * looked up once for the page and the count.
    *
    * @param {string} downloadId - The parent download ID.
    * @param {ApiPaginationOptions} [pagination] - Optional pagination and sorting parameters.
    * @param {string} [downloadVersionId] - Optional version ID used to scope the collection.
-   * @return {Promise<DownloadVersionExportListRow[]>} The matching export rows.
+   * @return {Promise<{ exports: DownloadVersionExportListRow[]; count: number }>} The page and the total.
    */
   async listDownloadVersionExports(
     downloadId: string,
     pagination?: ApiPaginationOptions,
     downloadVersionId?: string
-  ): Promise<DownloadVersionExportListRow[]> {
-    return this.downloadVersionExportRepository.listDownloadVersionExports(downloadId, pagination, downloadVersionId);
-  }
+  ): Promise<{ exports: DownloadVersionExportListRow[]; count: number }> {
+    const approvedOnly = !(await this.userService.isSystemAdministrator());
 
-  /**
-   * Count exports for a download.
-   *
-   * @param {string} downloadId - The parent download ID.
-   * @param {string} [downloadVersionId] - Optional version ID used to scope the count.
-   * @return {Promise<number>} The number of matching exports.
-   */
-  async listDownloadVersionExportsCount(downloadId: string, downloadVersionId?: string): Promise<number> {
-    return this.downloadVersionExportRepository.listDownloadVersionExportsCount(downloadId, downloadVersionId);
+    const [exports, count] = await Promise.all([
+      this.downloadVersionExportRepository.listDownloadVersionExports(
+        downloadId,
+        approvedOnly,
+        pagination,
+        downloadVersionId
+      ),
+      this.downloadVersionExportRepository.listDownloadVersionExportsCount(downloadId, approvedOnly, downloadVersionId)
+    ]);
+
+    return { exports, count };
   }
 
   /**
@@ -423,15 +429,24 @@ export class DownloadExportService extends DBService {
    * `DownloadService.getAuthorizedDownload`), then loads the export and confirms it belongs to that
    * download. Exports are authenticated-only — the Parquet download is the unauthenticated path and
    * anonymous UUID holders must `PUT /api/download/:id` to claim before they can export.
+   *
+   * An export of a version that is not approved is not found (`ApiNotFoundError`) for anyone but a
+   * system admin.
    */
   async getAuthorizedExport(
     downloadId: string,
     exportId: string,
     systemUserId: number | null
   ): Promise<DownloadVersionExportRecord> {
-    await this.downloadService.getAuthorizedDownload(downloadId, systemUserId);
+    // Looked up once and handed to the download check, which would otherwise ask again.
+    const isSystemAdministrator = await this.userService.isSystemAdministrator();
 
-    const exportRecord = await this.downloadVersionExportRepository.getDownloadVersionExport(exportId);
+    await this.downloadService.getAuthorizedDownload(downloadId, systemUserId, isSystemAdministrator);
+
+    const exportRecord = await this.downloadVersionExportRepository.getDownloadVersionExport(
+      exportId,
+      !isSystemAdministrator
+    );
 
     if (exportRecord.download_id !== downloadId) {
       throw new HTTP403('Access denied');

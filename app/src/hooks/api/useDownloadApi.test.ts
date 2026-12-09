@@ -6,6 +6,7 @@ import {
   DownloadDetail,
   DownloadListResponse,
   DownloadVersion,
+  DownloadVersionFeatureListResponse,
   DownloadVersionListResponse
 } from 'interfaces/useDownloadApi.interface';
 import { useDownloadApi } from './useDownloadApi';
@@ -164,6 +165,7 @@ describe('useDownloadApi', () => {
             download_version_id: 'ver-abc-123',
             download_id: downloadId,
             status: 'ready',
+            decision: 'approved',
             feature_count: 42,
             started_at: '2026-03-01T00:01:00Z',
             completed_at: '2026-03-01T00:02:00Z',
@@ -193,6 +195,7 @@ describe('useDownloadApi', () => {
         download_version_id: downloadVersionId,
         download_id: downloadId,
         status: 'ready',
+        decision: 'approved',
         feature_count: 42,
         started_at: null,
         completed_at: null,
@@ -207,6 +210,53 @@ describe('useDownloadApi', () => {
 
       expect(result).toEqual(mockResponse);
       expect(mock.history.get[0].url).toBe(`/api/download/${downloadId}/version/${downloadVersionId}`);
+    });
+  });
+
+  describe('listDownloadVersionFeatures', () => {
+    it('should send GET to the version features resource with only page and limit', async () => {
+      const downloadId = '550e8400-e29b-41d4-a716-446655440099';
+      const downloadVersionId = '660e8400-e29b-41d4-a716-446655440099';
+      const mockResponse: DownloadVersionFeatureListResponse = {
+        features: [
+          {
+            submission_feature_id: 7,
+            uuid: '770e8400-e29b-41d4-a716-446655440099',
+            submission_id: 3,
+            feature_type_name: 'observation'
+          }
+        ],
+        pagination: { total: 1, per_page: 10, current_page: 2, last_page: 1 }
+      };
+
+      mock.onGet(`/api/download/${downloadId}/version/${downloadVersionId}/features`).reply(200, mockResponse);
+
+      const result = await useDownloadApi(axios).listDownloadVersionFeatures(downloadId, downloadVersionId, {
+        page: 2,
+        limit: 10
+      });
+
+      expect(result).toEqual(mockResponse);
+      expect(mock.history.get[0].params).toEqual({ page: 2, limit: 10 });
+    });
+  });
+
+  describe('updateDownloadVersionDecision', () => {
+    it('should send PATCH with only the decision to the administrative decision resource', async () => {
+      const downloadId = '550e8400-e29b-41d4-a716-446655440099';
+      const downloadVersionId = '660e8400-e29b-41d4-a716-446655440099';
+      const mockResponse = { download_version_id: downloadVersionId, decision: 'denied' };
+
+      mock
+        .onPatch(`/api/administrative/download/${downloadId}/version/${downloadVersionId}/decision`)
+        .reply(200, mockResponse);
+
+      const result = await useDownloadApi(axios).updateDownloadVersionDecision(downloadId, downloadVersionId, {
+        decision: 'denied'
+      });
+
+      expect(result).toEqual(mockResponse);
+      expect(JSON.parse(mock.history.patch[0].data)).toEqual({ decision: 'denied' });
     });
   });
 });

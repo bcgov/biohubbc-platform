@@ -206,7 +206,7 @@ export const DownloadVersionExportListResponseSchema: OpenAPIV3.SchemaObject = {
 
 export const DownloadVersionResponseSchema: OpenAPIV3.SchemaObject = {
   type: 'object',
-  required: ['download_version_id', 'download_id', 'status', 'feature_count', 'create_date'],
+  required: ['download_version_id', 'download_id', 'status', 'decision', 'feature_count', 'create_date'],
   additionalProperties: false,
   properties: {
     download_version_id: { type: 'string', format: 'uuid' },
@@ -214,6 +214,10 @@ export const DownloadVersionResponseSchema: OpenAPIV3.SchemaObject = {
     status: {
       type: 'string',
       enum: ['pending', 'processing', 'ready', 'failed', 'downloaded']
+    },
+    decision: {
+      type: 'string',
+      enum: ['pending', 'approved', 'denied']
     },
     feature_count: { type: 'integer', nullable: true },
     started_at: { type: 'string', nullable: true },
@@ -232,6 +236,34 @@ export const DownloadVersionListResponseSchema: OpenAPIV3.SchemaObject = {
     versions: {
       type: 'array',
       items: DownloadVersionResponseSchema
+    },
+    pagination: paginationResponseSchema
+  }
+};
+
+/**
+ * Response schema for `GET /api/download/:downloadId/version/:downloadVersionId/features`.
+ *
+ * Each item mirrors `DownloadVersionFeature` (the model).
+ */
+export const DownloadVersionFeatureListResponseSchema: OpenAPIV3.SchemaObject = {
+  type: 'object',
+  required: ['features', 'pagination'],
+  additionalProperties: false,
+  properties: {
+    features: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['submission_feature_id', 'uuid', 'submission_id', 'feature_type_name'],
+        additionalProperties: false,
+        properties: {
+          submission_feature_id: { type: 'integer' },
+          uuid: { type: 'string', format: 'uuid' },
+          submission_id: { type: 'integer' },
+          feature_type_name: { type: 'string' }
+        }
+      }
     },
     pagination: paginationResponseSchema
   }

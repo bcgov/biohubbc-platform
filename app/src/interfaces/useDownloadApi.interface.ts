@@ -47,10 +47,28 @@ export interface DownloadDetail {
   downloaded_at: string | null;
 }
 
+export type DownloadVersionDecision = 'pending' | 'approved' | 'denied';
+
+/**
+ * Body for PATCH /api/administrative/download/:downloadId/version/:downloadVersionId/decision.
+ */
+export interface UpdateDownloadVersionDecisionRequest {
+  decision: DownloadVersionDecision;
+}
+
+/**
+ * Response from the decision endpoint: the version and the decision it now holds.
+ */
+export interface DownloadVersionDecisionResponse {
+  download_version_id: string;
+  decision: DownloadVersionDecision;
+}
+
 export interface DownloadVersion {
   download_version_id: string;
   download_id: string;
   status: DownloadStatus;
+  decision: DownloadVersionDecision;
   feature_count: number | null;
   started_at: string | null;
   completed_at: string | null;
@@ -70,6 +88,25 @@ export interface DownloadListResponse {
 
 export interface DownloadVersionListResponse {
   versions: DownloadVersion[];
+  pagination: ApiPaginationResponseParams;
+}
+
+/**
+ * One feature of a download version, as listed by
+ * GET /api/download/:downloadId/version/:downloadVersionId/features.
+ */
+export interface DownloadVersionFeature {
+  submission_feature_id: number;
+  uuid: string;
+  submission_id: number;
+  feature_type_name: string;
+}
+
+/**
+ * One page of a download version's features, in ascending `submission_feature_id`.
+ */
+export interface DownloadVersionFeatureListResponse {
+  features: DownloadVersionFeature[];
   pagination: ApiPaginationResponseParams;
 }
 

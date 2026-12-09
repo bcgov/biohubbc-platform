@@ -5,7 +5,10 @@ import {
   DownloadDetail,
   DownloadListResponse,
   DownloadVersion,
-  DownloadVersionListResponse
+  DownloadVersionDecisionResponse,
+  DownloadVersionFeatureListResponse,
+  DownloadVersionListResponse,
+  UpdateDownloadVersionDecisionRequest
 } from 'interfaces/useDownloadApi.interface';
 import { ApiPaginationRequestOptions } from 'types/pagination';
 
@@ -109,12 +112,61 @@ export const useDownloadApi = (axios: AxiosInstance) => {
     return data;
   };
 
+  /**
+   * Lists one page of the features a download version was built with, in ascending
+   * `submission_feature_id`. The order is fixed: only `page` and `limit` are sent.
+   *
+   * Backend returns 409 when the version is not ready, or was built before its feature list was
+   * recorded.
+   *
+   * @param {string} downloadId - The parent download ID.
+   * @param {string} downloadVersionId - The download version ID.
+   * @param {Pick<ApiPaginationRequestOptions, 'page' | 'limit'>} pagination - The page and page size.
+   * @param {Pick<AxiosRequestConfig, 'signal'>} [options] Request cancellation.
+   * @return {Promise<DownloadVersionFeatureListResponse>} The page of features and its pagination.
+   */
+  const listDownloadVersionFeatures = async (
+    downloadId: string,
+    downloadVersionId: string,
+    pagination: Pick<ApiPaginationRequestOptions, 'page' | 'limit'>,
+    options?: Pick<AxiosRequestConfig, 'signal'>
+  ): Promise<DownloadVersionFeatureListResponse> => {
+    const { data } = await axios.get<DownloadVersionFeatureListResponse>(
+      `/api/download/${downloadId}/version/${downloadVersionId}/features`,
+      { params: { page: pagination.page, limit: pagination.limit }, ...options }
+    );
+    return data;
+  };
+
+  /**
+   * Set the review decision of a download version. System administrators only.
+   *
+   * @param {string} downloadId - The parent download ID.
+   * @param {string} downloadVersionId - The download version ID.
+   * @param {UpdateDownloadVersionDecisionRequest} payload - The decision to store.
+   * @return {Promise<DownloadVersionDecisionResponse>} The version and the decision it now holds.
+   */
+  const updateDownloadVersionDecision = async (
+    downloadId: string,
+    downloadVersionId: string,
+    payload: UpdateDownloadVersionDecisionRequest
+  ): Promise<DownloadVersionDecisionResponse> => {
+    const { data } = await axios.patch<DownloadVersionDecisionResponse>(
+      `/api/administrative/download/${downloadId}/version/${downloadVersionId}/decision`,
+      payload
+    );
+
+    return data;
+  };
+
   return {
     getDownloads,
     createDownload,
     createSubmissionDownload,
     getDownload,
     listDownloadVersions,
-    getDownloadVersion
+    getDownloadVersion,
+    listDownloadVersionFeatures,
+    updateDownloadVersionDecision
   };
 };

@@ -1,20 +1,13 @@
 import { ApiPaginationRequestOptions, ApiPaginationResponseParams } from 'types/pagination';
 import { DataRequestResponse } from './useDataRequestApi.interface';
+import { DownloadStatus, DownloadVersionDecision } from './useDownloadApi.interface';
 import { ITagSummary } from './useTagsApi.interface';
 
 export type TicketStatus = 'open' | 'closed';
 export type TicketPriority = 'low' | 'medium' | 'high' | 'critical';
 export type TicketSystemUserStatus = 'requested' | 'started' | 'blocked' | 'resolved';
 export type SubmissionUploadJobStatus =
-  | 'uploaded'
-  | 'ingesting'
-  | 'ingested'
-  | 'reconciled'
-  | 'promoted'
-  | 'indexing'
-  | 'indexed'
-  | 'invalid'
-  | 'failed';
+  'uploaded' | 'ingesting' | 'ingested' | 'reconciled' | 'promoted' | 'indexing' | 'indexed' | 'invalid' | 'failed';
 export type SubmissionValidationStatus = 'pending' | 'started' | 'completed' | 'invalid' | 'failed';
 /** `approving` is an approval whose features are still being published by a background job. */
 export type SubmissionUploadDecision = 'pending' | 'approving' | 'approved' | 'denied';
@@ -22,13 +15,7 @@ export type SubmissionUploadDecision = 'pending' | 'approving' | 'approved' | 'd
 export type RequestedSubmissionUploadDecision = 'pending' | 'approved' | 'denied';
 export type SubmissionUploadReviewScope = 'validation' | 'security';
 export type SubmissionUploadReviewTaskStatus =
-  | 'pending'
-  | 'requested'
-  | 'in_progress'
-  | 'completed'
-  | 'blocked'
-  | 'skipped'
-  | 'cancelled';
+  'pending' | 'requested' | 'in_progress' | 'completed' | 'blocked' | 'skipped' | 'cancelled';
 
 export interface ITicket {
   ticket_id: string;
@@ -73,13 +60,7 @@ export interface ITicketArtifact {
 }
 
 export type TicketRelationshipType =
-  | 'blocks'
-  | 'blocked_by'
-  | 'duplicates'
-  | 'duplicate_of'
-  | 'relates_to'
-  | 'resolves'
-  | 'resolved_by';
+  'blocks' | 'blocked_by' | 'duplicates' | 'duplicate_of' | 'relates_to' | 'resolves' | 'resolved_by';
 
 export interface ITicketReference {
   ticket_reference_id: string;
@@ -142,12 +123,30 @@ export interface TicketSubmissionUploadResponse {
   reviews: TicketSubmissionUploadReviews;
 }
 
+/**
+ * A download version linked to a ticket (a data release). Returned to system administrators only; everyone else
+ * receives none.
+ */
+export interface TicketDownloadVersion {
+  download_version_id: string;
+  download_id: string;
+  /** The name of the download's policy. */
+  name: string;
+  /** The version's build status. */
+  status: DownloadStatus;
+  decision: DownloadVersionDecision;
+  create_date: string;
+  /** The feature count of each feature type file the build has written; empty until it writes one. */
+  feature_type_counts: { feature_type_name: string; feature_count: number }[];
+}
+
 export interface ITicketExtended extends ITicket {
   statuses: ITicketStatusLog[];
   comments: ITicketCommentLog[];
   references: ITicketReference[];
   data_requests: DataRequestResponse[];
   submission_uploads: TicketSubmissionUploadResponse[];
+  download_versions: TicketDownloadVersion[];
   ticket_system_users: ITicketSystemUser[];
 }
 

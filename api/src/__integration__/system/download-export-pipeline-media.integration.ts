@@ -268,7 +268,7 @@ describe('Download Export pipeline — media (system)', function () {
 
     // Materialize a download version. The export pipeline discovers feature types
     // from the version's artifact links; reads resolve the most-recent version.
-    const version = await versionRepo.createDownloadVersion(downloadId);
+    const version = await versionRepo.createDownloadVersion(downloadId, null, 'approved');
     const downloadVersionId = version.download_version_id;
 
     // Status lives on the version and is sourced back onto the download.
@@ -293,7 +293,7 @@ describe('Download Export pipeline — media (system)', function () {
       format: 'parquet'
     });
     // The export pipeline discovers feature types from the version's artifact links.
-    await versionRepo.createDownloadVersionArtifact(downloadVersionId, artifact_id, 'file');
+    await versionRepo.createDownloadVersionArtifact(downloadVersionId, artifact_id, 'file', null);
 
     return { downloadId, downloadVersionId, submissionFeatureIds, artifactKey };
   }
@@ -547,7 +547,7 @@ describe('Download Export pipeline — media (system)', function () {
 
     // Materialize a download version so the export group can pin to it. Reads
     // resolve the most-recent version — there is no stored pointer to set.
-    const version = await versionRepo.createDownloadVersion(downloadId);
+    const version = await versionRepo.createDownloadVersion(downloadId, null, 'approved');
     const downloadVersionId = version.download_version_id;
 
     // Status lives on the version and is sourced back onto the download.
@@ -575,7 +575,7 @@ describe('Download Export pipeline — media (system)', function () {
       uploaded_at: new Date().toISOString(),
       format: 'parquet'
     });
-    await versionRepo.createDownloadVersionArtifact(downloadVersionId, artifact_id, 'survey');
+    await versionRepo.createDownloadVersionArtifact(downloadVersionId, artifact_id, 'survey', null);
 
     const { groupId } = await seedPendingExport(downloadVersionId, 'survey');
 

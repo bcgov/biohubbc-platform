@@ -110,14 +110,7 @@ export interface SearchPropertyResult {
 }
 
 export type SearchPropertyType =
-  | 'string'
-  | 'paragraph'
-  | 'number'
-  | 'boolean'
-  | 'datetime'
-  | 'taxon'
-  | 'spatial'
-  | 'code';
+  'string' | 'paragraph' | 'number' | 'boolean' | 'datetime' | 'taxon' | 'spatial' | 'code';
 
 /**
  * Grouped property results organized by value type
