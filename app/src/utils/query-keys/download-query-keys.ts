@@ -74,6 +74,30 @@ const versionExports = (downloadId: string, downloadVersionId: string, paginatio
   [...versionExportsAll(downloadId, downloadVersionId), { pagination }] as const;
 
 /**
+ * Key prefix of every page of one download version's features.
+ *
+ * @param {string} downloadId The download.
+ * @param {string} downloadVersionId The version.
+ * @returns The version features key prefix.
+ */
+const versionFeaturesAll = (downloadId: string, downloadVersionId: string) =>
+  [...download(downloadId), 'version', downloadVersionId, 'features'] as const;
+
+/**
+ * Key of one page of one download version's features.
+ *
+ * @param {string} downloadId The download.
+ * @param {string} downloadVersionId The version.
+ * @param {Pick<ApiPaginationRequestOptions, 'page' | 'limit'>} pagination The page sent.
+ * @returns The version features key.
+ */
+const versionFeatures = (
+  downloadId: string,
+  downloadVersionId: string,
+  pagination: Pick<ApiPaginationRequestOptions, 'page' | 'limit'>
+) => [...versionFeaturesAll(downloadId, downloadVersionId), { pagination }] as const;
+
+/**
  * Query keys for downloads, ordered from broad to narrow so that each prefix names the set of queries a change
  * invalidates.
  */
@@ -85,5 +109,7 @@ export const downloadQueryKeys = {
   versions,
   version,
   versionExportsAll,
-  versionExports
+  versionExports,
+  versionFeaturesAll,
+  versionFeatures
 };

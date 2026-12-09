@@ -9,23 +9,33 @@ import { DownloadDetail, DownloadVersion } from 'interfaces/useDownloadApi.inter
 import { Link as RouterLink } from 'react-router';
 import { getFormattedDate } from 'utils/Utils';
 
+type DownloadVersionTab = 'features' | 'exports';
+
 interface DownloadVersionPageHeaderProps {
   download: DownloadDetail;
   version: DownloadVersion;
   /** Base route the page is served under, either the open or the Portal download route. */
   basePath: string;
+  activeTab: DownloadVersionTab;
+  onTabChange: (tab: DownloadVersionTab) => void;
 }
 
 /**
- * Renders the selected version breadcrumb, title, description, and Exports tab.
+ * Renders the selected version breadcrumb, title, description, and content tabs.
  *
  * The Portal trail is shown only under the Portal route: the open route also serves anonymous
  * download links, whose users cannot open the Portal.
  *
- * @param {DownloadVersionPageHeaderProps} props - Download, version, and base route.
+ * @param {DownloadVersionPageHeaderProps} props - Download, version, base route, and active-tab header state.
  * @return {JSX.Element} The download version page header.
  */
-export const DownloadVersionPageHeader = ({ download, version, basePath }: DownloadVersionPageHeaderProps) => (
+export const DownloadVersionPageHeader = ({
+  download,
+  version,
+  basePath,
+  activeTab,
+  onTabChange
+}: DownloadVersionPageHeaderProps) => (
   <PageHeader
     maxWidth="lg"
     breadcrumbs={
@@ -51,12 +61,18 @@ export const DownloadVersionPageHeader = ({ download, version, basePath }: Downl
     label={download.name}
     subheader={download.description}
     tabs={
-      <Tabs value="exports" aria-label="download version tabs">
+      <Tabs value={activeTab} onChange={(_, value) => onTabChange(value)} aria-label="download version tabs">
         <Tab
           value="exports"
           label="Exports"
           id="download-version-exports-tab"
           aria-controls="download-version-exports"
+        />
+        <Tab
+          value="features"
+          label="Features"
+          id="download-version-features-tab"
+          aria-controls="download-version-features"
         />
       </Tabs>
     }

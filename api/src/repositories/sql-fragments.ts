@@ -49,6 +49,8 @@ export function isSubmissionFeatureNotWithdrawn(alias: string): string {
  *   accessible.
  * - Upload-scoped reads apply no lifecycle predicate: every feature of an upload is viewable, including unpublished,
  *   ended, and superseded features.
+ * - Reads of a download version's stored feature set apply no lifecycle predicate: the set was resolved under this
+ *   predicate when the version was built, and its members stay listed after they are superseded.
  *
  * @param alias SQL alias for submission_feature.
  * @returns SQL predicate with zero placeholders.
