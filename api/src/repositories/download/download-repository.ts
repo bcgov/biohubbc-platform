@@ -116,10 +116,12 @@ export class DownloadRepository extends BaseRepository {
    * against any future relaxation of that constraint.
    *
    * @param {string} downloadId - The download ID.
+   * @param {boolean} approvedOnly - When true, the download's version is its newest approved one,
+   *   and a download with no approved version is not found.
    * @return {Promise<DownloadDetailRecord | null>}
    * @memberof DownloadRepository
    */
-  async findDownloadById(downloadId: string): Promise<DownloadDetailRecord | null> {
+  async findDownloadById(downloadId: string, approvedOnly: boolean): Promise<DownloadDetailRecord | null> {
     // Materialization status/timing live on the version, not download. There is no
     // stored "current version" pointer; reads resolve the most-recent active version
     // (ordered create_date DESC) via a LATERAL subquery so a re-run's new version
@@ -128,6 +130,10 @@ export class DownloadRepository extends BaseRepository {
     // create transaction), so the LATERAL join is effectively inner. `dv.status AS
     // download_status` keeps the record field name so every reader (export gate,
     // detail/list endpoints, publisher dedup) stays unchanged.
+    //
+    // With `approvedOnly`, the version predicate also requires an approved decision, so "most
+    // recent" means the most recent approved version and a download with none drops out of the
+    // inner join.
     const sql = SQL`
       SELECT
         d.download_id,
@@ -145,7 +151,9 @@ export class DownloadRepository extends BaseRepository {
       INNER JOIN LATERAL (
         SELECT download_version_id, status, started_at, completed_at
         FROM download_version
-        WHERE download_id = d.download_id AND record_end_date IS NULL
+        WHERE download_id = d.download_id
+          AND record_end_date IS NULL
+          AND (NOT ${approvedOnly}::boolean OR decision = 'approved')
         ORDER BY create_date DESC, download_version_id DESC
         LIMIT 1
       ) dv ON true
@@ -164,12 +172,13 @@ export class DownloadRepository extends BaseRepository {
    * `get*` throws on missing row (codebase convention — companion to `findDownloadById`).
    *
    * @param {string} downloadId - The download ID.
+   * @param {boolean} approvedOnly - When true, a download with no approved version is not found.
    * @return {Promise<DownloadDetailRecord>}
    * @throws {ApiNotFoundError} when no download matches the given ID.
    * @memberof DownloadRepository
    */
-  async getDownloadById(downloadId: string): Promise<DownloadDetailRecord> {
-    const download = await this.findDownloadById(downloadId);
+  async getDownloadById(downloadId: string, approvedOnly: boolean): Promise<DownloadDetailRecord> {
+    const download = await this.findDownloadById(downloadId, approvedOnly);
 
     if (!download) {
       throw new ApiNotFoundError('Download not found', [
@@ -196,19 +205,23 @@ export class DownloadRepository extends BaseRepository {
    * effectively inner and never multiplies rows (count stays correct).
    *
    * @param {number} systemUserId - The user ID.
+   * @param {boolean} approvedOnly - When true, each download's version is its newest approved
+   *   one, and a download with no approved version is not listed or counted.
    * @param {ApiPaginationOptions} [pagination] - Optional pagination/sort options.
    * @return {Promise<{ downloads: DownloadDetailRecord[]; count: number }>}
    * @memberof DownloadRepository
    */
   async getDownloadsByTeamMembership(
     systemUserId: number,
+    approvedOnly: boolean,
     pagination?: ApiPaginationOptions
   ): Promise<{ downloads: DownloadDetailRecord[]; count: number }> {
     const knex = getKnex();
 
     // Materialization status/timing are sourced from the most-recent active version
     // (see findDownloadById) via a LATERAL subquery — there is no stored pointer.
-    // Effectively inner: a committed download always has ≥1 active version.
+    // Effectively inner: a committed download always has ≥1 active version. With `approvedOnly`
+    // the version must also be approved, so a download with no approved version is not listed.
     const query = knex
       .select([
         'd.download_id',
@@ -229,10 +242,13 @@ export class DownloadRepository extends BaseRepository {
         `INNER JOIN LATERAL (
           SELECT download_version_id, status, started_at, completed_at
           FROM download_version
-          WHERE download_id = d.download_id AND record_end_date IS NULL
+          WHERE download_id = d.download_id
+            AND record_end_date IS NULL
+            AND (NOT ?::boolean OR decision = 'approved')
           ORDER BY create_date DESC, download_version_id DESC
           LIMIT 1
-        ) dv ON true`
+        ) dv ON true`,
+        [approvedOnly]
       )
       .leftJoin('policy as p', 'p.policy_id', 'd.policy_id')
       .innerJoin('download_team as dt', 'dt.download_id', 'd.download_id')

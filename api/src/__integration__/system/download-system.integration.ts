@@ -409,7 +409,7 @@ describe('Download Worker', function () {
     // — without it the worker throws "no materialized version". Reads resolve the most-recent
     // active version, so no stored pointer is set.
     const [version] = await db('biohub.download_version')
-      .insert({ download_id: download.download_id, create_user: SYSTEM_USER_ID })
+      .insert({ download_id: download.download_id, decision: 'approved', create_user: SYSTEM_USER_ID })
       .returning('download_version_id');
 
     const boss = await initPgBoss();

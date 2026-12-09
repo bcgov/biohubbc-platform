@@ -267,7 +267,7 @@ describe('Download version features (integration)', function () {
       format: 'parquet',
       requestedBy
     });
-    const version = await versionRepo.createDownloadVersion(download_id);
+    const version = await versionRepo.createDownloadVersion(download_id, null, 'approved');
     const source = await new DownloadRepository(connection).getDownloadSource(download_id);
     const { schemaLookup, statements } = await pipelineService.resolveParquetSchema(source);
 
@@ -335,12 +335,14 @@ describe('Download version features (integration)', function () {
     for (const statement of fixture.statements) {
       currentRows = [];
       const featureTypeName = statement.urn_feature_type;
+      const fileFeatureSet = fileFeatureSets.find((set) => set.featureTypeName === featureTypeName);
       await pipelineService.writeFeatureTypeParquet({
         downloadId: fixture.downloadId,
         downloadVersionId: fixture.downloadVersionId,
         properties: fixture.schemaLookup.get(featureTypeName) ?? [],
         featureTypeName,
-        featureIds: fileFeatureSets.find((set) => set.featureTypeName === featureTypeName)?.featureIds ?? null
+        featureIds: fileFeatureSet?.featureIds ?? null,
+        featureCount: fileFeatureSet?.featureCount ?? 0
       });
 
       const uuids = currentRows.map((row) => String(row.uuid));
@@ -452,7 +454,7 @@ describe('Download version features (integration)', function () {
       format: 'parquet',
       requestedBy: connection.systemUserId()
     });
-    const version = await versionRepo.createDownloadVersion(download_id);
+    const version = await versionRepo.createDownloadVersion(download_id, null, 'approved');
 
     return { download_id, download_version_id: version.download_version_id };
   }

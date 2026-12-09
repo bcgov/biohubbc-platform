@@ -24,8 +24,9 @@ describe('paths/download/{downloadId}/version/index', () => {
       sinon.stub(db.dbDependencies, 'getDBConnection').returns(dbConnectionObj);
 
       const rows = [createMockDownloadVersionStatusRecord({ download_id: DOWNLOAD_ID })];
-      const listStub = sinon.stub(DownloadService.prototype, 'listDownloadVersions').resolves(rows);
-      const countStub = sinon.stub(DownloadService.prototype, 'listDownloadVersionsCount').resolves(1);
+      const listStub = sinon
+        .stub(DownloadService.prototype, 'listDownloadVersions')
+        .resolves({ versions: rows, count: 1 });
 
       const { mockReq, mockRes, mockNext } = getRequestHandlerMocks();
       mockReq.keycloak_token = 'token';
@@ -40,7 +41,6 @@ describe('paths/download/{downloadId}/version/index', () => {
         sort: undefined,
         order: undefined
       });
-      expect(countStub).to.have.been.calledOnceWith(DOWNLOAD_ID);
       expect(mockRes.statusValue).to.equal(200);
       expect(mockRes.jsonValue).to.eql({
         versions: rows,
@@ -61,8 +61,7 @@ describe('paths/download/{downloadId}/version/index', () => {
         .stub(db.dbDependencies, 'getAPIUserDBConnection')
         .returns(dbConnectionObj);
 
-      sinon.stub(DownloadService.prototype, 'listDownloadVersions').resolves([]);
-      sinon.stub(DownloadService.prototype, 'listDownloadVersionsCount').resolves(0);
+      sinon.stub(DownloadService.prototype, 'listDownloadVersions').resolves({ versions: [], count: 0 });
 
       const { mockReq, mockRes, mockNext } = getRequestHandlerMocks();
       mockReq.params = { downloadId: DOWNLOAD_ID };
@@ -77,7 +76,6 @@ describe('paths/download/{downloadId}/version/index', () => {
       const dbConnectionObj = getMockDBConnection({ systemUserId: () => 42 });
       sinon.stub(db.dbDependencies, 'getDBConnection').returns(dbConnectionObj);
       sinon.stub(DownloadService.prototype, 'listDownloadVersions').rejects(new HTTP403('Access denied'));
-      sinon.stub(DownloadService.prototype, 'listDownloadVersionsCount').resolves(0);
 
       const { mockReq, mockRes, mockNext } = getRequestHandlerMocks();
       mockReq.keycloak_token = 'token';

@@ -6,10 +6,14 @@ import { ApiExecuteSQLError, ApiNotFoundError } from '../../errors/api-error';
 import { DownloadArtifactInfo } from '../../models/download';
 import { DownloadStatusEnum } from '../../models/download-status';
 import {
+  DownloadVersionDecision,
+  DownloadVersionDecisionResult,
   DownloadVersionFeature,
   DownloadVersionFeatureTypeSet,
   DownloadVersionRecord,
-  DownloadVersionStatusRecord
+  DownloadVersionReviewRecord,
+  DownloadVersionStatusRecord,
+  TicketDownloadVersion
 } from '../../models/download-version';
 import { ApiPaginationOptions } from '../../zod-schema/pagination';
 import { BaseRepository } from '../base-repository';
@@ -33,14 +37,23 @@ export class DownloadVersionRepository extends BaseRepository {
    * Returns the thin record (with the generated `download_version_id`) so the caller can enqueue
    * the version's materialization job without a follow-up SELECT.
    *
+   * The decision has no column default, so every caller states it: a self-serve version is created
+   * `approved` with no ticket.
+   *
    * @param {string} downloadId - The parent download ID.
+   * @param {(string | null)} ticketId - The ticket the version is reviewed on, or null.
+   * @param {DownloadVersionDecision} decision - The version's review decision.
    * @return {Promise<DownloadVersionRecord>}
    * @memberof DownloadVersionRepository
    */
-  async createDownloadVersion(downloadId: string): Promise<DownloadVersionRecord> {
+  async createDownloadVersion(
+    downloadId: string,
+    ticketId: string | null,
+    decision: DownloadVersionDecision
+  ): Promise<DownloadVersionRecord> {
     const sql = SQL`
-      INSERT INTO download_version (download_id)
-      VALUES (${downloadId})
+      INSERT INTO download_version (download_id, ticket_id, decision)
+      VALUES (${downloadId}, ${ticketId}, ${decision})
       RETURNING
         download_version_id,
         download_id;
@@ -206,18 +219,21 @@ export class DownloadVersionRepository extends BaseRepository {
    * type are aggregated back into a bitmap of their own. This is the one pass over the set that
    * tells the build which feature each file holds: every Parquet file is then written from its
    * own row, so the build's read cost follows the size of the set, not the size of the set times
-   * the number of feature types. A version with no stored set, or an empty one, has no rows.
+   * the number of feature types. The same pass counts each type's features, which the build stores
+   * on that type's artifact link. A version with no stored set, or an empty one, has no rows.
    *
    * @param {string} downloadVersionId - The download version ID.
    * @return {Promise<DownloadVersionFeatureTypeSet[]>} One row per feature type present in the
-   *   set, ordered by name, each with the serialized bitmap of that type's feature ids.
+   *   set, ordered by name, each with the serialized bitmap of that type's feature ids and their
+   *   count.
    * @memberof DownloadVersionRepository
    */
   async listDownloadVersionFeatureIdsByType(downloadVersionId: string): Promise<DownloadVersionFeatureTypeSet[]> {
     const sql = SQL`
       SELECT
         ft.name,
-        rb_runoptimize(rb_build_agg(version_feature.submission_feature_id))::bytea AS feature_ids
+        rb_runoptimize(rb_build_agg(version_feature.submission_feature_id))::bytea AS feature_ids,
+        count(*)::integer AS feature_count
       FROM rb_iterate((
         SELECT dv.feature_ids
         FROM download_version dv
@@ -290,22 +306,26 @@ export class DownloadVersionRepository extends BaseRepository {
    * file, and re-running the pipeline for the same version must not duplicate
    * active rows. The `ON CONFLICT … WHERE record_end_date IS NULL DO NOTHING`
    * clause matches the table's partial unique index so a re-insert on a still-
-   * active link is a silent no-op (rowCount 0 is a valid outcome, no throw).
+   * active link is a silent no-op (rowCount 0 is a valid outcome, no throw), and
+   * the link keeps the feature count of the first insert.
    *
    * @param {string} downloadVersionId - The download version ID.
    * @param {string} artifactId - The artifact ID.
    * @param {(string | null)} featureTypeName - The feature type this artifact belongs to, or null.
+   * @param {(number | null)} featureCount - The number of features in the artifact's file (the
+   *   features of that type in the version's stored set), or null when the caller has no count.
    * @return {Promise<void>}
    * @memberof DownloadVersionRepository
    */
   async createDownloadVersionArtifact(
     downloadVersionId: string,
     artifactId: string,
-    featureTypeName: string | null
+    featureTypeName: string | null,
+    featureCount: number | null
   ): Promise<void> {
     const sql = SQL`
-      INSERT INTO download_version_artifact (download_version_id, artifact_id, feature_type_name)
-      VALUES (${downloadVersionId}, ${artifactId}, ${featureTypeName})
+      INSERT INTO download_version_artifact (download_version_id, artifact_id, feature_type_name, feature_count)
+      VALUES (${downloadVersionId}, ${artifactId}, ${featureTypeName}, ${featureCount})
       ON CONFLICT (download_version_id, artifact_id) WHERE record_end_date IS NULL DO NOTHING;
     `;
 
@@ -355,6 +375,7 @@ export class DownloadVersionRepository extends BaseRepository {
         download_version_id,
         download_id,
         status,
+        decision,
         feature_count,
         started_at,
         completed_at,
@@ -369,6 +390,88 @@ export class DownloadVersionRepository extends BaseRepository {
     const response = await this.connection.sql(sql, DownloadVersionStatusRecord);
 
     return response.rows[0] ?? null;
+  }
+
+  /**
+   * Find a download's newest active version, whatever its decision.
+   *
+   * The scheduler reads it to decide the ticket and decision of the next scheduled version, so it
+   * must see a pending or denied version too. The row is not locked: a build holds the version's
+   * row lock while it stores the feature set, and a locking read would make the scheduler wait for
+   * it.
+   *
+   * @param {string} downloadId - The parent download ID.
+   * @return {Promise<DownloadVersionReviewRecord | null>} The newest version's review state, or null when the
+   *   download has none.
+   * @memberof DownloadVersionRepository
+   */
+  async findLatestDownloadVersion(downloadId: string): Promise<DownloadVersionReviewRecord | null> {
+    const sql = SQL`
+      SELECT
+        download_version_id,
+        decision,
+        ticket_id
+      FROM download_version
+      WHERE download_id = ${downloadId}
+        AND record_end_date IS NULL
+      ORDER BY create_date DESC, download_version_id DESC
+      LIMIT 1;
+    `;
+
+    const response = await this.connection.sql(sql, DownloadVersionReviewRecord);
+
+    return response.rows[0] ?? null;
+  }
+
+  /**
+   * Find the active download versions linked to a ticket (its data releases), oldest first.
+   *
+   * Each row carries the name of its download's policy and the per-type feature counts the build
+   * stored on the version's artifact links (`download_version_artifact.feature_count`), aggregated
+   * per version in the same statement. The version's feature set is never read: the cost follows
+   * the ticket's versions (through `download_version_ticket_idx`) and their artifact links (one
+   * per feature type), not the features in them. A version whose build has written no file yet
+   * has an empty `feature_type_counts`.
+   *
+   * @param {string} ticketId - Ticket UUID.
+   * @return {Promise<TicketDownloadVersion[]>} The ticket's versions; empty when it has none.
+   * @memberof DownloadVersionRepository
+   */
+  async findDownloadVersionsByTicketId(ticketId: string): Promise<TicketDownloadVersion[]> {
+    const sql = SQL`
+      SELECT
+        dv.download_version_id,
+        dv.download_id,
+        p.name,
+        dv.status,
+        dv.decision,
+        dv.create_date,
+        COALESCE(counts.feature_type_counts, '[]'::json) AS feature_type_counts
+      FROM download_version dv
+      INNER JOIN download d ON d.download_id = dv.download_id
+      INNER JOIN policy p ON p.policy_id = d.policy_id
+      LEFT JOIN LATERAL (
+        SELECT
+          json_agg(
+            json_build_object(
+              'feature_type_name', dva.feature_type_name,
+              'feature_count', dva.feature_count
+            )
+            ORDER BY dva.feature_type_name
+          ) AS feature_type_counts
+        FROM download_version_artifact dva
+        WHERE dva.download_version_id = dv.download_version_id
+          AND dva.record_end_date IS NULL
+          AND dva.feature_type_name IS NOT NULL
+      ) counts ON true
+      WHERE dv.ticket_id = ${ticketId}
+        AND dv.record_end_date IS NULL
+      ORDER BY dv.create_date, dv.download_version_id;
+    `;
+
+    const response = await this.connection.sql(sql, TicketDownloadVersion);
+
+    return response.rows;
   }
 
   /**
@@ -393,15 +496,99 @@ export class DownloadVersionRepository extends BaseRepository {
   }
 
   /**
+   * Get an active download version by ID and lock its row until the transaction ends.
+   *
+   * Uses `FOR NO KEY UPDATE`, the lock a decision write takes anyway: it serializes concurrent
+   * decisions on the version without blocking inserts of rows that reference it (artifacts,
+   * exports), which `FOR UPDATE` would.
+   *
+   * @param {string} downloadVersionId - The download version ID.
+   * @return {Promise<DownloadVersionStatusRecord>} The locked download version record.
+   * @throws {ApiNotFoundError} when no active version matches the given ID.
+   * @memberof DownloadVersionRepository
+   */
+  async getDownloadVersionWithLock(downloadVersionId: string): Promise<DownloadVersionStatusRecord> {
+    const sql = SQL`
+      SELECT
+        download_version_id,
+        download_id,
+        status,
+        decision,
+        feature_count,
+        started_at,
+        completed_at,
+        materialized_at,
+        error_message,
+        create_date
+      FROM download_version
+      WHERE download_version_id = ${downloadVersionId}
+        AND record_end_date IS NULL
+      FOR NO KEY UPDATE;
+    `;
+
+    const response = await this.connection.sql(sql, DownloadVersionStatusRecord);
+
+    if (response.rowCount === 0) {
+      throw new ApiNotFoundError('Download version not found', [
+        'DownloadVersionRepository->getDownloadVersionWithLock',
+        `no download_version with id ${downloadVersionId}`
+      ]);
+    }
+
+    return response.rows[0];
+  }
+
+  /**
+   * Record the review decision on an active download version. No other column is written.
+   *
+   * Only `DownloadService.updateDownloadVersionDecision` should call this: it holds the row lock
+   * and skips the write when the decision is unchanged.
+   *
+   * @param {string} downloadVersionId - The download version ID.
+   * @param {DownloadVersionDecision} decision - The decision to persist.
+   * @return {Promise<DownloadVersionDecisionResult>} The version id and its stored decision.
+   * @throws {ApiExecuteSQLError} when no active version was updated.
+   * @memberof DownloadVersionRepository
+   */
+  async updateDownloadVersionDecision(
+    downloadVersionId: string,
+    decision: DownloadVersionDecision
+  ): Promise<DownloadVersionDecisionResult> {
+    const sql = SQL`
+      UPDATE download_version
+      SET
+        decision = ${decision}
+      WHERE download_version_id = ${downloadVersionId}
+        AND record_end_date IS NULL
+      RETURNING
+        download_version_id,
+        decision;
+    `;
+
+    const response = await this.connection.sql(sql, DownloadVersionDecisionResult);
+
+    if (response.rowCount !== 1) {
+      throw new ApiExecuteSQLError('Failed to update download version decision', [
+        'DownloadVersionRepository->updateDownloadVersionDecision',
+        `rowCount was ${response.rowCount}, expected 1`
+      ]);
+    }
+
+    return response.rows[0];
+  }
+
+  /**
    * List download versions for a download.
    *
    * @param {string} downloadId - The parent download ID.
+   * @param {boolean} approvedOnly - When true, only approved versions are listed.
    * @param {ApiPaginationOptions} [pagination] - Optional pagination/sort options.
    * @return {Promise<DownloadVersionStatusRecord[]>}
    * @memberof DownloadVersionRepository
    */
   async listDownloadVersions(
     downloadId: string,
+    approvedOnly: boolean,
     pagination?: ApiPaginationOptions
   ): Promise<DownloadVersionStatusRecord[]> {
     const knex = getKnex();
@@ -411,6 +598,7 @@ export class DownloadVersionRepository extends BaseRepository {
         'download_version_id',
         'download_id',
         'status',
+        'decision',
         'feature_count',
         'started_at',
         'completed_at',
@@ -421,6 +609,10 @@ export class DownloadVersionRepository extends BaseRepository {
       .from('download_version')
       .where('download_id', downloadId)
       .whereNull('record_end_date');
+
+    if (approvedOnly) {
+      query.where('decision', 'approved');
+    }
 
     if (pagination) {
       this.applyPagination(query, pagination);
@@ -439,10 +631,11 @@ export class DownloadVersionRepository extends BaseRepository {
    * Count download versions for a download.
    *
    * @param {string} downloadId - The parent download ID.
+   * @param {boolean} approvedOnly - When true, only approved versions are counted.
    * @return {Promise<number>}
    * @memberof DownloadVersionRepository
    */
-  async listDownloadVersionsCount(downloadId: string): Promise<number> {
+  async listDownloadVersionsCount(downloadId: string, approvedOnly: boolean): Promise<number> {
     const knex = getKnex();
 
     const query = knex
@@ -450,6 +643,10 @@ export class DownloadVersionRepository extends BaseRepository {
       .where('download_id', downloadId)
       .whereNull('record_end_date')
       .select(knex.raw('count(*)::integer as count'));
+
+    if (approvedOnly) {
+      query.where('decision', 'approved');
+    }
 
     const response = await this.connection.knex(query);
 

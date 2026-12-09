@@ -116,6 +116,7 @@ describe('useTicketsApi', () => {
       references,
       data_requests: [],
       submission_uploads: [],
+      download_versions: [],
       ticket_system_users: []
     };
 
@@ -432,6 +433,7 @@ describe('useTicketsApi', () => {
       references: [],
       data_requests: [],
       submission_uploads: [],
+      download_versions: [],
       ticket_system_users: []
     };
 

@@ -57,6 +57,7 @@ const version: DownloadVersion = {
   download_version_id: VERSION_ID,
   download_id: DOWNLOAD_ID,
   status: 'ready',
+  decision: 'approved',
   feature_count: 42,
   started_at: null,
   completed_at: null,
@@ -350,5 +351,38 @@ describe('DownloadVersionPage', () => {
 
     await waitFor(async () => expect(await findByRole('button', { name: 'Download' })).toBeEnabled());
     expect(mockListDownloadVersionExports).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('DownloadVersionPage — approved versions only', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockGetDownload.mockResolvedValue(download);
+    mockListDownloadVersionFeatures.mockResolvedValue(featuresResponse);
+  });
+
+  afterEach(cleanup);
+
+  it('AC4 — shows the "not available" card when the version answers 404, though the download itself loads', async () => {
+    // Verifies: a version the server withholds (pending or denied, for a non-admin) is not reachable by
+    // its URL. The download request succeeds, so the page must act on the version request's 404 alone.
+
+    // Step 1: The download loads, and the version request is refused as not found
+    mockGetDownloadVersion.mockRejectedValue(Object.assign(new Error('Not found'), { status: 404 }));
+
+    // Step 2: Open the withheld version's URL
+    const { findByRole, getByText, queryByRole } = renderPage();
+
+    // Step 3: The page is the shared "not available" card
+    expect(await findByRole('heading', { name: 'Download not available' })).toBeVisible();
+    expect(getByText('This download link is invalid or no longer accessible.')).toBeVisible();
+
+    // Step 4: Nothing of the version is shown: no header, tabs, export action, features or error dialog
+    expect(queryByRole('heading', { name: 'Bears in BC' })).not.toBeInTheDocument();
+    expect(queryByRole('tab', { name: 'Features' })).not.toBeInTheDocument();
+    expect(queryByRole('tab', { name: 'Exports' })).not.toBeInTheDocument();
+    expect(queryByRole('button', { name: 'Export' })).not.toBeInTheDocument();
+    expect(queryByRole('dialog')).not.toBeInTheDocument();
+    expect(mockListDownloadVersionFeatures).not.toHaveBeenCalled();
   });
 });

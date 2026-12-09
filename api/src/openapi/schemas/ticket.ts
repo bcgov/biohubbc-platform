@@ -1,4 +1,6 @@
 import { OpenAPIV3 } from 'openapi-types';
+import { DownloadStatusZod } from '../../models/download-status';
+import { DownloadVersionDecision } from '../../models/download-version';
 import { SubmissionUploadDecision, SubmissionUploadJobStatus } from '../../models/submission-upload';
 import { DataRequestResponseSchema } from './data-request';
 import { paginationResponseSchema } from './pagination';
@@ -86,6 +88,35 @@ const TicketSubmissionUploadSchema: OpenAPIV3.SchemaObject = {
   }
 };
 
+const TicketDownloadVersionSchema: OpenAPIV3.SchemaObject = {
+  type: 'object',
+  description: 'A download version linked to the ticket (a data release).',
+  additionalProperties: false,
+  required: ['download_version_id', 'download_id', 'name', 'status', 'decision', 'create_date', 'feature_type_counts'],
+  properties: {
+    download_version_id: { type: 'string', format: 'uuid' },
+    download_id: { type: 'string', format: 'uuid' },
+    name: { type: 'string', description: "The name of the download's policy." },
+    status: { type: 'string', enum: DownloadStatusZod.options, description: "The version's build status." },
+    decision: { type: 'string', enum: DownloadVersionDecision.options },
+    create_date: { type: 'string' },
+    feature_type_counts: {
+      type: 'array',
+      description:
+        'The feature count of each feature type file the build has written. Empty until the build writes a file.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['feature_type_name', 'feature_count'],
+        properties: {
+          feature_type_name: { type: 'string' },
+          feature_count: { type: 'integer', minimum: 0 }
+        }
+      }
+    }
+  }
+};
+
 export const TicketCommentSchema: OpenAPIV3.SchemaObject = {
   type: 'object',
   required: ['ticket_comment_id', 'ticket_id', 'user_identifier', 'create_date', 'comment', 'artifacts'],
@@ -167,6 +198,7 @@ export const TicketWithHistorySchema: OpenAPIV3.SchemaObject = {
     'references',
     'data_requests',
     'submission_uploads',
+    'download_versions',
     'ticket_system_users'
   ],
   properties: {
@@ -208,6 +240,12 @@ export const TicketWithHistorySchema: OpenAPIV3.SchemaObject = {
     submission_uploads: {
       type: 'array',
       items: TicketSubmissionUploadSchema
+    },
+    download_versions: {
+      description:
+        'Download versions linked to the ticket (its data releases). Returned to system administrators only; empty for every other caller.',
+      type: 'array',
+      items: TicketDownloadVersionSchema
     },
     ticket_system_users: {
       type: 'array',

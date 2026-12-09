@@ -206,7 +206,7 @@ export const DownloadVersionExportListResponseSchema: OpenAPIV3.SchemaObject = {
 
 export const DownloadVersionResponseSchema: OpenAPIV3.SchemaObject = {
   type: 'object',
-  required: ['download_version_id', 'download_id', 'status', 'feature_count', 'create_date'],
+  required: ['download_version_id', 'download_id', 'status', 'decision', 'feature_count', 'create_date'],
   additionalProperties: false,
   properties: {
     download_version_id: { type: 'string', format: 'uuid' },
@@ -214,6 +214,10 @@ export const DownloadVersionResponseSchema: OpenAPIV3.SchemaObject = {
     status: {
       type: 'string',
       enum: ['pending', 'processing', 'ready', 'failed', 'downloaded']
+    },
+    decision: {
+      type: 'string',
+      enum: ['pending', 'approved', 'denied']
     },
     feature_count: { type: 'integer', nullable: true },
     started_at: { type: 'string', nullable: true },

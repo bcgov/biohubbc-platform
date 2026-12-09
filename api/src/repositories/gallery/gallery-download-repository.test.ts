@@ -179,6 +179,8 @@ describe('GalleryDownloadRepository', () => {
       expect(sqlText).to.include('"gd"."gallery_id" = 42');
       expect(sqlText).to.match(/exists/i);
       expect(sqlText).to.include('"dv"."record_end_date" is null');
+      // Counts what the list shows: downloads with an approved version.
+      expect(sqlText).to.include(`"dv"."decision" = 'approved'`);
       expect(sqlText).to.include('count(*)');
     });
   });

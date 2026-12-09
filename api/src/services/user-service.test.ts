@@ -90,63 +90,35 @@ describe('UserService', () => {
     });
   });
 
-  describe('isSystemUserAdmin', () => {
+  describe('isSystemAdministrator', () => {
     afterEach(() => {
       sinon.restore();
     });
 
-    it('should not be an admin', async () => {
-      const mockDBConnection = getMockDBConnection();
-      const userService = new UserService(mockDBConnection);
-      const mockUserObject = {
-        role_names: [],
-        display_name: null,
-        given_name: null,
-        family_name: null,
-        email: null,
-        agency: null,
-        notes: null
-      } as unknown as SystemUserExtended;
-      sinon.stub(UserService.prototype, 'getUserById').resolves(mockUserObject);
+    const stubUserWithRoles = (roleNames: string[]) =>
+      sinon
+        .stub(UserService.prototype, 'getUserById')
+        .resolves({ role_names: roleNames } as unknown as SystemUserExtended);
 
-      const isAdmin = await userService.isSystemUserAdmin();
-      expect(isAdmin).to.be.false;
+    it("is true when the connection's user holds the System Administrator role", async () => {
+      const getUserStub = stubUserWithRoles([SYSTEM_ROLE.SYSTEM_ADMIN]);
+
+      const result = await new UserService(getMockDBConnection({ systemUserId: () => 7 })).isSystemAdministrator();
+
+      expect(result).to.be.true;
+      expect(getUserStub).to.have.been.calledOnceWith(7);
     });
 
-    it('should be an admin as data admin', async () => {
-      const mockDBConnection = getMockDBConnection();
-      const userService = new UserService(mockDBConnection);
-      const mockUserObject = {
-        role_names: [SYSTEM_ROLE.DATA_ADMINISTRATOR],
-        display_name: null,
-        given_name: null,
-        family_name: null,
-        email: null,
-        agency: null,
-        notes: null
-      } as unknown as SystemUserExtended;
-      sinon.stub(UserService.prototype, 'getUserById').resolves(mockUserObject);
+    it('is false for a data administrator', async () => {
+      stubUserWithRoles([SYSTEM_ROLE.DATA_ADMINISTRATOR]);
 
-      const isAdmin = await userService.isSystemUserAdmin();
-      expect(isAdmin).to.be.true;
+      expect(await new UserService(getMockDBConnection()).isSystemAdministrator()).to.be.false;
     });
 
-    it('should be an admin as system admin', async () => {
-      const mockDBConnection = getMockDBConnection();
-      const userService = new UserService(mockDBConnection);
-      const mockUserObject = {
-        role_names: [SYSTEM_ROLE.SYSTEM_ADMIN],
-        display_name: null,
-        given_name: null,
-        family_name: null,
-        email: null,
-        agency: null,
-        notes: null
-      } as unknown as SystemUserExtended;
-      sinon.stub(UserService.prototype, 'getUserById').resolves(mockUserObject);
+    it('is false for a user with no role', async () => {
+      stubUserWithRoles([]);
 
-      const isAdmin = await userService.isSystemUserAdmin();
-      expect(isAdmin).to.be.true;
+      expect(await new UserService(getMockDBConnection()).isSystemAdministrator()).to.be.false;
     });
   });
 

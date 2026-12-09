@@ -26,7 +26,8 @@ const ticket: ITicketExtended = {
   references: [],
   ticket_system_users: [],
   data_requests: [],
-  submission_uploads: []
+  submission_uploads: [],
+  download_versions: []
 };
 
 /**

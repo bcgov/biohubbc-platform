@@ -187,7 +187,7 @@ describe('Download Parquet pipeline (integration)', function () {
    * there is no stored current-version pointer to set.
    */
   async function createDownloadVersionFor(downloadId: string): Promise<string> {
-    const version = await downloadVersionRepo.createDownloadVersion(downloadId);
+    const version = await downloadVersionRepo.createDownloadVersion(downloadId, null, 'approved');
     return version.download_version_id;
   }
 
@@ -469,15 +469,27 @@ describe('Download Parquet pipeline (integration)', function () {
   }
 
   /**
-   * Helper: the part of a download version's stored feature set that holds one feature type, as
-   * the job reads it before writing that type's file. Null when the version has no such feature.
+   * Helper: the part of a download version's stored feature set that holds one feature type, with
+   * its feature count, as the job reads it before writing that type's file. The ids are null and
+   * the count 0 when the version has no such feature.
    */
-  async function featureIdsOfType(downloadVersionId: string, featureTypeName: string): Promise<Buffer | null> {
+  async function fileFeatureSetOfType(
+    downloadVersionId: string,
+    featureTypeName: string
+  ): Promise<{ featureIds: Buffer | null; featureCount: number }> {
     const fileFeatureSets = await pipelineService.listDownloadVersionFileFeatureSets(downloadVersionId, [
       featureTypeName
     ]);
+    const fileFeatureSet = fileFeatureSets.find((set) => set.featureTypeName === featureTypeName);
 
-    return fileFeatureSets.find((set) => set.featureTypeName === featureTypeName)?.featureIds ?? null;
+    return { featureIds: fileFeatureSet?.featureIds ?? null, featureCount: fileFeatureSet?.featureCount ?? 0 };
+  }
+
+  /**
+   * Helper: the ids alone of `fileFeatureSetOfType`. Null when the version has no such feature.
+   */
+  async function featureIdsOfType(downloadVersionId: string, featureTypeName: string): Promise<Buffer | null> {
+    return (await fileFeatureSetOfType(downloadVersionId, featureTypeName)).featureIds;
   }
 
   /**
@@ -1039,7 +1051,7 @@ describe('Download Parquet pipeline (integration)', function () {
         downloadVersionId,
         properties: emptyProperties,
         featureTypeName: 'survey',
-        featureIds: await featureIdsOfType(downloadVersionId, 'survey')
+        ...(await fileFeatureSetOfType(downloadVersionId, 'survey'))
       });
 
       const artifactRows = await connection.sql(SQL`
@@ -1101,7 +1113,7 @@ describe('Download Parquet pipeline (integration)', function () {
         downloadVersionId,
         properties: emptyProperties,
         featureTypeName: 'survey',
-        featureIds: await featureIdsOfType(downloadVersionId, 'survey')
+        ...(await fileFeatureSetOfType(downloadVersionId, 'survey'))
       });
 
       const afterFirst = await connection.sql(SQL`
@@ -1122,7 +1134,7 @@ describe('Download Parquet pipeline (integration)', function () {
         downloadVersionId,
         properties: emptyProperties,
         featureTypeName: 'survey',
-        featureIds: await featureIdsOfType(downloadVersionId, 'survey')
+        ...(await fileFeatureSetOfType(downloadVersionId, 'survey'))
       });
 
       const afterSecond = await connection.sql(SQL`
@@ -1160,14 +1172,14 @@ describe('Download Parquet pipeline (integration)', function () {
         downloadVersionId,
         properties: emptyProperties,
         featureTypeName: 'survey',
-        featureIds: await featureIdsOfType(downloadVersionId, 'survey')
+        ...(await fileFeatureSetOfType(downloadVersionId, 'survey'))
       });
       await pipelineService.writeFeatureTypeParquet({
         downloadId,
         downloadVersionId,
         properties: emptyProperties,
         featureTypeName: 'capture',
-        featureIds: await featureIdsOfType(downloadVersionId, 'capture')
+        ...(await fileFeatureSetOfType(downloadVersionId, 'capture'))
       });
 
       const artifactRows = await connection.sql(SQL`
@@ -1190,6 +1202,94 @@ describe('Download Parquet pipeline (integration)', function () {
       }
       // The two artifact_ids are distinct
       expect(artifactRows.rows[0].artifact_id).to.not.equal(artifactRows.rows[1].artifact_id);
+    });
+
+    it("stores on each artifact link the number of features of its type in the version's stored set", async () => {
+      stubParquetAndUpload();
+
+      const submissionId = await createTestSubmission(connection);
+      await createTestFeature(connection, submissionId, 'survey', { name: 'Count survey 1' });
+      await createTestFeature(connection, submissionId, 'survey', { name: 'Count survey 2' });
+      await createTestFeature(connection, submissionId, 'survey', { name: 'Count survey 3' });
+      await createTestFeature(connection, submissionId, 'capture', { comment: 'Count capture 1' });
+      await createTestFeature(connection, submissionId, 'capture', { comment: 'Count capture 2' });
+      const downloadId = await createPolicyDownload();
+      const downloadVersionId = await createDownloadVersionFor(downloadId);
+      const source = await downloadRepo.getDownloadSource(downloadId);
+
+      // No feature of this type exists, so its statement resolves to an empty file.
+      const emptyFeatureType = 'observation_subcount_measurement';
+      const emptyTypeFeatures = await connection.sql(SQL`
+        SELECT count(*)::integer AS feature_count
+        FROM submission_feature sf
+        INNER JOIN feature_type ft ON ft.feature_type_id = sf.feature_type_id
+        WHERE ft.name = ${emptyFeatureType};
+      `);
+      expect(emptyTypeFeatures.rows[0].feature_count, 'precondition: no feature of the empty type').to.equal(0);
+
+      // Build the version's files as the job does: store the set, split it once, write each file
+      // with the count the split gave it.
+      const statements = [broadStatement('survey'), broadStatement('capture'), broadStatement(emptyFeatureType)];
+      await pipelineService.storeDownloadVersionFeatureSet({ downloadVersionId, source, statements });
+      const fileFeatureSets = await pipelineService.listDownloadVersionFileFeatureSets(
+        downloadVersionId,
+        statements.map((statement) => statement.urn_feature_type)
+      );
+      for (const { featureTypeName, featureIds, featureCount } of fileFeatureSets) {
+        await pipelineService.writeFeatureTypeParquet({
+          downloadId,
+          downloadVersionId,
+          properties: emptyProperties,
+          featureTypeName,
+          featureIds,
+          featureCount
+        });
+      }
+
+      // The features of each type in the stored set, counted by membership rather than by the
+      // build's own split.
+      const storedSetCounts = await connection.sql(SQL`
+        SELECT ft.name, count(*)::integer AS feature_count
+        FROM submission_feature sf
+        INNER JOIN feature_type ft ON ft.feature_type_id = sf.feature_type_id
+        WHERE rb_contains(
+          (SELECT feature_ids FROM download_version WHERE download_version_id = ${downloadVersionId}),
+          sf.submission_feature_id
+        )
+        GROUP BY ft.name;
+      `);
+      const expectedCountByType = new Map<string, number>(
+        storedSetCounts.rows.map((row: { name: string; feature_count: number }) => [row.name, row.feature_count])
+      );
+      // The set holds at least the features created above, and nothing of the empty type.
+      expect(expectedCountByType.get('survey'), 'surveys in the stored set').to.be.at.least(3);
+      expect(expectedCountByType.get('capture'), 'captures in the stored set').to.be.at.least(2);
+      expect(expectedCountByType.has(emptyFeatureType)).to.equal(false);
+
+      const linkRows = await connection.sql(SQL`
+        SELECT feature_type_name, feature_count
+        FROM download_version_artifact
+        WHERE download_version_id = ${downloadVersionId}
+          AND record_end_date IS NULL
+        ORDER BY feature_type_name;
+      `);
+      expect(linkRows.rows).to.deep.equal([
+        { feature_type_name: 'capture', feature_count: expectedCountByType.get('capture') },
+        { feature_type_name: emptyFeatureType, feature_count: 0 },
+        { feature_type_name: 'survey', feature_count: expectedCountByType.get('survey') }
+      ]);
+
+      // Together the files hold every feature in the set.
+      const setSize = await connection.sql(SQL`
+        SELECT rb_cardinality(feature_ids)::integer AS set_size
+        FROM download_version
+        WHERE download_version_id = ${downloadVersionId};
+      `);
+      const storedCountTotal = linkRows.rows.reduce(
+        (total: number, row: { feature_count: number }) => total + row.feature_count,
+        0
+      );
+      expect(storedCountTotal).to.equal(setSize.rows[0].set_size);
     });
   });
 

@@ -45,8 +45,9 @@ describe('paths/download/{downloadId}/export/index', () => {
           part_count: 0
         }
       ];
-      const listStub = sinon.stub(DownloadExportService.prototype, 'listDownloadVersionExports').resolves(rows);
-      const countStub = sinon.stub(DownloadExportService.prototype, 'listDownloadVersionExportsCount').resolves(2);
+      const listStub = sinon
+        .stub(DownloadExportService.prototype, 'listDownloadVersionExports')
+        .resolves({ exports: rows, count: 2 });
 
       // Step 2: Send the request
       const { mockReq, mockRes, mockNext } = getRequestHandlerMocks();
@@ -63,7 +64,6 @@ describe('paths/download/{downloadId}/export/index', () => {
         sort: undefined,
         order: undefined
       });
-      expect(countStub).to.have.been.calledOnceWith(DOWNLOAD_ID);
 
       // Step 4: Verify the response
       expect(mockRes.statusValue).to.equal(200);
@@ -86,8 +86,7 @@ describe('paths/download/{downloadId}/export/index', () => {
         .stub(db.dbDependencies, 'getAPIUserDBConnection')
         .returns(dbConnectionObj);
 
-      sinon.stub(DownloadExportService.prototype, 'listDownloadVersionExports').resolves([]);
-      sinon.stub(DownloadExportService.prototype, 'listDownloadVersionExportsCount').resolves(0);
+      sinon.stub(DownloadExportService.prototype, 'listDownloadVersionExports').resolves({ exports: [], count: 0 });
 
       const { mockReq, mockRes, mockNext } = getRequestHandlerMocks();
       mockReq.params = { downloadId: DOWNLOAD_ID };
@@ -105,7 +104,6 @@ describe('paths/download/{downloadId}/export/index', () => {
       const dbConnectionObj = getMockDBConnection({ systemUserId: () => 42 });
       sinon.stub(db.dbDependencies, 'getDBConnection').returns(dbConnectionObj);
       sinon.stub(DownloadExportService.prototype, 'listDownloadVersionExports').rejects(new HTTP403('Access denied'));
-      sinon.stub(DownloadExportService.prototype, 'listDownloadVersionExportsCount').resolves(0);
 
       // Step 2: Send the request and capture the error
       const { mockReq, mockRes, mockNext } = getRequestHandlerMocks();

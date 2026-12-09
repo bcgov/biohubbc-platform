@@ -5,8 +5,10 @@ import {
   DownloadDetail,
   DownloadListResponse,
   DownloadVersion,
+  DownloadVersionDecisionResponse,
   DownloadVersionFeatureListResponse,
-  DownloadVersionListResponse
+  DownloadVersionListResponse,
+  UpdateDownloadVersionDecisionRequest
 } from 'interfaces/useDownloadApi.interface';
 import { ApiPaginationRequestOptions } from 'types/pagination';
 
@@ -136,6 +138,27 @@ export const useDownloadApi = (axios: AxiosInstance) => {
     return data;
   };
 
+  /**
+   * Set the review decision of a download version. System administrators only.
+   *
+   * @param {string} downloadId - The parent download ID.
+   * @param {string} downloadVersionId - The download version ID.
+   * @param {UpdateDownloadVersionDecisionRequest} payload - The decision to store.
+   * @return {Promise<DownloadVersionDecisionResponse>} The version and the decision it now holds.
+   */
+  const updateDownloadVersionDecision = async (
+    downloadId: string,
+    downloadVersionId: string,
+    payload: UpdateDownloadVersionDecisionRequest
+  ): Promise<DownloadVersionDecisionResponse> => {
+    const { data } = await axios.patch<DownloadVersionDecisionResponse>(
+      `/api/administrative/download/${downloadId}/version/${downloadVersionId}/decision`,
+      payload
+    );
+
+    return data;
+  };
+
   return {
     getDownloads,
     createDownload,
@@ -143,6 +166,7 @@ export const useDownloadApi = (axios: AxiosInstance) => {
     getDownload,
     listDownloadVersions,
     getDownloadVersion,
-    listDownloadVersionFeatures
+    listDownloadVersionFeatures,
+    updateDownloadVersionDecision
   };
 };

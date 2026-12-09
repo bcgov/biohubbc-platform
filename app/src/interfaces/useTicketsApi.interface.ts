@@ -1,5 +1,6 @@
 import { ApiPaginationRequestOptions, ApiPaginationResponseParams } from 'types/pagination';
 import { DataRequestResponse } from './useDataRequestApi.interface';
+import { DownloadStatus, DownloadVersionDecision } from './useDownloadApi.interface';
 import { ITagSummary } from './useTagsApi.interface';
 
 export type TicketStatus = 'open' | 'closed';
@@ -122,12 +123,30 @@ export interface TicketSubmissionUploadResponse {
   reviews: TicketSubmissionUploadReviews;
 }
 
+/**
+ * A download version linked to a ticket (a data release). Returned to system administrators only; everyone else
+ * receives none.
+ */
+export interface TicketDownloadVersion {
+  download_version_id: string;
+  download_id: string;
+  /** The name of the download's policy. */
+  name: string;
+  /** The version's build status. */
+  status: DownloadStatus;
+  decision: DownloadVersionDecision;
+  create_date: string;
+  /** The feature count of each feature type file the build has written; empty until it writes one. */
+  feature_type_counts: { feature_type_name: string; feature_count: number }[];
+}
+
 export interface ITicketExtended extends ITicket {
   statuses: ITicketStatusLog[];
   comments: ITicketCommentLog[];
   references: ITicketReference[];
   data_requests: DataRequestResponse[];
   submission_uploads: TicketSubmissionUploadResponse[];
+  download_versions: TicketDownloadVersion[];
   ticket_system_users: ITicketSystemUser[];
 }
 

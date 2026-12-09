@@ -147,7 +147,7 @@ export const processDownloadJobHandler: PgBoss.WorkHandler<IProcessDownloadJobDa
       // idempotent, and the artifact + download_artifact inserts use ON CONFLICT DO NOTHING. A
       // mid-job retry re-runs the whole loop and rewrites every file at the same key from the same
       // stored set, so the re-writes converge to the same state.
-      for (const { featureTypeName, featureIds } of fileFeatureSets) {
+      for (const { featureTypeName, featureIds, featureCount } of fileFeatureSets) {
         await withConnection(async (connection) => {
           const properties = schemaLookup.get(featureTypeName) ?? [];
           await new DownloadPipelineService(connection).writeFeatureTypeParquet({
@@ -155,7 +155,8 @@ export const processDownloadJobHandler: PgBoss.WorkHandler<IProcessDownloadJobDa
             downloadVersionId,
             properties,
             featureTypeName,
-            featureIds
+            featureIds,
+            featureCount
           });
         });
       }

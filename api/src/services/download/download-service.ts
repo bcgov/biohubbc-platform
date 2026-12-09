@@ -12,9 +12,13 @@ import {
 } from '../../models/download';
 import { DownloadStatusEnum } from '../../models/download-status';
 import {
+  DownloadVersionDecision,
+  DownloadVersionDecisionResult,
   DownloadVersionFeature,
   DownloadVersionRecord,
-  DownloadVersionStatusRecord
+  DownloadVersionReviewRecord,
+  DownloadVersionStatusRecord,
+  TicketDownloadVersion
 } from '../../models/download-version';
 import { DownloadVersionExportListRow } from '../../models/download-version-export';
 import { ExpressionTree } from '../../models/expression-tree';
@@ -30,6 +34,7 @@ import { DBService } from '../db-service';
 import { ExpressionTreeService } from '../expression-tree-service';
 import { BucketType, ObjectStorageService } from '../object-storage/object-storage-service';
 import { SubmissionService } from '../submission-service';
+import { UserService } from '../user-service';
 import { DownloadPolicyService } from './download-policy-service';
 
 const defaultLog = getLogger('services/download/download-service');
@@ -69,6 +74,7 @@ export class DownloadService extends DBService {
   teamService: TeamService;
   expressionTreeService: ExpressionTreeService;
   downloadPolicyService: DownloadPolicyService;
+  userService: UserService;
   submissionService: SubmissionService;
 
   /**
@@ -92,6 +98,7 @@ export class DownloadService extends DBService {
     this.teamService = new TeamService(connection);
     this.expressionTreeService = new ExpressionTreeService(connection);
     this.downloadPolicyService = new DownloadPolicyService(connection);
+    this.userService = new UserService(connection);
     this.submissionService = new SubmissionService(connection);
   }
 
@@ -215,7 +222,8 @@ export class DownloadService extends DBService {
     // first version and enqueues the worker job keyed on it — the version is the temporal axis the
     // parquet/export pipeline links artifacts to. The write + enqueue ride the route's transaction
     // so a mid-flow failure rolls back the download and its version together.
-    await this.rerunDownload(download_id);
+    // Self-serve: no ticket, and approved, since it holds only what the requester can already see.
+    await this.rerunDownload(download_id, null, 'approved');
 
     return { download_id };
   }
@@ -228,11 +236,17 @@ export class DownloadService extends DBService {
    * the caller's transaction, so the worker only sees the job after commit.
    *
    * @param {string} downloadId - The download ID to materialize a new version for.
+   * @param {(string | null)} ticketId - The ticket the new version is reviewed on, or null.
+   * @param {DownloadVersionDecision} decision - The new version's review decision.
    * @return {Promise<DownloadVersionRecord>} The newly created version.
    * @memberof DownloadService
    */
-  async rerunDownload(downloadId: string): Promise<DownloadVersionRecord> {
-    const version = await this.downloadVersionRepository.createDownloadVersion(downloadId);
+  async rerunDownload(
+    downloadId: string,
+    ticketId: string | null,
+    decision: DownloadVersionDecision
+  ): Promise<DownloadVersionRecord> {
+    const version = await this.downloadVersionRepository.createDownloadVersion(downloadId, ticketId, decision);
     await DownloadService.dependencies.publishProcessDownloadJob(this.connection, {
       downloadVersionId: version.download_version_id
     });
@@ -242,12 +256,17 @@ export class DownloadService extends DBService {
   /**
    * Get a download record by ID.
    *
+   * For anyone but a system admin the download's version is its newest approved one, and a
+   * download with no approved version is not found.
+   *
    * @param {string} downloadId - The download ID.
    * @return {Promise<DownloadDetailRecord | null>}
    * @memberof DownloadService
    */
   async findDownloadById(downloadId: string): Promise<DownloadDetailRecord | null> {
-    return this.downloadRepository.findDownloadById(downloadId);
+    const approvedOnly = !(await this.userService.isSystemAdministrator());
+
+    return this.downloadRepository.findDownloadById(downloadId, approvedOnly);
   }
 
   /**
@@ -263,6 +282,9 @@ export class DownloadService extends DBService {
    * Pre-joining the exports lets the frontend render from props without a
    * per-row fetch or cache map.
    *
+   * For anyone but a system admin, each download is listed at its newest approved version with
+   * the exports of its approved versions, and a download with no approved version is not listed.
+   *
    * @param {number} systemUserId - The user ID.
    * @param {ApiPaginationOptions} [pagination] - Optional pagination/sort options.
    * @return {Promise<{ downloads: DownloadListRecord[]; count: number }>}
@@ -272,8 +294,11 @@ export class DownloadService extends DBService {
     systemUserId: number,
     pagination?: ApiPaginationOptions
   ): Promise<{ downloads: DownloadListRecord[]; count: number }> {
+    const approvedOnly = !(await this.userService.isSystemAdministrator());
+
     const { downloads: baseDownloads, count } = await this.downloadRepository.getDownloadsByTeamMembership(
       systemUserId,
+      approvedOnly,
       pagination
     );
 
@@ -282,7 +307,10 @@ export class DownloadService extends DBService {
     }
 
     const downloadIds = baseDownloads.map((d) => d.download_id);
-    const exportRows = await this.downloadVersionExportRepository.listDownloadVersionExportsByDownloadIds(downloadIds);
+    const exportRows = await this.downloadVersionExportRepository.listDownloadVersionExportsByDownloadIds(
+      downloadIds,
+      approvedOnly
+    );
 
     const exportsByDownloadId = groupExportsByDownloadId(exportRows);
 
@@ -295,39 +323,68 @@ export class DownloadService extends DBService {
   }
 
   /**
-   * List versions belonging to a download.
+   * List one page of a download's versions and count all of them: every version for a system
+   * admin, the approved ones for anyone else. The caller is looked up once for the page and the
+   * count.
    *
    * @param {string} downloadId - The parent download ID.
    * @param {ApiPaginationOptions} [pagination] - Optional pagination and sorting parameters.
-   * @return {Promise<DownloadVersionStatusRecord[]>} The matching download versions.
+   * @return {Promise<{ versions: DownloadVersionStatusRecord[]; count: number }>} The page and the total.
    */
   async listDownloadVersions(
     downloadId: string,
     pagination?: ApiPaginationOptions
-  ): Promise<DownloadVersionStatusRecord[]> {
-    return this.downloadVersionRepository.listDownloadVersions(downloadId, pagination);
+  ): Promise<{ versions: DownloadVersionStatusRecord[]; count: number }> {
+    const approvedOnly = !(await this.userService.isSystemAdministrator());
+
+    const [versions, count] = await Promise.all([
+      this.downloadVersionRepository.listDownloadVersions(downloadId, approvedOnly, pagination),
+      this.downloadVersionRepository.listDownloadVersionsCount(downloadId, approvedOnly)
+    ]);
+
+    return { versions, count };
   }
 
   /**
-   * Count versions for a download.
-   *
-   * The count method follows its paired list method's name: `listDownloadVersionsCount`.
+   * Find a download's newest version, whatever its decision.
    *
    * @param {string} downloadId - The parent download ID.
-   * @return {Promise<number>} The number of matching download versions.
+   * @return {Promise<DownloadVersionReviewRecord | null>} The newest version's review state, or
+   *   null when the download has none.
+   * @memberof DownloadService
    */
-  async listDownloadVersionsCount(downloadId: string): Promise<number> {
-    return this.downloadVersionRepository.listDownloadVersionsCount(downloadId);
+  async findLatestDownloadVersion(downloadId: string): Promise<DownloadVersionReviewRecord | null> {
+    return this.downloadVersionRepository.findLatestDownloadVersion(downloadId);
+  }
+
+  /**
+   * Find the download versions linked to a ticket (its data releases), oldest first, each with
+   * its stored per-type feature counts.
+   *
+   * This read applies no visibility rule: the caller decides who receives releases
+   * (`TicketService.getTicket` returns them to system admins only).
+   *
+   * @param {string} ticketId - Ticket UUID.
+   * @return {Promise<TicketDownloadVersion[]>} The ticket's versions; empty when it has none.
+   * @memberof DownloadService
+   */
+  async findDownloadVersionsByTicketId(ticketId: string): Promise<TicketDownloadVersion[]> {
+    return this.downloadVersionRepository.findDownloadVersionsByTicketId(ticketId);
   }
 
   /**
    * Get one version belonging to a download.
    *
+   * A version that is not approved (pending or denied) is returned to a system admin only; for
+   * anyone else it is not found. The features, feature types and export reads go through this
+   * method and inherit the rule.
+   *
    * @param {string} downloadId - The parent download ID.
    * @param {string} downloadVersionId - The download version ID.
    * @return {Promise<DownloadVersionStatusRecord>} The requested download version status record.
    * @throws {ApiNotFoundError} When the download version does not exist.
-   * @throws {HTTP404} When the download version does not belong to the parent download.
+   * @throws {HTTP404} When the download version does not belong to the parent download, or is not
+   *   approved and the caller is not a system admin.
    */
   async getDownloadVersion(downloadId: string, downloadVersionId: string): Promise<DownloadVersionStatusRecord> {
     const version = await this.downloadVersionRepository.getDownloadVersion(downloadVersionId);
@@ -336,7 +393,47 @@ export class DownloadService extends DBService {
       throw new HTTP404('Download version not found');
     }
 
+    if (version.decision !== 'approved' && !(await this.userService.isSystemAdministrator())) {
+      throw new HTTP404('Download version not found');
+    }
+
     return version;
+  }
+
+  /**
+   * Record a system admin's review decision on a version of a download.
+   *
+   * The version row is locked first, so two concurrent decisions are applied one after the other.
+   * A repeat of the stored decision returns it without writing the row. A decision governs only
+   * who the version is returned to: it starts no build and writes no other column, and it applies
+   * to any version, with or without a ticket.
+   *
+   * Does not enforce authorization — the route admits system administrators only.
+   *
+   * @param {string} downloadId - The parent download ID.
+   * @param {string} downloadVersionId - The download version ID.
+   * @param {DownloadVersionDecision} decision - The requested decision; `pending` clears a prior one.
+   * @return {Promise<DownloadVersionDecisionResult>} The version id and its stored decision.
+   * @throws {ApiNotFoundError} When the download version does not exist.
+   * @throws {HTTP404} When the download version does not belong to the parent download.
+   * @memberof DownloadService
+   */
+  async updateDownloadVersionDecision(
+    downloadId: string,
+    downloadVersionId: string,
+    decision: DownloadVersionDecision
+  ): Promise<DownloadVersionDecisionResult> {
+    const version = await this.downloadVersionRepository.getDownloadVersionWithLock(downloadVersionId);
+
+    if (version.download_id !== downloadId) {
+      throw new HTTP404('Download version not found');
+    }
+
+    if (version.decision === decision) {
+      return { download_version_id: version.download_version_id, decision: version.decision };
+    }
+
+    return this.downloadVersionRepository.updateDownloadVersionDecision(downloadVersionId, decision);
   }
 
   /**
@@ -419,33 +516,43 @@ export class DownloadService extends DBService {
    *
    * Throws HTTP403 if the user is not a member of any linked team.
    *
+   * A system admin is returned the download without the team check, at its newest version of any
+   * decision. For anyone else the team check comes first and does not depend on the download's
+   * versions (a non-member gets HTTP403 whatever they are); the download is then read at its
+   * newest approved version, and one with no approved version is not found (HTTP404).
+   *
    * @param {string} downloadId - The download ID.
    * @param {number | null} systemUserId - The authenticated user's ID, or null if unauthenticated.
+   * @param {boolean} [isSystemAdministrator] - Whether the caller is a system admin, when the caller
+   *   of this method has already looked it up; looked up here when omitted.
    * @return {Promise<DownloadDetailRecord>} The download record (avoids a second fetch by the caller).
    * @memberof DownloadService
    */
-  async getAuthorizedDownload(downloadId: string, systemUserId: number | null): Promise<DownloadDetailRecord> {
-    const download = await this.downloadRepository.findDownloadById(downloadId);
+  async getAuthorizedDownload(
+    downloadId: string,
+    systemUserId: number | null,
+    isSystemAdministrator?: boolean
+  ): Promise<DownloadDetailRecord> {
+    isSystemAdministrator ??= await this.userService.isSystemAdministrator();
+
+    // Anonymous downloads have no team associations — UUID is the credential
+    if (!isSystemAdministrator && (await this.downloadRepository.isDownloadClaimedByTeam(downloadId))) {
+      // Team-based downloads require an authenticated user
+      if (systemUserId === null) {
+        throw new HTTP403('Access denied');
+      }
+
+      // Check team membership via download_team
+      const authorized = await this.downloadRepository.isUserAuthorizedForDownload(downloadId, systemUserId);
+      if (!authorized) {
+        throw new HTTP403('Access denied');
+      }
+    }
+
+    const download = await this.downloadRepository.findDownloadById(downloadId, !isSystemAdministrator);
 
     if (!download) {
       throw new HTTP404('Download not found');
-    }
-
-    // Anonymous downloads have no team associations — UUID is the credential
-    const hasTeams = await this.downloadRepository.isDownloadClaimedByTeam(downloadId);
-    if (!hasTeams) {
-      return download;
-    }
-
-    // Team-based downloads require an authenticated user
-    if (systemUserId === null) {
-      throw new HTTP403('Access denied');
-    }
-
-    // Check team membership via download_team
-    const authorized = await this.downloadRepository.isUserAuthorizedForDownload(downloadId, systemUserId);
-    if (!authorized) {
-      throw new HTTP403('Access denied');
     }
 
     return download;
@@ -454,12 +561,16 @@ export class DownloadService extends DBService {
   /**
    * Check whether a request can access a download by UUID or linked-team membership.
    *
+   * This is the route authorization check, so it does not depend on who is asking or on the
+   * decisions of the download's versions: a download whose versions are all pending is still
+   * found. The handler's own read then applies the approved-only rule.
+   *
    * @param {string} downloadId - The download ID.
    * @param {number | null} systemUserId - The authenticated user's ID, or null.
    * @return {Promise<boolean>}
    */
   async isUserAuthorizedForDownload(downloadId: string, systemUserId: number | null): Promise<boolean> {
-    const download = await this.downloadRepository.findDownloadById(downloadId);
+    const download = await this.downloadRepository.findDownloadById(downloadId, false);
 
     if (!download) {
       defaultLog.warn({
@@ -581,12 +692,15 @@ export class DownloadService extends DBService {
    * @param {string} downloadId - The download ID.
    * @param {number} systemUserId - The claiming user's ID.
    * @return {Promise<void>}
-   * @throws {HTTP404} If the download doesn't exist.
+   * @throws {HTTP404} If the download doesn't exist, or has no approved version and the caller is
+   *   not a system admin.
    * @throws {HTTP409} If the download already has team associations.
    * @memberof DownloadService
    */
   async claimDownload(downloadId: string, systemUserId: number): Promise<void> {
-    const download = await this.downloadRepository.findDownloadById(downloadId);
+    const approvedOnly = !(await this.userService.isSystemAdministrator());
+
+    const download = await this.downloadRepository.findDownloadById(downloadId, approvedOnly);
 
     if (!download) {
       throw new HTTP404('Download not found');
