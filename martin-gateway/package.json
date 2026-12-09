@@ -36,7 +36,7 @@
   },
   "devDependencies": {
     "@swc/cli": "^0.8.2",
-    "@swc/core": "^1.15.3",
+    "@swc/core": "^1.16.30",
     "@types/chai": "^4.3.14",
     "@types/express": "^4.17.13",
     "@types/jsonwebtoken": "^9.0.7",
