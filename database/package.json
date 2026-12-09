@@ -24,7 +24,7 @@
     "fix": "npm-run-all -l -s lint-fix format-fix"
   },
   "dependencies": {
-    "@swc/core": "^1.11.7",
+    "@swc/core": "^1.16.30",
     "knex": "^2.4.2",
     "pg": "^8.7.1",
     "typescript": "^5.9.3"

@@ -1,6 +1,6 @@
 import { QueryClient, useQueryClient } from '@tanstack/react-query';
 import { act, render } from '@testing-library/react';
-import { PropsWithChildren } from 'react';
+import { PropsWithChildren, useEffect } from 'react';
 import { AuthContextProps } from 'react-oidc-context';
 import { apiKeyQueryKeys } from 'utils/query-keys/api-key-query-keys';
 import App from './App';
@@ -22,19 +22,24 @@ vi.mock('react-oidc-context', async () => {
   };
 });
 vi.mock('hooks/useBiohubUserWrapper', () => ({ default: () => ({ isLoading: false, systemUserId: 1 }) }));
+const routerUnmounted = vi.fn();
 vi.mock('router/AppRouter', () => ({
   AppRouter: () => {
     currentClient = useQueryClient();
-    return null;
+    useEffect(() => routerUnmounted, []);
+    return <div data-testid="app-router" />;
   }
 }));
+
+const events = { addSilentRenewError: () => () => undefined };
 
 const identity = (subject: string | null, token = 'token'): AuthContextProps =>
   ({
     isAuthenticated: subject !== null,
     isLoading: false,
+    events,
     user: subject ? { profile: { sub: subject, iss: 'issuer' }, access_token: token } : null
-  }) as AuthContextProps;
+  }) as unknown as AuthContextProps;
 
 describe('App authentication cache boundary', () => {
   beforeEach(() => {
@@ -106,5 +111,33 @@ describe('App authentication cache boundary', () => {
     expect(currentClient).toBe(client);
     expect(currentClient.getQueryData(apiKeyQueryKeys.mine())).toEqual(['private-key']);
     client.clear();
+  });
+});
+
+describe('App authentication loading', () => {
+  beforeEach(() => {
+    routerUnmounted.mockClear();
+  });
+
+  it('shows a spinner instead of the router while the session is being established', () => {
+    auth = { ...identity(null), isLoading: true };
+
+    const { queryByTestId } = render(<App />);
+
+    expect(queryByTestId('app-router')).not.toBeInTheDocument();
+  });
+
+  it('keeps the router mounted while the token is refreshed', () => {
+    auth = identity('user-a');
+    const { getByTestId, rerender } = render(<App />);
+
+    auth = { ...identity('user-a'), isLoading: true, activeNavigator: 'signinSilent' };
+    rerender(<App />);
+    auth = identity('user-a', 'refreshed-token');
+    rerender(<App />);
+
+    expect(getByTestId('app-router')).toBeInTheDocument();
+    expect(routerUnmounted).not.toHaveBeenCalled();
+    currentClient.clear();
   });
 });
