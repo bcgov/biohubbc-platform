@@ -295,8 +295,8 @@ export class UploadIngestionService extends DBService {
    *
    * This completes the upload in the security bucket, submits the draft submission upload by opening
    * its ticket and enqueues the archive artifact(s) for malware scanning. The endpoint must
-   * first authorize the upload creator and owning contributor through the Upload discriminator,
-   * so the authenticated user is the upload's creator and the ticket's only initial member.
+   * first authorize the upload creator and owning contributor through the Upload discriminator.
+   * The ticket's team starts empty; it stays internal until a System Administrator invites someone.
    *
    * @param {CompleteMultipartUploadParams} params
    * @returns {Promise<void>}
@@ -348,8 +348,7 @@ export class UploadIngestionService extends DBService {
     const ticket = await this.ticketService.createTicket({
       subject: 'New Submission',
       description: `Submission ID: ${submissionUpload.submission_id}. Submission UUID: ${submissionRecord.uuid}. Upload UUID: ${uploadId}`,
-      priority: 'medium',
-      systemUserIds: [this.connection.systemUserId()]
+      priority: 'medium'
     });
     await this.submissionUploadService.submitDraftSubmissionUpload(
       submissionUpload.submission_upload_id,

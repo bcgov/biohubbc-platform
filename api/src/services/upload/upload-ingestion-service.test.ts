@@ -566,8 +566,7 @@ describe('UploadIngestionService', () => {
       expect(createTicketStub).to.have.been.calledOnceWith({
         subject: 'New Submission',
         description: `Submission ID: 123. Submission UUID: ${mockSubmission.uuid}. Upload UUID: upload-456`,
-        priority: 'medium',
-        systemUserIds: [1]
+        priority: 'medium'
       });
       expect(submitDraftStub).to.have.been.calledOnceWithExactly(mockSubmissionUploadId, mockTicketId);
       expect(createTicketStub).to.have.been.calledAfter(s3ClientStub.send);
