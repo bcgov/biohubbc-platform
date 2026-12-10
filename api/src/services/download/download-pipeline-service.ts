@@ -722,7 +722,8 @@ export function resolveEffectiveDownloadStatements(
     // same feature type.
     // A wildcard ALLOW that names one feature (`urn:*:*:<id>`) is expanded
     // the same way, though the feature has one type: every other type's
-    // subquery is a primary-key lookup that selects nothing. Such a
+    // subquery is a primary-key lookup that selects nothing, and gets an
+    // empty file, as any type with a statement and no features does. Such a
     // statement is expected to be uncommon, so it is not special-cased.
     const concreteStatements =
       statement.urn_feature_type === '*'
