@@ -4,9 +4,9 @@ const DB_SCHEMA = process.env.DB_SCHEMA;
 
 /**
  * Seed one data release for the admin ticket timeline, wherever the seeds run (local, pull request
- * previews and deployed dev): a download named "Seeded data release" whose single ready version is
- * pending a decision on the oldest data request ticket in the database. Nothing in the application
- * links a version to a ticket yet, so this is the only Data Release card a tester can open.
+ * previews and deployed dev): the newest data request is approved, and its own download gets a
+ * single ready version pending a decision on the request's ticket, as approving the request in the
+ * app would stage. The request's "View Release" links open it.
  *
  * Runs after the ticket and submission seeds, which it reads from.
  */
@@ -26,47 +26,47 @@ export async function seed(knex: Knex): Promise<void> {
   });
 }
 
-const DATA_RELEASE_NAME = 'Seeded data release';
-
 // The feature types the seeded release holds. Two keep the Data Release card short.
 const DATA_RELEASE_FEATURE_TYPE_NAMES = ['animal', 'telemetry'];
 
 /**
- * Create one data release: a download (outside the gallery) whose single ready version is linked
- * to the oldest data request ticket in the database with a pending decision, so the admin ticket timeline shows
- * a Data Release card to approve or deny. Nothing in the application links a version to a ticket
- * yet.
+ * Stage one data release on the newest active data request: its policy is set to approved and its
+ * own download gets one ready version, linked to the request's ticket with a pending decision, so
+ * the admin ticket timeline shows a Data Release card to approve or deny and the request shows
+ * "View Release". The oldest request is left reviewed, for a tester to approve in the app.
  *
  * The version stores a feature set holding every active animal and telemetry feature, as a build
  * would, and has one artifact per feature type in that set, each carrying the count the card shows. So the
  * version page lists its features. The artifact rows point at object keys shaped like the build's,
  * but no file is written to the object store: an export of this version cannot be built.
  *
- * Idempotent: returns without inserting when a policy named "Seeded data release" already exists.
- * Skipped when the database has no data request ticket or no feature of those types.
+ * Idempotent: returns without inserting when the request's download already has a version.
+ * Skipped when the database has fewer than two data requests or no feature of those types.
  */
 const seedDataRelease = async (trx: Knex.Transaction, createUser: number): Promise<void> => {
-  const existingPolicy = await trx('policy')
-    .select('policy_id')
-    .where({ name: DATA_RELEASE_NAME })
-    .whereNull('record_end_date')
-    .first();
+  // Requests seeded in one transaction share a create_date; ticket_id makes the pick stable.
+  const dataRequests: { ticket_id: string; download_id: string; policy_id: string }[] = await trx('data_request as dr')
+    .innerJoin('download as d', 'd.download_id', 'dr.download_id')
+    .whereNull('dr.record_end_date')
+    .orderBy([
+      { column: 'dr.create_date', order: 'desc' },
+      { column: 'dr.ticket_id', order: 'desc' }
+    ])
+    .select('dr.ticket_id', 'dr.download_id', 'd.policy_id');
 
-  if (existingPolicy) {
+  if (dataRequests.length < 2) {
     return;
   }
 
-  // A release belongs on a data request's ticket, not a submission upload's. Tickets seeded in one
-  // transaction share a create_date; ticket_id makes the pick stable.
-  const ticket = await trx('ticket as t')
-    .innerJoin('data_request as dr', 'dr.ticket_id', 't.ticket_id')
-    .select('t.ticket_id')
-    .whereNull('t.record_end_date')
-    .whereNull('dr.record_end_date')
-    .orderBy(['t.create_date', 't.ticket_id'])
+  const dataRequest = dataRequests[0];
+
+  const existingVersion = await trx('download_version')
+    .select('download_version_id')
+    .where({ download_id: dataRequest.download_id })
+    .whereNull('record_end_date')
     .first();
 
-  if (!ticket) {
+  if (existingVersion) {
     return;
   }
 
@@ -83,28 +83,13 @@ const seedDataRelease = async (trx: Knex.Transaction, createUser: number): Promi
     return;
   }
 
-  const [policy] = await trx('policy')
-    .insert({
-      name: DATA_RELEASE_NAME,
-      description: 'A built download version awaiting a system administrator decision on its ticket',
-      status: 'approved',
-      create_user: createUser
-    })
-    .returning(['policy_id']);
-
-  const [download] = await trx('download')
-    .insert({
-      policy_id: policy.policy_id,
-      format: 'parquet',
-      requested_by: null,
-      create_user: createUser
-    })
-    .returning(['download_id']);
+  // A request's status is its policy's status.
+  await trx('policy').where({ policy_id: dataRequest.policy_id }).update({ status: 'approved' });
 
   const [downloadVersion] = await trx('download_version')
     .insert({
-      download_id: download.download_id,
-      ticket_id: ticket.ticket_id,
+      download_id: dataRequest.download_id,
+      ticket_id: dataRequest.ticket_id,
       status: 'ready',
       decision: 'pending',
       feature_ids: trx.raw(
@@ -130,7 +115,7 @@ const seedDataRelease = async (trx: Knex.Transaction, createUser: number): Promi
     const [artifact] = await trx('artifact')
       .insert({
         bucket,
-        object_key: `downloads/${download.download_id}/versions/${downloadVersion.download_version_id}/${featureType.feature_type_name}/data.parquet`,
+        object_key: `downloads/${dataRequest.download_id}/versions/${downloadVersion.download_version_id}/${featureType.feature_type_name}/data.parquet`,
         artifact_status: 'uploaded',
         uploaded_at: trx.fn.now(),
         format: 'parquet',
