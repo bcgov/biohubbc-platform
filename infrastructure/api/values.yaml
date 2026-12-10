@@ -130,15 +130,24 @@ app:
   itisTsnLookupDelayMs: "1000"
   itisRequestTimeoutMs: "30000"
 
-  # GCNotify
-  gcnotify:
-    apiSecret: gcnotify-api-key # Secret for gcnotify api key
-    adminEmail: biohub@gov.bc.ca # admin email for gcnotify api
-    onboardingRequestEmailTemplate: 7779a104-b863-40ac-902f-1aa607d2071a # gcnotify email template id
-    onboardingRequestSmsTemplate: af2f1e40-bd72-4612-9c5a-567ee5b26ca5 # gcnotify sms template id
-    requestAccessSecureDocuments: 4bb42a76-f79b-424f-ad0f-ad3671389ec2 # gcnotify email request access secure documents template id
-    emailUrl: "https://api.notification.canada.ca/v2/notifications/email"
-    smsUrl: "https://api.notification.canada.ca/v2/notifications/sms" 
+  # BC Notify (email)
+  bcNotify:
+    # Base URL of the BC Notify gateway, without the /api/v1/... path the API appends. Set per
+    # environment in infrastructure/biohub-platform/values-<env>.yaml, equal to the queue chart's
+    # bcNotify.apiUrl, and to the gateway of the tenant that issued the key below. Empty makes every
+    # send fail with an error naming BC_NOTIFY_API_URL.
+    apiUrl: ""
+    # Secret holding the tenant's API key under the key `key`, created by hand in each namespace (see
+    # infrastructure/biohub-platform/README.md). Optional: without it the pod starts and every send
+    # fails with an error naming BC_NOTIFY_API_KEY. Read when the container starts, so restart the api
+    # and queue deployments after creating or rotating it.
+    apiKeySecret: bc-notify-api-key
+    # Longest wait for one BC Notify response, in milliseconds. A positive whole number.
+    requestTimeoutMs: "30000"
+    # Secret holding the administrators' comma-separated addresses under the key `recipients` (at most
+    # 100). Optional like the key, and read at container start. An empty name leaves
+    # BC_NOTIFY_ADMIN_RECIPIENTS unset, and the api then rejects secure document access requests.
+    adminRecipientsSecret: bc-notify-admin-recipients
 
 # Openshift Resources
 replicas: ""

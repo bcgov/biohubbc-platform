@@ -106,6 +106,18 @@ spec:
               value: {{ .Values.app.itisTsnLookupDelayMs | quote }}
             - name: ITIS_REQUEST_TIMEOUT_MS
               value: {{ .Values.app.itisRequestTimeoutMs | quote }}
+            # BC Notify. The URL and the key belong to one Notify tenant. The secret is optional, so the
+            # pod starts without it and sending an email fails naming BC_NOTIFY_API_KEY.
+            - name: BC_NOTIFY_API_URL
+              value: {{ .Values.app.bcNotify.apiUrl | quote }}
+            - name: BC_NOTIFY_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  key: key
+                  name: {{ .Values.app.bcNotify.apiKeySecret }}
+                  optional: true
+            - name: BC_NOTIFY_REQUEST_TIMEOUT_MS
+              value: {{ .Values.app.bcNotify.requestTimeoutMs | quote }}
             # Database
             - name: TZ
               value: {{ .Values.app.timezone }}

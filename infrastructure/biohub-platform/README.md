@@ -179,3 +179,43 @@ Local Martin configuration is defined inline in the `martin-config` entry of the
 block in `compose.yml`, and uses the same source-publication policy and a compatible image version to
 the deployed configuration. Environment specific differences (host port exposure,
 resources, TLS mode, and the database role source) are explicit in `.env` and the values files.
+
+## BC Notify (email)
+
+The api sends email through [BC Notify](https://github.com/bcgov/common-notify), and the queue is
+configured and validated for it at startup with the same settings. The gateway URL and request
+timeout are values (`bcNotify.apiUrl` and `bcNotify.requestTimeoutMs` under both
+`biohub-platform-api.app` and `biohub-platform-queue.app` in each `values-<env>.yaml`). The API key and
+the administrators' addresses are secrets, created manually in each namespace:
+
+| Secret | Key | Read by | Holds |
+| --- | --- | --- | --- |
+| `bc-notify-api-key` | `key` | api, queue | The API key issued by the Notify tenant that serves `bcNotify.apiUrl` |
+| `bc-notify-admin-recipients` | `recipients` | api | Comma-separated administrator addresses (at most 100) |
+
+Both secrets are referenced as optional, so pods start without them; a send then fails with an error
+naming the missing variable. PR previews run in `a0ec71-dev` and read its `bc-notify-api-key`, but
+`values-pr.yaml` clears the recipients secret name, so previews email no administrator and reject
+secure document access requests.
+
+Create or update the secrets in `a0ec71-dev`, `a0ec71-test` and `a0ec71-prod`. Reading the values
+with `read -rs` keeps them out of the shell history:
+
+```bash
+read -rs BC_NOTIFY_API_KEY
+oc create secret generic bc-notify-api-key --from-literal=key="$BC_NOTIFY_API_KEY" -n <namespace>
+
+read -r BC_NOTIFY_ADMIN_RECIPIENTS
+oc create secret generic bc-notify-admin-recipients \
+  --from-literal=recipients="$BC_NOTIFY_ADMIN_RECIPIENTS" -n <namespace>
+```
+
+Environment variables from a secret are read when a container starts, so restart the api and queue
+deployments (`oc get deployments -n <namespace>` lists them) after creating or changing either secret:
+
+```bash
+oc rollout restart deployment/<api-deployment> deployment/<queue-deployment> -n <namespace>
+```
+
+Outside production a Notify tenant delivers only to addresses on its safelist, so a tenant's
+non-production recipients must be safelisted in the Notify UI first.

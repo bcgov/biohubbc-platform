@@ -112,6 +112,12 @@ biohub-platform-api:
     objectStore:
       keyPrefix: biohub
 
+    # BC Notify (email). The key in this namespace's bc-notify-api-key secret must be issued for the
+    # tenant this gateway serves. Keep equal to biohub-platform-queue.app.bcNotify.apiUrl.
+    bcNotify:
+      apiUrl: "https://notify.digital.gov.bc.ca"
+      requestTimeoutMs: "30000"
+
     # Logging
     logging:
       level: info
@@ -164,6 +170,12 @@ biohub-platform-queue:
       enabled: true
       host: clamav
       port: 3310
+
+    # BC Notify (email). Same gateway as biohub-platform-api.app.bcNotify.apiUrl; both read the
+    # bc-notify-api-key secret.
+    bcNotify:
+      apiUrl: "https://notify.digital.gov.bc.ca"
+      requestTimeoutMs: "30000"
 
     # Logging
     logging:

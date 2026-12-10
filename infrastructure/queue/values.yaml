@@ -54,6 +54,19 @@ app:
   itisTsnLookupDelayMs: "1000"
   itisRequestTimeoutMs: "30000"
 
+  # BC Notify (email)
+  bcNotify:
+    # Base URL of the BC Notify gateway, without the /api/v1/... path BcNotifyService appends. Set per
+    # environment in infrastructure/biohub-platform/values-<env>.yaml, equal to the api chart's
+    # bcNotify.apiUrl, and to the gateway of the tenant that issued the key below.
+    apiUrl: ""
+    # Secret holding the tenant's API key under the key `key`; the same secret the api reads. Optional:
+    # without it the pod starts and sending an email fails with an error naming BC_NOTIFY_API_KEY. Read when
+    # the container starts, so restart the deployment after creating or rotating it.
+    apiKeySecret: bc-notify-api-key
+    # Longest wait for one BC Notify response, in milliseconds. A positive whole number.
+    requestTimeoutMs: "30000"
+
   # Logging
   logging:
     level: "" # Log level for logs written to the console (console transport)

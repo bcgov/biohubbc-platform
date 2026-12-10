@@ -10,6 +10,7 @@ import { initPgBoss } from './queue/pg-boss-service';
 import { authenticateRequestApiKey } from './request-handlers/security/api-key-authentication';
 import { authenticateRequest, authenticateRequestOptional } from './request-handlers/security/authentication';
 import { initRequestStorage } from './utils/async-request-storage';
+import { validateBcNotifyConfig } from './utils/bc-notify-config';
 import { scanFileForVirus } from './utils/file-utils';
 import { getLogger } from './utils/logger';
 import { getMartinConfig } from './utils/martin-config';
@@ -157,11 +158,19 @@ const openAPIFramework = initialize({
 // Path to view beautified openapi spec
 app.use('/api-docs', swaggerUIExperss.serve, swaggerUIExperss.setup(openAPIFramework.apiDoc));
 
-// Start api
+/**
+ * Validate startup configuration, initialize the database pool, constants and pg-boss, then start the
+ * HTTP server.
+ *
+ * @return {*}  {Promise<void>}
+ */
 async function main() {
   // Validated before anything is served, so a deployment whose tile settings contradict each other
   // is rejected here rather than by the first tile request of a session it already handed out.
   getMartinConfig();
+  // Email may be left unconfigured, but a value that is set and unusable is rejected here rather
+  // than by every send.
+  validateBcNotifyConfig();
 
   initDBPool(getDefaultPoolConfig());
   await initDBConstants();
