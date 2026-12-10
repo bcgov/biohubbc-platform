@@ -1,9 +1,11 @@
-// Acceptance tests for SIMSBIOHUB-1215 — the migration moves every data request onto a download:
-// data_request.download_id is required, data_request.policy_id is dropped, each request's download
-// carries the request's requester and is linked to the requesting team through download_team, and no
-// team_policy row stays active for a request that is not approved.
+// Acceptance tests for SIMSBIOHUB-1215 — the shape the migration leaves: data_request.download_id is
+// required, data_request.policy_id is dropped, each request's download carries the request's requester
+// and is linked to the requesting team through download_team, and no team_policy row stays active for a
+// request that is not approved.
 //
-// Read-only: the tests observe the migrated database. The transaction is rolled back all the same.
+// Read-only: the tests observe the migrated, seeded database. They check the schema and every request in
+// it, not the backfill itself: on a fresh database data_request is empty when the migration runs, and the
+// seeded requests are written in the new shape. The transaction is rolled back all the same.
 //
 // Run: make test-db
 // Requires: make web (database must be running with seed data)
