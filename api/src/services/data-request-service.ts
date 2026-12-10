@@ -446,9 +446,9 @@ export class DataRequestService extends DBService {
    * grant it gave. When it leaves `approved` the grant is withdrawn and the link is ended, so a
    * later approval finds no linked team.
    *
-   * The move that stages a release is refused while the policy has a deny statement, or a
-   * statement whose URN names a submission or a feature, before anything is written: a release
-   * applies allow statements only, by feature type and expression.
+   * The move that stages a release is refused while the policy has a deny statement, no allow
+   * statement, or a statement whose URN names a submission or a feature, before anything is written:
+   * a release applies allow statements only, by feature type and expression.
    *
    * Does not enforce authorization — the route admits system administrators only.
    *
@@ -457,8 +457,8 @@ export class DataRequestService extends DBService {
    * @return {Promise<DataRequest>} The data request with the status set.
    * @throws {ApiNotFoundError} If no active data request exists for the ID.
    * @throws {ApiConflictError} If the request is being approved and is `requested` or `denied`, or if the move
-   *   would stage a release and the policy has a deny statement, or a statement whose URN names a submission or
-   *   a feature.
+   *   would stage a release and the policy has a deny statement, no allow statement, or a statement whose URN
+   *   names a submission or a feature.
    * @memberof DataRequestService
    */
   async updateDataRequestStatus(dataRequestId: string, status: PolicyStatus): Promise<DataRequest> {
@@ -563,18 +563,21 @@ export class DataRequestService extends DBService {
   }
 
   /**
-   * Assert that a release applies every active statement of a policy, before one is staged from it.
+   * Assert that a release applies every active statement of a policy, and selects something, before one is
+   * staged from it.
    *
    * A release is built from the policy's allow statements only, by feature type and expression. A
    * deny statement, or a statement whose URN names a submission or a feature, would be shown on the
    * policy but not applied, and the data it was meant to keep out would be in the release. Neither
-   * can be added to a request's policy any more; one stored before that rule can still be there.
+   * can be added to a request's policy any more; one stored before that rule can still be there. A
+   * policy with no allow statement, as a request created without feature types has, would stage an
+   * empty release.
    *
    * @private
    * @param {string} policyId - Policy UUID.
    * @return {Promise<void>}
-   * @throws {ApiConflictError} If the policy has an active deny statement, or an active statement
-   *   whose URN has a submission or feature part other than `*`.
+   * @throws {ApiConflictError} If the policy has an active deny statement, no active allow statement, or an
+   *   active statement whose URN has a submission or feature part other than `*`.
    * @memberof DataRequestService
    */
   private async assertPolicyStatementsApplyToRelease(policyId: string): Promise<void> {
@@ -587,6 +590,14 @@ export class DataRequestService extends DBService {
       throw new ApiConflictError(
         "This request's policy has a deny statement, which a data release does not apply. Remove it, or replace it with allow statements and expressions, before approving.",
         ['DataRequestService->assertPolicyStatementsApplyToRelease', { policyId, denyStatementIds }]
+      );
+    }
+
+    // With no allow statement the release would select nothing, and an empty release would be staged for review.
+    if (!statements.some((statement) => statement.effect === PolicyEffect.ALLOW)) {
+      throw new ApiConflictError(
+        "This request's policy has no allow statement, so its data release would be empty. Add a statement for each requested feature type before approving.",
+        ['DataRequestService->assertPolicyStatementsApplyToRelease', { policyId }]
       );
     }
 

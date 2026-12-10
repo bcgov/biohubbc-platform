@@ -113,7 +113,7 @@ export const AdminDataRequestDecisionActions = ({ dataRequest }: AdminDataReques
             confirmStatusChange(
               PolicyStatus.REVIEWED,
               `Reset ${decisionLabel} to Reviewed`,
-              `Are you sure you want to change this status from ${decisionLabel} back to Reviewed?`,
+              `Are you sure you want to change this status from ${decisionLabel} back to Reviewed? Its data releases keep their decisions, so an approved release stays downloadable.`,
               'Yes'
             )
           }>

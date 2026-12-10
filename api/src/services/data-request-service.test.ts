@@ -1221,6 +1221,27 @@ describe('DataRequestService', () => {
       expect(rerunStub).not.to.have.been.called;
     });
 
+    it('reviewed -> approved is refused with a conflict when the policy has no allow statement, before anything is written', async () => {
+      // Verifies: a request created without feature types cannot stage an empty release
+      const { lockStub, getStatementsStub, updateStatusStub, rerunStub } = stubStatusChange('reviewed', 'approved');
+      getStatementsStub.resolves([]);
+      const service = new DataRequestService(getMockDBConnection());
+
+      try {
+        await service.updateDataRequestStatus(mockDataRequest.data_request_id, 'approved');
+        expect.fail();
+      } catch (error) {
+        expect(error).to.be.instanceOf(ApiConflictError);
+        expect((error as ApiConflictError).message).to.equal(
+          "This request's policy has no allow statement, so its data release would be empty. Add a statement for each requested feature type before approving."
+        );
+      }
+
+      expect(lockStub).to.have.been.calledBefore(getStatementsStub);
+      expect(updateStatusStub).not.to.have.been.called;
+      expect(rerunStub).not.to.have.been.called;
+    });
+
     for (const urn of ['urn:42:survey:*', 'urn:*:survey:7', 'urn:42:survey:7']) {
       it(`reviewed -> approved is refused with a conflict when the policy has an allow statement for ${urn}, before anything is written`, async () => {
         const { lockStub, getStatementsStub, updateStatusStub, rerunStub } = stubStatusChange('reviewed', 'approved');

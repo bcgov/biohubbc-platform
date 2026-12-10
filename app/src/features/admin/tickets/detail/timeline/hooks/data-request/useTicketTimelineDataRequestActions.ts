@@ -119,7 +119,7 @@ export const useTicketTimelineDataRequestActions = () => {
 
     openConfirmationDialog({
       dialogTitle: `Reset ${currentStatusLabel} to Reviewed`,
-      dialogText: `Are you sure you want to change this status from ${currentStatusLabel} back to Reviewed?`,
+      dialogText: `Are you sure you want to change this status from ${currentStatusLabel} back to Reviewed? Its data releases keep their decisions, so an approved release stays downloadable.`,
       yesButtonLabel: 'Yes',
       onConfirm: async () => {
         await handleDataRequestStatusUpdate(dataRequestId, PolicyStatus.REVIEWED);

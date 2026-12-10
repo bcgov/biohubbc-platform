@@ -24,6 +24,7 @@ import { defaultPoolConfig, getAPIUserDBConnection, IDBConnection, initDBPool } 
 import { ensureHTTPError } from '../../errors/http-error';
 import { DataRequest } from '../../models/data-request';
 import { PolicyService } from '../../services/access-policy/policy-service';
+import { SecurityScopeService } from '../../services/access-policy/security-scope-service';
 import { DataRequestService } from '../../services/data-request-service';
 import { DownloadService } from '../../services/download/download-service';
 import { TagRuleEvaluationService } from '../../services/tag-rule-evaluation-service';
@@ -51,6 +52,12 @@ describe('Data request status lock (integration)', function () {
       status: 'published',
       jobId: 'stub-job-id'
     });
+    sinon
+      .stub(SecurityScopeService.dependencies, 'publishComputeScopeAnchorsJob')
+      .resolves({ status: 'published', jobId: 'stub-job-id' });
+    sinon
+      .stub(SecurityScopeService.dependencies, 'publishComputeScopeFeatureBitmapJob')
+      .resolves({ status: 'published', jobId: 'stub-job-id' });
 
     const fixtureConnection = getAPIUserDBConnection();
 
@@ -64,12 +71,13 @@ describe('Data request status lock (integration)', function () {
       ticketId = ticket.ticket_id;
       ticketTeamId = ticket.team_id;
 
-      // No feature types, so the request's policy has no statements and nothing else to tear down.
+      // One feature type and no expression: the policy needs an allow statement to be approved.
       const dataRequestService = new DataRequestService(fixtureConnection);
       const created = await dataRequestService.createDataRequestForTicket(ticketId, {
         reason: 'Data request lock test',
         requested_by: fixtureConnection.systemUserId(),
-        system_user_ids: [fixtureConnection.systemUserId()]
+        system_user_ids: [fixtureConnection.systemUserId()],
+        featureTypes: ['survey']
       });
       dataRequest = await dataRequestService.updateDataRequestStatus(created.data_request_id, 'reviewed');
       await fixtureConnection.commit();
@@ -106,6 +114,7 @@ describe('Data request status lock (integration)', function () {
       );
       await cleanupConnection.sql(SQL`DELETE FROM download_team WHERE download_id = ${dataRequest.download_id};`);
       await cleanupConnection.sql(SQL`DELETE FROM download WHERE download_id = ${dataRequest.download_id};`);
+      await cleanupConnection.sql(SQL`DELETE FROM policy_statement WHERE policy_id = ${dataRequest.policy_id};`);
       await cleanupConnection.sql(SQL`DELETE FROM policy WHERE policy_id = ${dataRequest.policy_id};`);
       await cleanupConnection.sql(SQL`DELETE FROM ticket_status WHERE ticket_id = ${ticketId};`);
       await cleanupConnection.sql(SQL`DELETE FROM ticket WHERE ticket_id = ${ticketId};`);
