@@ -25,6 +25,7 @@ import { DownloadVersionDecision } from '../../models/download-version';
 import { PolicyEffect } from '../../models/policy-statement';
 import { DownloadRepository } from '../../repositories/download/download-repository';
 import { DownloadVersionRepository } from '../../repositories/download/download-version-repository';
+import { SecurityScopeService } from '../../services/access-policy/security-scope-service';
 import { DataRequestService } from '../../services/data-request-service';
 import { DownloadPipelineService } from '../../services/download/download-pipeline-service';
 import { DownloadPolicyService } from '../../services/download/download-policy-service';
@@ -394,11 +395,19 @@ describe('Download version decision (integration)', function () {
       description: null,
       priority: 'medium'
     });
+    sinon
+      .stub(SecurityScopeService.dependencies, 'publishComputeScopeAnchorsJob')
+      .resolves({ status: 'published', jobId: 'stub-job-id' });
+    sinon
+      .stub(SecurityScopeService.dependencies, 'publishComputeScopeFeatureBitmapJob')
+      .resolves({ status: 'published', jobId: 'stub-job-id' });
     const dataRequestService = new DataRequestService(connection);
+    // One feature type and no expression: the policy needs an allow statement to be approved.
     const dataRequest = await dataRequestService.createDataRequestForTicket(ticket.ticket_id, {
       reason: 'Release approval test',
       requested_by: connection.systemUserId(),
-      system_user_ids: [connection.systemUserId()]
+      system_user_ids: [connection.systemUserId()],
+      featureTypes: ['survey']
     });
     const downloadId = dataRequest.download_id;
 
