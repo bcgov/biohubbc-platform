@@ -720,6 +720,10 @@ export function resolveEffectiveDownloadStatements(
     // feature, is not a short-circuit. It must be evaluated for each
     // materialized feature type, beside any concrete statements for that
     // same feature type.
+    // A wildcard ALLOW that names one feature (`urn:*:*:<id>`) is expanded
+    // the same way, though the feature has one type: every other type's
+    // subquery is a primary-key lookup that selects nothing. Such a
+    // statement is expected to be uncommon, so it is not special-cased.
     const concreteStatements =
       statement.urn_feature_type === '*'
         ? sortedFeatureTypes.map((featureType) => ({ ...statement, urn_feature_type: featureType }))
