@@ -952,20 +952,6 @@ describe('SecurityScopeService', () => {
       );
     });
 
-    it('answers an id too large for the database as a validation error', async () => {
-      // Verifies: the trigger's failed integer cast is the caller's input too
-      const error = await ensureWithFailingInsert(
-        new ApiExecuteSQLError('Failed to execute SQL', [
-          new Error('value "99999999999" is out of range for type integer')
-        ])
-      );
-
-      expect(error).to.be.instanceOf(ApiValidationError);
-      expect((error as ApiValidationError).message).to.equal(
-        'The URN urn:42:survey:* cannot be saved: its submission or feature id is too large.'
-      );
-    });
-
     it('rethrows any other failed query unchanged', async () => {
       // Verifies: only a URN refusal is translated
       const insertError = new ApiExecuteSQLError('Failed to execute SQL', [new Error('connection terminated')]);
@@ -985,10 +971,12 @@ describe('SecurityScopeService', () => {
       'urn:+5:survey:*',
       'urn:0:survey:*',
       'urn: 5:survey:*',
-      'urn:*:survey:1.5'
+      'urn:*:survey:1.5',
+      'urn:2147483648:survey:*',
+      'urn:*:survey:99999999999'
     ]) {
       it(`refuses ${urn} before anything is stored`, async () => {
-        // Verifies: an id part that is not `*` or plain digits is a validation error, and no insert is made
+        // Verifies: an id part that is not `*` or plain digits in the integer range is a validation error, and no insert is made
         const ensureStub = sinon.stub(SecurityScopeRepository.prototype, 'ensureSecurityScope');
 
         let error: unknown;
@@ -1000,7 +988,7 @@ describe('SecurityScopeService', () => {
 
         expect(error).to.be.instanceOf(ApiValidationError);
         expect((error as ApiValidationError).message).to.equal(
-          `The URN ${urn} cannot be saved: its submission and feature parts must each be * or a number with no leading zero.`
+          `The URN ${urn} cannot be saved: its submission and feature parts must each be * or a number from 1 to 2147483647 with no leading zero.`
         );
         expect(ensureStub).to.not.have.been.called;
       });

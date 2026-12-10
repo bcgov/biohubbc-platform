@@ -60,7 +60,8 @@ export class SecurityScopeService extends DBService {
    * The URN's feature type is normalized first, so a URN that differs only by the case of its feature type reuses the
    * same scope and matches the stored feature type name.
    *
-   * A submission or feature part must be `*` or an id in its plain form: digits with no leading zero. The parts are
+   * A submission or feature part must be `*` or an id in its plain form: digits with no leading zero, no larger than
+   * the `integer` columns it names (2147483647). The parts are
    * stored as text and the readers of a scope compare them as text, so an id written another way (`05`) would be
    * a different scope from `5` and match no feature in the access check, though the database's integer cast accepts
    * it. Such a URN is refused before anything is stored.
@@ -82,7 +83,7 @@ export class SecurityScopeService extends DBService {
 
     if (!isUrnIdPart(urnParts.submissionId) || !isUrnIdPart(urnParts.submissionFeatureId)) {
       throw new ApiValidationError(
-        `The URN ${normalizedUrn} cannot be saved: its submission and feature parts must each be * or a number with no leading zero.`,
+        `The URN ${normalizedUrn} cannot be saved: its submission and feature parts must each be * or a number from 1 to 2147483647 with no leading zero.`,
         ['SecurityScopeService->ensureSecurityScope', { urn: normalizedUrn }]
       );
     }
@@ -568,13 +569,20 @@ export class SecurityScopeService extends DBService {
 }
 
 /**
- * Whether a URN's submission or feature part is `*` or an id in its plain form: digits with no leading zero.
+ * The largest id a URN part can name: the maximum of the `integer` columns `submission_id` and
+ * `submission_feature_id`, which the `security_scope` URN validation trigger casts each part to.
+ */
+const MAX_URN_ID = 2147483647;
+
+/**
+ * Whether a URN's submission or feature part is `*` or an id in its plain form: digits with no leading zero, no
+ * larger than {@link MAX_URN_ID}.
  *
  * @param {string} urnIdPart - The submission or feature part of a URN.
  * @return {boolean} True for `*` and for a plain id.
  */
 function isUrnIdPart(urnIdPart: string): boolean {
-  return urnIdPart === '*' || /^[1-9]\d*$/.test(urnIdPart);
+  return urnIdPart === '*' || (/^[1-9]\d*$/.test(urnIdPart) && Number(urnIdPart) <= MAX_URN_ID);
 }
 
 /**
@@ -585,8 +593,8 @@ const URN_VALIDATION_MESSAGE_PREFIX = 'Invalid security_scope URN: ';
 /**
  * Read why the database refused a URN from the error a scope insert failed with.
  *
- * The trigger raises its own message for a part that names nothing, and its integer cast fails for an id too
- * large for an `integer` column (a part that is not a plain id never reaches it).
+ * The trigger raises its own message for a part that names nothing. A part that is not a plain id in the
+ * `integer` range never reaches it (`isUrnIdPart`).
  *
  * @param {unknown} error - The error thrown by the scope insert.
  * @return {string | null} The reason, with no closing full stop, or null when the error is not a URN refusal.
@@ -601,10 +609,6 @@ function getUrnRefusalReason(error: unknown): string | null {
 
   if (message.startsWith(URN_VALIDATION_MESSAGE_PREFIX)) {
     return message.slice(URN_VALIDATION_MESSAGE_PREFIX.length);
-  }
-
-  if (message.includes('type integer')) {
-    return 'its submission or feature id is too large';
   }
 
   return null;

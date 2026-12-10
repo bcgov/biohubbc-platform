@@ -1879,12 +1879,14 @@ describe('Download Parquet pipeline (integration)', function () {
       {
         title: 'a submission part that is not a number (urn:abc:survey:*)',
         urn: () => 'urn:abc:survey:*',
-        reason: () => 'its submission and feature parts must each be * or a number with no leading zero'
+        reason: () =>
+          'its submission and feature parts must each be * or a number from 1 to 2147483647 with no leading zero'
       },
       {
         title: 'a submission written with a leading zero (urn:0<A>:survey:*)',
         urn: (fixture) => `urn:0${fixture.submissionA}:survey:*`,
-        reason: () => 'its submission and feature parts must each be * or a number with no leading zero'
+        reason: () =>
+          'its submission and feature parts must each be * or a number from 1 to 2147483647 with no leading zero'
       },
       {
         title: 'a feature that does not exist (urn:*:survey:999999999)',
