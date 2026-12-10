@@ -1,7 +1,5 @@
 import { IDBConnection } from '../../database/db';
-import { ApiConflictError } from '../../errors/api-error';
 import { CreateTeamPolicy, TeamPolicy, TeamPolicyDetails, UpdateTeamPolicy } from '../../models/team-policy';
-import { PolicyRepository } from '../../repositories/authorization/policy-repository';
 import { TeamPolicyRepository } from '../../repositories/authorization/team-policy-repository';
 import { ApiPaginationOptions } from '../../zod-schema/pagination';
 import { DBService } from '../db-service';
@@ -15,14 +13,12 @@ const DATA_REQUEST_POLICY_REFUSAL_MESSAGE =
 
 export class TeamPolicyService extends DBService {
   teamPolicyRepository: TeamPolicyRepository;
-  policyRepository: PolicyRepository;
   policyOwnershipService: PolicyOwnershipService;
   securityScopeService: SecurityScopeService;
 
   constructor(connection: IDBConnection) {
     super(connection);
     this.teamPolicyRepository = new TeamPolicyRepository(connection);
-    this.policyRepository = new PolicyRepository(connection);
     this.policyOwnershipService = new PolicyOwnershipService(connection);
     this.securityScopeService = new SecurityScopeService(connection);
   }
@@ -100,14 +96,10 @@ export class TeamPolicyService extends DBService {
       return [];
     }
 
-    const dataRequests = await this.policyRepository.findPolicyDataRequests(uniquePolicyIds);
-
-    if (dataRequests.length > 0) {
-      throw new ApiConflictError(DATA_REQUEST_POLICY_REFUSAL_MESSAGE, [
-        'TeamPolicyService->createTeamPolicies',
-        { policyIds: uniquePolicyIds, dataRequestId: dataRequests[0].data_request_id }
-      ]);
-    }
+    await this.policyOwnershipService.assertPoliciesNotOwnedByDataRequest(
+      uniquePolicyIds,
+      DATA_REQUEST_POLICY_REFUSAL_MESSAGE
+    );
 
     const existingPolicies = await this.teamPolicyRepository.getPoliciesByTeamId(teamId, {
       policyIds: uniquePolicyIds

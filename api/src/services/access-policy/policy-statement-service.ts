@@ -7,7 +7,6 @@ import {
   PolicyStatement,
   UpdatePolicyStatement
 } from '../../models/policy-statement';
-import { PolicyRepository } from '../../repositories/authorization/policy-repository';
 import {
   ActivePolicyStatementWithExpression,
   PolicyStatementRepository
@@ -26,7 +25,6 @@ const NARROWED_STATEMENT_ON_DATA_REQUEST_POLICY_MESSAGE =
 
 export class PolicyStatementService extends DBService {
   policyStatementRepository: PolicyStatementRepository;
-  policyRepository: PolicyRepository;
   policyOwnershipService: PolicyOwnershipService;
   policyExpressionRepository: PolicyExpressionRepository;
   securityScopeService: SecurityScopeService;
@@ -35,7 +33,6 @@ export class PolicyStatementService extends DBService {
   constructor(connection: IDBConnection) {
     super(connection);
     this.policyStatementRepository = new PolicyStatementRepository(connection);
-    this.policyRepository = new PolicyRepository(connection);
     this.policyOwnershipService = new PolicyOwnershipService(connection);
     this.policyExpressionRepository = new PolicyExpressionRepository(connection);
     this.securityScopeService = new SecurityScopeService(connection);

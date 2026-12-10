@@ -40,4 +40,26 @@ export class PolicyOwnershipService extends DBService {
       { policyId, dataRequestId: dataRequest.data_request_id }
     ]);
   }
+
+  /**
+   * Assert that none of a list of policies belongs to an active data request, in one read.
+   *
+   * @param {string[]} policyIds - Policy UUIDs.
+   * @param {string} message - The refusal shown to the caller, naming what to do instead.
+   * @return {Promise<void>}
+   * @throws {ApiConflictError} If any of the policies belongs to an active data request.
+   * @memberof PolicyOwnershipService
+   */
+  async assertPoliciesNotOwnedByDataRequest(policyIds: string[], message: string): Promise<void> {
+    const dataRequests = await this.policyRepository.findPolicyDataRequests(policyIds);
+
+    if (!dataRequests.length) {
+      return;
+    }
+
+    throw new ApiConflictError(message, [
+      'PolicyOwnershipService->assertPoliciesNotOwnedByDataRequest',
+      { policyIds, dataRequestId: dataRequests[0].data_request_id }
+    ]);
+  }
 }

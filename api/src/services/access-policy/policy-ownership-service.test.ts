@@ -43,4 +43,34 @@ describe('PolicyOwnershipService', () => {
       }
     });
   });
+
+  describe('assertPoliciesNotOwnedByDataRequest', () => {
+    it('resolves after one read when no active data request owns any of the policies', async () => {
+      // Verifies: the list is checked in one read, and a list with no request is left to the caller
+      const findStub = sinon.stub(PolicyRepository.prototype, 'findPolicyDataRequests').resolves([]);
+      const service = new PolicyOwnershipService(getMockDBConnection());
+
+      await service.assertPoliciesNotOwnedByDataRequest(['policy-1', 'policy-2'], 'refused');
+
+      expect(findStub).to.have.been.calledOnceWithExactly(['policy-1', 'policy-2']);
+    });
+
+    it("throws ApiConflictError with the caller's message when a request owns any of the policies", async () => {
+      // Verifies: one owned policy refuses the whole list
+      sinon.stub(PolicyRepository.prototype, 'findPolicyDataRequests').resolves([{ data_request_id: 'request-1' }]);
+      const service = new PolicyOwnershipService(getMockDBConnection());
+
+      try {
+        await service.assertPoliciesNotOwnedByDataRequest(['policy-1', 'policy-2'], 'Not through a team policy.');
+        expect.fail('Expected error');
+      } catch (error) {
+        expect(error).to.be.instanceOf(ApiConflictError);
+        expect((error as ApiConflictError).message).to.equal('Not through a team policy.');
+        expect((error as ApiConflictError).errors).to.deep.include({
+          policyIds: ['policy-1', 'policy-2'],
+          dataRequestId: 'request-1'
+        });
+      }
+    });
+  });
 });
