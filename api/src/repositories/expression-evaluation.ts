@@ -147,6 +147,18 @@ export function buildBroadFeatureTypeSubquery(
 }
 
 /**
+ * The id parts of a policy statement's URN, as stored. Each is cast to an integer in the query, as the
+ * `security_scope` URN validation trigger casts it, so the query reads an id exactly as the check that accepted it
+ * did.
+ */
+export interface UrnScope {
+  /** Submission the features belong to; `null` for any submission. */
+  submissionId: string | null;
+  /** The one feature selected; `null` for any feature. */
+  submissionFeatureId: string | null;
+}
+
+/**
  * Build a Knex subquery that returns every closure-eligible submission_feature_id a policy statement's URN covers:
  * the features of the given feature type, in one submission when the URN names one, and the one feature when the
  * URN names one. The security filter is applied for the given user.
@@ -156,18 +168,14 @@ export function buildBroadFeatureTypeSubquery(
  * feature's row rather than the whole feature type.
  *
  * @param {string} featureTypeName - Result type.
- * @param {{ submissionId: string | null; submissionFeatureId: string | null }} urnScope - The URN's id parts as
- *   stored. Each is cast to an integer in the query, as the `security_scope` URN validation trigger casts it, so
- *   the query reads an id exactly as the check that accepted it did.
- * @param {string | null} urnScope.submissionId - Submission the features belong to; `null` for any submission.
- * @param {string | null} urnScope.submissionFeatureId - The one feature selected; `null` for any feature.
+ * @param {UrnScope} urnScope - The URN's id parts as stored.
  * @param {number | null | undefined} systemUserId - Security context: a user id, `null` (anonymous, only unsecured
  *   features), or `undefined` for no access filter.
  * @return {Knex.QueryBuilder} Unexecuted subquery returning submission_feature_id rows.
  */
 export function buildUrnFeatureTypeSubquery(
   featureTypeName: string,
-  urnScope: { submissionId: string | null; submissionFeatureId: string | null },
+  urnScope: UrnScope,
   systemUserId: number | null | undefined
 ): Knex.QueryBuilder {
   const query = buildBroadFeatureTypeSubquery(featureTypeName, systemUserId);
@@ -192,11 +200,7 @@ export function buildUrnFeatureTypeSubquery(
  *
  * @param {string} anchorFeatureType - Result type.
  * @param {NormalizedExpressionTree} expression - Expression tree criteria.
- * @param {{ submissionId: string | null; submissionFeatureId: string | null }} urnScope - The URN's id parts as
- *   stored. Each is cast to an integer in the query, as the `security_scope` URN validation trigger casts it, so
- *   the query reads an id exactly as the check that accepted it did.
- * @param {string | null} urnScope.submissionId - Submission the features belong to; `null` for any submission.
- * @param {string | null} urnScope.submissionFeatureId - The one feature selected; `null` for any feature.
+ * @param {UrnScope} urnScope - The URN's id parts as stored.
  * @param {number | null | undefined} systemUserId - Security context: a user id, `null` (anonymous, only unsecured
  *   features), or `undefined` for no access filter.
  * @return {Knex.QueryBuilder} Unexecuted subquery returning submission_feature_id rows.
@@ -204,7 +208,7 @@ export function buildUrnFeatureTypeSubquery(
 export function buildUrnExpressionTreeFeatureIdsSubquery(
   anchorFeatureType: string,
   expression: NormalizedExpressionTree,
-  urnScope: { submissionId: string | null; submissionFeatureId: string | null },
+  urnScope: UrnScope,
   systemUserId: number | null | undefined
 ): Knex.QueryBuilder {
   const knex = getKnex();
