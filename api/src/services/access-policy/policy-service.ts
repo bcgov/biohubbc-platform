@@ -2,7 +2,7 @@ import { IDBConnection } from '../../database/db';
 import { parseFeatureUrn } from '../../database/urn-utils';
 import { ApiConflictError, ApiNotFoundError } from '../../errors/api-error';
 import { HTTP400 } from '../../errors/http-error';
-import { CreatePolicy, Policy, PolicyStatus, UpdatePolicy } from '../../models/policy';
+import { CreatePolicy, Policy, PolicyListRecord, PolicyStatus, UpdatePolicy } from '../../models/policy';
 import { CreatePolicyStatementPayload, PolicyStatement } from '../../models/policy-statement';
 import { PolicyRepository } from '../../repositories/authorization/policy-repository';
 import { TeamPolicyRepository } from '../../repositories/authorization/team-policy-repository';
@@ -83,10 +83,10 @@ export class PolicyService extends DBService {
    *
    * @param {PolicyFilters} [filters] - Optional policy filters.
    * @param {ApiPaginationOptions} [pagination] - Optional pagination options.
-   * @return {Promise<Policy[]>} Matching policies.
+   * @return {Promise<PolicyListRecord[]>} Matching policies, each with the data request it belongs to, or null.
    * @memberof PolicyService
    */
-  getPolicies(filters?: PolicyFilters, pagination?: ApiPaginationOptions): Promise<Policy[]> {
+  getPolicies(filters?: PolicyFilters, pagination?: ApiPaginationOptions): Promise<PolicyListRecord[]> {
     return this.policyRepository.getPolicies(filters, pagination);
   }
 
@@ -320,17 +320,14 @@ export class PolicyService extends DBService {
   }
 
   /**
-   * Get policies with their statements.
+   * Get policies with their statements and the data request each belongs to.
    *
    * @param {PolicyFilters} [filters] - Optional filter set.
    * @param {ApiPaginationOptions} [pagination] - Optional pagination options.
-   * @return {Promise<PolicyWithStatements[]>}
+   * @return {Promise<PolicyDetail[]>}
    * @memberof PolicyService
    */
-  async getPoliciesWithStatements(
-    filters?: PolicyFilters,
-    pagination?: ApiPaginationOptions
-  ): Promise<PolicyWithStatements[]> {
+  async getPoliciesWithStatements(filters?: PolicyFilters, pagination?: ApiPaginationOptions): Promise<PolicyDetail[]> {
     const policies = await this.policyRepository.getPolicies(filters, pagination);
 
     const policiesWithStatements = await Promise.all(
@@ -356,9 +353,8 @@ export class PolicyService extends DBService {
     const policy = await this.policyRepository.getPolicy(policyId);
     const statements = await this.policyStatementService.getPolicyStatements(policyId);
     const expressions = await this.getPolicyExpressionsWithExpression(policyId);
-    const dataRequest = await this.policyRepository.findPolicyDataRequest(policyId);
 
-    return { ...policy, statements, expressions, data_request_id: dataRequest?.data_request_id ?? null };
+    return { ...policy, statements, expressions };
   }
 
   /**

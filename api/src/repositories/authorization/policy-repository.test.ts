@@ -187,6 +187,20 @@ describe('PolicyRepository', () => {
 
       expect(result).to.eql(mockRows);
     });
+
+    it('selects the active data request that owns each policy, through its download', async () => {
+      // Verifies: the list carries data_request_id from an active request on an active download of the policy
+      const knexStub = sinon.stub().resolves({ rowCount: 0, rows: [] });
+      const repository = new PolicyRepository(getMockDBConnection({ knex: knexStub }));
+
+      await repository.getPolicies();
+
+      const sqlText = knexStub.firstCall.args[0].toSQL().sql;
+      expect(sqlText).to.include('AS data_request_id');
+      expect(sqlText).to.include('INNER JOIN data_request dr ON dr.download_id = d.download_id');
+      expect(sqlText).to.include('WHERE d.policy_id = policy.policy_id');
+      expect(sqlText).to.include('dr.record_end_date IS NULL');
+    });
   });
 
   describe('getPolicies', () => {

@@ -205,8 +205,8 @@ export const PoliciesListResponseSchema: OpenAPIV3.SchemaObject = {
   properties: {
     policies: {
       type: 'array',
-      items: PolicyWithStatementsSchema,
-      description: 'List of policies with statements'
+      items: PolicyDetailSchema,
+      description: 'List of policies with statements and the data request each belongs to'
     },
     pagination: paginationResponseSchema
   }

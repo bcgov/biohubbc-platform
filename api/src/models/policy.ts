@@ -13,6 +13,12 @@ export const Policy = z.object({
 });
 export type Policy = z.infer<typeof Policy>;
 
+// A policy as the policy list returns it: with the data request it belongs to, or null.
+export const PolicyListRecord = Policy.extend({
+  data_request_id: z.guid().nullable()
+});
+export type PolicyListRecord = z.infer<typeof PolicyListRecord>;
+
 export const CreatePolicy = Policy.pick({
   name: true,
   status: true

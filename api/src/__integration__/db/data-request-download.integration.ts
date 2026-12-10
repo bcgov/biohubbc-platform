@@ -19,6 +19,7 @@ import { defaultPoolConfig, getAPIUserDBConnection, IDBConnection, initDBPool } 
 import { DataRequest } from '../../models/data-request';
 import { ExpressionTree } from '../../models/expression-tree';
 import { DownloadVersionRepository } from '../../repositories/download/download-version-repository';
+import { PolicyService } from '../../services/access-policy/policy-service';
 import { SecurityScopeService } from '../../services/access-policy/security-scope-service';
 import { DataRequestService } from '../../services/data-request-service';
 import { DownloadPolicyService } from '../../services/download/download-policy-service';
@@ -301,6 +302,25 @@ describe('Data request download (integration)', function () {
         await activeMemberIds(legacyTeamId),
         'the removed user is no longer an active member of the team linked through team_policy'
       ).to.deep.equal([requester]);
+    });
+  });
+
+  describe("the policy list names a request's policy", () => {
+    it('the policy list carries the data request a policy belongs to, and null for any other policy', async () => {
+      const requester = await createUser('policy-list');
+      const dataRequest = await createRequest(await createTicket(), requester, [requester]);
+      const { policy_id: otherPolicyId } = await new DownloadPolicyService(connection).createDownloadPolicy({
+        name: `Not a request ${randomUUID().slice(0, 8)}`,
+        description: null,
+        expressionId: null
+      });
+      const policyService = new PolicyService(connection);
+
+      const [requestPolicy] = await policyService.getPoliciesWithStatements({ policyId: dataRequest.policy_id });
+      const [otherPolicy] = await policyService.getPoliciesWithStatements({ policyId: otherPolicyId });
+
+      expect(requestPolicy.data_request_id, "the request's policy").to.equal(dataRequest.data_request_id);
+      expect(otherPolicy.data_request_id, 'a policy no request owns').to.be.null;
     });
   });
 

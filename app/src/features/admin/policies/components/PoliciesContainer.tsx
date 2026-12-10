@@ -17,7 +17,7 @@ import { ISnackbarProps } from 'contexts/dialogContext';
 import { APIError } from 'hooks/api/useAxios';
 import { useApi } from 'hooks/useApi';
 import { useDialogContext } from 'hooks/useContext';
-import { IPolicy } from 'interfaces/usePoliciesApi.interface';
+import { IPolicyDetail } from 'interfaces/usePoliciesApi.interface';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { IServerPaginationProps } from 'types/pagination';
@@ -37,7 +37,7 @@ const createPolicyFormYupSchema = yup.object().shape({
  */
 export interface IPoliciesContainerProps extends IServerPaginationProps {
   /** Array of policies to display in the table */
-  policies: IPolicy[];
+  policies: IPolicyDetail[];
   /** Callback to refresh the policies list after create/update/delete */
   refresh: () => void;
   /** Current search term for filtering policies */
@@ -68,7 +68,7 @@ export const PoliciesContainer = (props: IPoliciesContainerProps) => {
 
   const [openAddPolicyDialog, setOpenAddPolicyDialog] = useState(false);
   const [openEditPolicyDialog, setOpenEditPolicyDialog] = useState(false);
-  const [editingPolicy, setEditingPolicy] = useState<IPolicy | null>(null);
+  const [editingPolicy, setEditingPolicy] = useState<IPolicyDetail | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const createPolicyFormInitialValues: ICreatePolicyFormValues = {
     name: '',
@@ -108,9 +108,9 @@ export const PoliciesContainer = (props: IPoliciesContainerProps) => {
   /**
    * Open a confirmation dialog to delete a policy.
    *
-   * @param {IPolicy} row - The policy to delete
+   * @param {IPolicyDetail} row - The policy to delete
    */
-  const handleDeletePolicyClick = (row: IPolicy) => {
+  const handleDeletePolicyClick = (row: IPolicyDetail) => {
     const handleConfirmDelete = () => {
       deletePolicy(row);
       closeDeletePolicyDialog();
@@ -136,10 +136,10 @@ export const PoliciesContainer = (props: IPoliciesContainerProps) => {
   /**
    * Delete a policy via API and show success/error feedback.
    *
-   * @param {IPolicy} policy - The policy to delete
+   * @param {IPolicyDetail} policy - The policy to delete
    * @returns {Promise<void>}
    */
-  const deletePolicy = async (policy: IPolicy) => {
+  const deletePolicy = async (policy: IPolicyDetail) => {
     if (!policy?.policy_id) {
       return;
     }
@@ -159,9 +159,9 @@ export const PoliciesContainer = (props: IPoliciesContainerProps) => {
   /**
    * Open the edit dialog for a policy.
    *
-   * @param {IPolicy} row - The policy to edit
+   * @param {IPolicyDetail} row - The policy to edit
    */
-  const handleEditPolicyClick = (row: IPolicy) => {
+  const handleEditPolicyClick = (row: IPolicyDetail) => {
     setEditingPolicy(row);
     setOpenEditPolicyDialog(true);
   };
@@ -235,7 +235,7 @@ export const PoliciesContainer = (props: IPoliciesContainerProps) => {
     }
   };
 
-  const columns: GridColDef<IPolicy>[] = [
+  const columns: GridColDef<IPolicyDetail>[] = [
     {
       field: 'name',
       headerName: 'Name',
@@ -285,11 +285,16 @@ export const PoliciesContainer = (props: IPoliciesContainerProps) => {
                 menuLabel: 'Edit policy',
                 menuOnClick: () => handleEditPolicyClick(params.row)
               },
-              {
-                menuIcon: <Icon path={mdiTrashCanOutline} size={0.875} />,
-                menuLabel: 'Delete policy',
-                menuOnClick: () => handleDeletePolicyClick(params.row)
-              }
+              // A data request's policy is deleted with its request, never on its own.
+              ...(params.row.data_request_id === null
+                ? [
+                    {
+                      menuIcon: <Icon path={mdiTrashCanOutline} size={0.875} />,
+                      menuLabel: 'Delete policy',
+                      menuOnClick: () => handleDeletePolicyClick(params.row)
+                    }
+                  ]
+                : [])
             ]}
           />
         </Box>
@@ -330,7 +335,7 @@ export const PoliciesContainer = (props: IPoliciesContainerProps) => {
             />
           </Stack>
         }>
-        <ServerPaginatedDataGrid<IPolicy>
+        <ServerPaginatedDataGrid<IPolicyDetail>
           dataTestId="active-policies-table"
           rows={policies}
           columns={columns}
@@ -365,6 +370,7 @@ export const PoliciesContainer = (props: IPoliciesContainerProps) => {
           open={openEditPolicyDialog}
           isLoading={isLoading}
           policy={editingPolicy}
+          isStatusDisabled={editingPolicy.data_request_id !== null}
           onCancel={() => {
             setOpenEditPolicyDialog(false);
             setEditingPolicy(null);

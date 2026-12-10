@@ -55,7 +55,7 @@ export interface IPolicyExpression {
  * Paginated policies response.
  */
 export interface IPoliciesResponse {
-  policies: IPolicy[];
+  policies: IPolicyDetail[];
   pagination: ApiPaginationResponseParams;
 }
 

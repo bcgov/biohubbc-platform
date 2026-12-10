@@ -4,7 +4,7 @@ import { getKnex } from '../../database/db';
 import { FeatureUrn } from '../../database/urn-utils.interface';
 import { ApiExecuteSQLError, ApiNotFoundError } from '../../errors/api-error';
 import { CountResult } from '../../models/count';
-import { CreatePolicy, Policy, PolicyDataRequest, UpdatePolicy } from '../../models/policy';
+import { CreatePolicy, Policy, PolicyDataRequest, PolicyListRecord, UpdatePolicy } from '../../models/policy';
 import { PolicyEffect } from '../../models/policy-statement';
 import { PolicyFilters } from '../../services/access-policy/policy-service.interface';
 import { ApiPaginationOptions } from '../../zod-schema/pagination';
@@ -57,10 +57,10 @@ export class PolicyRepository extends BaseRepository {
    * access: the authorization and security scope queries apply their own end-date predicates.
    *
    * @param {string} policyId - The ID of the policy to retrieve.
-   * @return {Promise<Policy>} - The policy record.
+   * @return {Promise<PolicyListRecord>} - The policy record, with the data request it belongs to, or null.
    * @memberof PolicyRepository
    */
-  async getPolicy(policyId: string): Promise<Policy> {
+  async getPolicy(policyId: string): Promise<PolicyListRecord> {
     const response = await this.getPolicies({ policyId });
 
     if (response.length === 0) {
@@ -169,24 +169,34 @@ export class PolicyRepository extends BaseRepository {
    *
    * @param {PolicyFilters} [filters] - Optional filter set.
    * @param {ApiPaginationOptions} [pagination] - Optional pagination options.
-   * @return {Promise<Policy[]>}
+   * @return {Promise<PolicyListRecord[]>} Each policy with the data request it belongs to, or null.
    * @memberof PolicyRepository
    */
-  async getPolicies(filters?: PolicyFilters, pagination?: ApiPaginationOptions): Promise<Policy[]> {
+  async getPolicies(filters?: PolicyFilters, pagination?: ApiPaginationOptions): Promise<PolicyListRecord[]> {
     const knex = getKnex();
     const query = this.applyFilters(knex.table('policy'), filters).select([
       'policy_id',
       'name',
       'description',
       'status',
-      'record_end_date'
+      'record_end_date',
+      // The data request that owns the policy, through its download (both unique), so the list can tell
+      // a request's policy from the rest.
+      knex.raw(`(
+        SELECT dr.data_request_id
+        FROM download d
+        INNER JOIN data_request dr ON dr.download_id = d.download_id
+        WHERE d.policy_id = policy.policy_id
+          AND d.record_end_date IS NULL
+          AND dr.record_end_date IS NULL
+      ) AS data_request_id`)
     ]);
 
     if (pagination) {
       this.applyPagination(query, pagination);
     }
 
-    const response = await this.connection.knex(query, Policy);
+    const response = await this.connection.knex(query, PolicyListRecord);
     return response.rows;
   }
 

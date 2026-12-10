@@ -69,7 +69,11 @@ export const CreateTeamPolicyDialog = (props: ICreateTeamPolicyDialogProps) => {
   }, [policiesError, onLoadError]);
 
   const teams = useMemo(() => teamsQuery.data?.teams ?? [], [teamsQuery.data?.teams]);
-  const policies = useMemo(() => policiesQuery.data?.policies ?? [], [policiesQuery.data?.policies]);
+  // A data request's policy takes no team: its requesting team receives data through a release.
+  const policies = useMemo(
+    () => (policiesQuery.data?.policies ?? []).filter((policy) => policy.data_request_id === null),
+    [policiesQuery.data?.policies]
+  );
 
   const handleTeamSearch = useDebounce(setTeamSearch, 300);
   const handlePolicySearch = useDebounce(setPolicySearch, 300);

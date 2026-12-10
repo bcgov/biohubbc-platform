@@ -5,7 +5,7 @@ import sinonChai from 'sinon-chai';
 import { getMockDBConnection } from '../../__mocks__/db';
 import { ApiConflictError, ApiNotFoundError } from '../../errors/api-error';
 import { ExpressionTree } from '../../models/expression-tree';
-import { CreatePolicy, Policy, UpdatePolicy } from '../../models/policy';
+import { CreatePolicy, Policy, PolicyListRecord, UpdatePolicy } from '../../models/policy';
 import { PolicyEffect, PolicyStatement } from '../../models/policy-statement';
 import { PolicyRepository } from '../../repositories/authorization/policy-repository';
 import { PolicyStatementRepository } from '../../repositories/authorization/policy-statement-repository';
@@ -41,7 +41,13 @@ describe('PolicyService', () => {
 
   describe('getPolicy', () => {
     it('should call repository.getPolicy and return a policy', async () => {
-      const mockPolicy: Policy = { policy_id: '1', name: 'Test Policy', description: 'Test', status: 'approved' };
+      const mockPolicy: PolicyListRecord = {
+        policy_id: '1',
+        name: 'Test Policy',
+        description: 'Test',
+        status: 'approved',
+        data_request_id: null
+      };
       const getPolicyStub = sinon.stub(PolicyRepository.prototype, 'getPolicy').resolves(mockPolicy);
 
       const result = await policyService.getPolicy('1');
@@ -53,7 +59,9 @@ describe('PolicyService', () => {
 
   describe('getPolicies', () => {
     it('should call repository.getPolicy and return a policy', async () => {
-      const mockPolicy: Policy[] = [{ policy_id: '1', name: 'Test Policy', description: 'Test', status: 'approved' }];
+      const mockPolicy: PolicyListRecord[] = [
+        { policy_id: '1', name: 'Test Policy', description: 'Test', status: 'approved', data_request_id: null }
+      ];
       const getPolicyStub = sinon.stub(PolicyRepository.prototype, 'getPolicies').resolves(mockPolicy);
 
       const result = await policyService.getPolicies();
@@ -79,9 +87,9 @@ describe('PolicyService', () => {
 
   describe('getPoliciesThatAuthorizeFeatureAccessByUrn', () => {
     it('should call repository.getPoliciesThatAuthorizeFeatureAccessByUrn and return policies', async () => {
-      const mockPolicies: Policy[] = [
-        { policy_id: '1', name: 'Policy 1', description: 'Desc 1', status: 'approved' },
-        { policy_id: '2', name: 'Policy 2', description: 'Desc 2', status: 'approved' }
+      const mockPolicies: PolicyListRecord[] = [
+        { policy_id: '1', name: 'Policy 1', description: 'Desc 1', status: 'approved', data_request_id: null },
+        { policy_id: '2', name: 'Policy 2', description: 'Desc 2', status: 'approved', data_request_id: null }
       ];
       const stub = sinon
         .stub(PolicyRepository.prototype, 'getPoliciesThatAuthorizeFeatureAccessByUrn')
@@ -811,9 +819,9 @@ describe('PolicyService', () => {
 
   describe('getPoliciesWithStatements', () => {
     it('should call repository.getPolicies and return policies with statements', async () => {
-      const mockPolicies: Policy[] = [
-        { policy_id: '1', name: 'Policy 1', description: 'Desc 1', status: 'approved' },
-        { policy_id: '2', name: 'Policy 2', description: 'Desc 2', status: 'approved' }
+      const mockPolicies: PolicyListRecord[] = [
+        { policy_id: '1', name: 'Policy 1', description: 'Desc 1', status: 'approved', data_request_id: null },
+        { policy_id: '2', name: 'Policy 2', description: 'Desc 2', status: 'approved', data_request_id: null }
       ];
       const mockStatements: PolicyStatement[] = [
         {
@@ -851,7 +859,13 @@ describe('PolicyService', () => {
   });
 
   describe('getPolicyWithStatements', () => {
-    const mockPolicy: Policy = { policy_id: '1', name: 'Test Policy', description: 'Test', status: 'approved' };
+    const mockPolicy: PolicyListRecord = {
+      policy_id: '1',
+      name: 'Test Policy',
+      description: 'Test',
+      status: 'approved',
+      data_request_id: null
+    };
     const mockStatements: PolicyStatement[] = [
       {
         policy_statement_id: 's1',
@@ -863,36 +877,28 @@ describe('PolicyService', () => {
       }
     ];
 
-    it('returns the policy with its statements and a null data_request_id when it belongs to no data request', async () => {
-      const getPolicyStub = sinon.stub(PolicyRepository.prototype, 'getPolicy').resolves(mockPolicy);
+    it('returns the policy with its statements and the data request it belongs to, as the policy read gives it', async () => {
+      // Verifies: data_request_id comes from the one policy read, with no second lookup
+      const dataRequestId = '11111111-1111-4111-8111-111111111111';
+      const getPolicyStub = sinon
+        .stub(PolicyRepository.prototype, 'getPolicy')
+        .resolves({ ...mockPolicy, data_request_id: dataRequestId });
       const getPolicyStatementsStub = sinon
         .stub(PolicyStatementRepository.prototype, 'getPolicyStatements')
         .resolves(mockStatements);
-      const findPolicyDataRequestStub = sinon.stub(PolicyRepository.prototype, 'findPolicyDataRequest').resolves(null);
+      const findPolicyDataRequestStub = sinon.stub(PolicyRepository.prototype, 'findPolicyDataRequest');
 
       const result = await policyService.getPolicyWithStatements('1');
 
       expect(getPolicyStub).to.have.been.calledWith('1');
       expect(getPolicyStatementsStub).to.have.been.calledWith('1');
-      expect(findPolicyDataRequestStub).to.have.been.calledOnceWith('1');
+      expect(findPolicyDataRequestStub).not.to.have.been.called;
       expect(result).to.eql({
         ...mockPolicy,
         statements: [mockStatements[0]],
         expressions: [],
-        data_request_id: null
+        data_request_id: dataRequestId
       });
-    });
-
-    it('returns the id of the data request the policy belongs to', async () => {
-      const dataRequestId = '11111111-1111-4111-8111-111111111111';
-      sinon.stub(PolicyRepository.prototype, 'getPolicy').resolves(mockPolicy);
-      sinon.stub(PolicyStatementRepository.prototype, 'getPolicyStatements').resolves(mockStatements);
-      sinon.stub(PolicyRepository.prototype, 'findPolicyDataRequest').resolves({ data_request_id: dataRequestId });
-
-      const result = await policyService.getPolicyWithStatements('1');
-
-      expect(result.data_request_id).to.equal(dataRequestId);
-      expect(result.statements).to.eql(mockStatements);
     });
   });
 
@@ -923,7 +929,8 @@ describe('PolicyService', () => {
         policy_id: 'policy-1',
         name: 'Policy',
         description: null,
-        status: 'requested'
+        status: 'requested',
+        data_request_id: null
       });
       sinon.stub(ExpressionTreeService.prototype, 'writeExpressionTree').resolves({ expression_id: 'expr-existing' });
       sinon.stub(ExpressionTreeService.prototype, 'readExpressionTree').resolves(expression);
@@ -968,7 +975,8 @@ describe('PolicyService', () => {
         policy_id: 'policy-1',
         name: 'Policy',
         description: null,
-        status: 'requested'
+        status: 'requested',
+        data_request_id: null
       });
       sinon.stub(ExpressionTreeService.prototype, 'writeExpressionTree').resolves({ expression_id: 'expr-existing' });
       sinon.stub(PolicyExpressionService.prototype, 'getPolicyExpressionByPolicyAndExpressionId').resolves({
@@ -1016,7 +1024,8 @@ describe('PolicyService', () => {
         policy_id: 'policy-1',
         name: 'Policy',
         description: null,
-        status: 'requested'
+        status: 'requested',
+        data_request_id: null
       });
       sinon.stub(ExpressionTreeService.prototype, 'writeExpressionTree').resolves({ expression_id: 'expr-existing' });
       sinon.stub(PolicyExpressionService.prototype, 'getPolicyExpressionByPolicyAndExpressionId').resolves({
@@ -1072,7 +1081,8 @@ describe('PolicyService', () => {
         policy_id: 'policy-1',
         name: 'Policy',
         description: null,
-        status: 'requested'
+        status: 'requested',
+        data_request_id: null
       });
       sinon.stub(ExpressionTreeService.prototype, 'writeExpressionTree').resolves({ expression_id: 'expr-existing' });
       sinon.stub(ExpressionTreeService.prototype, 'readExpressionTree').resolves(expression);
@@ -1105,7 +1115,8 @@ describe('PolicyService', () => {
         policy_id: 'policy-1',
         name: 'Policy',
         description: null,
-        status: 'requested'
+        status: 'requested',
+        data_request_id: null
       });
       sinon.stub(PolicyExpressionService.prototype, 'getPolicyExpressionById').resolves({
         policy_expression_id: 'pe-1',
@@ -1133,7 +1144,8 @@ describe('PolicyService', () => {
         policy_id: 'policy-1',
         name: 'Policy',
         description: null,
-        status: 'requested'
+        status: 'requested',
+        data_request_id: null
       });
       sinon.stub(PolicyExpressionService.prototype, 'getPolicyExpressionById').resolves({
         policy_expression_id: 'pe-1',
