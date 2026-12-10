@@ -1,4 +1,5 @@
 import { Knex } from 'knex';
+import { SEED_DATA_REQUEST_FEATURE_TYPES } from '../seed-utils';
 
 const DB_SCHEMA = process.env.DB_SCHEMA;
 
@@ -26,19 +27,17 @@ export async function seed(knex: Knex): Promise<void> {
   });
 }
 
-// The feature types the seeded release holds. Two keep the Data Release card short.
-const DATA_RELEASE_FEATURE_TYPE_NAMES = ['animal', 'telemetry'];
-
 /**
  * Stage one data release on the newest active data request: its policy is set to approved and its
  * own download gets one ready version, linked to the request's ticket with a pending decision, so
  * the admin ticket timeline shows a Data Release card to approve or deny and the request shows
  * "View Release". The oldest request is left reviewed, for a tester to approve in the app.
  *
- * The version stores a feature set holding every active animal and telemetry feature, as a build
- * would, and has one artifact per feature type in that set, each carrying the count the card shows. So the
- * version page lists its features. The artifact rows point at object keys shaped like the build's,
- * but no file is written to the object store: an export of this version cannot be built.
+ * The version stores a feature set holding every active feature of the request's types (its policy
+ * has one allow statement per type, from seed 08), as a build would, and has one artifact per
+ * feature type in that set, each carrying the count the card shows. So the version page lists its
+ * features. The artifact rows point at object keys shaped like the build's, but no file is written
+ * to the object store: an export of this version cannot be built.
  *
  * Idempotent: returns without inserting when the request's download already has a version.
  * Skipped when the database has fewer than two data requests or no feature of those types.
@@ -74,7 +73,7 @@ const seedDataRelease = async (trx: Knex.Transaction, createUser: number): Promi
   const featureTypes: { feature_type_name: string; feature_count: number }[] = await trx('submission_feature as sf')
     .innerJoin('feature_type as ft', 'ft.feature_type_id', 'sf.feature_type_id')
     .whereNull('sf.record_end_date')
-    .whereIn('ft.name', DATA_RELEASE_FEATURE_TYPE_NAMES)
+    .whereIn('ft.name', SEED_DATA_REQUEST_FEATURE_TYPES)
     .groupBy('ft.name')
     .orderBy('ft.name')
     .select('ft.name as feature_type_name', trx.raw('count(*)::integer as feature_count'));
@@ -100,7 +99,7 @@ const seedDataRelease = async (trx: Knex.Transaction, createUser: number): Promi
           WHERE sf.record_end_date IS NULL
             AND ft.name = ANY(?)
         )`,
-        [DATA_RELEASE_FEATURE_TYPE_NAMES]
+        [SEED_DATA_REQUEST_FEATURE_TYPES]
       ),
       feature_count: featureTypes.reduce((total, featureType) => total + featureType.feature_count, 0),
       completed_at: trx.fn.now(),

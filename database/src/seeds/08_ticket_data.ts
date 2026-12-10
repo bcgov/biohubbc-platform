@@ -1,4 +1,5 @@
 import { Knex } from 'knex';
+import { ensureSecurityScope, SEED_DATA_REQUEST_FEATURE_TYPES } from '../seed-utils';
 
 type TicketStatus = 'open' | 'closed';
 type TicketPriority = 'low' | 'medium' | 'high' | 'critical';
@@ -425,6 +426,18 @@ const createSeedDataRequestPolicy = async (
       create_user: createUser
     })
     .returning(['policy_id']);
+
+  // One allow statement per requested feature type, as a submitted request has.
+  for (const featureType of SEED_DATA_REQUEST_FEATURE_TYPES) {
+    const scope = await ensureSecurityScope(knex, `urn:*:${featureType}:*`);
+
+    await knex('policy_statement').insert({
+      policy_id: created.policy_id,
+      effect: 'allow',
+      security_scope_id: scope.security_scope_id,
+      create_user: createUser
+    });
+  }
 
   return created.policy_id;
 };

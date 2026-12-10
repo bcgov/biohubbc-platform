@@ -1,4 +1,5 @@
 import { Knex } from 'knex';
+import { ensureSecurityScope } from '../seed-utils';
 
 /**
  * Inserts default access policies for accessing secured data.
@@ -17,38 +18,6 @@ export async function seed(knex: Knex): Promise<void> {
   // Resolve create_user for inserts (audit trigger may set it; fallback for environments where it does not)
   const createUserRow = await knex('system_user').whereNull('record_end_date').select('system_user_id').first();
   const createUser = createUserRow?.system_user_id ?? 1;
-
-  /**
-   * Create or reuse the normalized reusable security scope for a policy statement URN.
-   *
-   * Policy statements are policy-specific, but their URN access envelopes are shared through
-   * `security_scope`. This mirrors the API write path: parse the incoming URN into indexed
-   * scope columns, hash the full URN for deduplication, and return the existing or inserted
-   * scope row so the statement can reference it by `security_scope_id`.
-   *
-   * @param urn Policy statement URN, formatted as `urn:<submission_id>:<feature_type>:<feature_id>`.
-   * @returns The existing or newly inserted `security_scope` row for the URN.
-   */
-  const ensureSecurityScope = async (urn: string) => {
-    const [, urnSubmissionId, urnFeatureType, urnFeatureId] = urn.split(':');
-    const scopeHashResult = await knex.raw(`SELECT encode(sha256(?::BYTEA), 'hex') as hash`, [urn]);
-    const scopeHash = scopeHashResult.rows[0].hash;
-
-    let scope = await knex('security_scope').where({ scope_hash: scopeHash }).first();
-    if (!scope) {
-      const [inserted] = await knex('security_scope')
-        .insert({
-          scope_hash: scopeHash,
-          urn_submission_id: urnSubmissionId,
-          urn_feature_type: urnFeatureType,
-          urn_feature_id: urnFeatureId
-        })
-        .returning('*');
-      scope = inserted;
-    }
-
-    return scope;
-  };
 
   /** ------------------------------------------------------------------
    * 1. TELEMETRY POLICY + TEAM
@@ -96,7 +65,7 @@ export async function seed(knex: Knex): Promise<void> {
     });
   }
 
-  const telemetryScope = await ensureSecurityScope('urn:*:telemetry:*');
+  const telemetryScope = await ensureSecurityScope(knex, 'urn:*:telemetry:*');
 
   let telemetryStatement = await knex('policy_statement')
     .where({
@@ -187,7 +156,7 @@ export async function seed(knex: Knex): Promise<void> {
     });
   }
 
-  const adminScope = await ensureSecurityScope('urn:*:study_area:*');
+  const adminScope = await ensureSecurityScope(knex, 'urn:*:study_area:*');
 
   const adminStatementExists = await knex('policy_statement')
     .where({
@@ -258,7 +227,7 @@ export async function seed(knex: Knex): Promise<void> {
       continue;
     }
 
-    const scope = await ensureSecurityScope(urn);
+    const scope = await ensureSecurityScope(knex, urn);
 
     if (statement.security_scope_id !== scope.security_scope_id) {
       await knex('policy_statement')

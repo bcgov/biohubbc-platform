@@ -2,6 +2,9 @@ import { Knex } from 'knex';
 
 export type SeedConnection = Knex | Knex.Transaction;
 
+/** The feature types each seeded data request asks for, and its seeded release holds. */
+export const SEED_DATA_REQUEST_FEATURE_TYPES = ['animal', 'telemetry'];
+
 /**
  * Recompute the derived reachability closure for a single upload (DELETE + recursive-CTE INSERT).
  *
@@ -154,4 +157,37 @@ export const insertSubmissionTeamPolicy = async (knex: SeedConnection, submissio
     `,
     [submission_id]
   );
+};
+
+/**
+ * Create or reuse the normalized reusable security scope for a policy statement URN.
+ *
+ * Policy statements are policy-specific, but their URN access envelopes are shared through
+ * `security_scope`. This mirrors the API write path: parse the incoming URN into indexed
+ * scope columns, hash the full URN for deduplication, and return the existing or inserted
+ * scope row so the statement can reference it by `security_scope_id`.
+ *
+ * @param knex Seed connection.
+ * @param urn Policy statement URN, formatted as `urn:<submission_id>:<feature_type>:<feature_id>`.
+ * @returns The existing or newly inserted `security_scope` row for the URN.
+ */
+export const ensureSecurityScope = async (knex: SeedConnection, urn: string) => {
+  const [, urnSubmissionId, urnFeatureType, urnFeatureId] = urn.split(':');
+  const scopeHashResult = await knex.raw(`SELECT encode(sha256(?::BYTEA), 'hex') as hash`, [urn]);
+  const scopeHash = scopeHashResult.rows[0].hash;
+
+  let scope = await knex('security_scope').where({ scope_hash: scopeHash }).first();
+  if (!scope) {
+    const [inserted] = await knex('security_scope')
+      .insert({
+        scope_hash: scopeHash,
+        urn_submission_id: urnSubmissionId,
+        urn_feature_type: urnFeatureType,
+        urn_feature_id: urnFeatureId
+      })
+      .returning('*');
+    scope = inserted;
+  }
+
+  return scope;
 };
