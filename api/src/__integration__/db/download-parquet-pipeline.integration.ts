@@ -1748,7 +1748,8 @@ describe('Download Parquet pipeline (integration)', function () {
 
     /**
      * Build a release's feature set for the policy, as the job does: resolve the policy's statements, store the set
-     * every one of them selects on a new version with no requester filter, and read the stored set back.
+     * every one of them selects on a new release of a data request (stored with no requester filter), and read the
+     * stored set back.
      *
      * @param {string} policyId - Policy the download is created for.
      * @return {Promise<{ storedIds: number[]; storedSize: number; featureTypes: string[] }>} The stored set's ids,
@@ -1766,12 +1767,32 @@ describe('Download Parquet pipeline (integration)', function () {
       const source = await downloadRepo.getDownloadSource(download_id);
       const { statements, featureTypes } = await pipelineService.resolveParquetSchema(source);
 
-      const downloadVersionId = await createDownloadVersionFor(download_id);
+      // A data request owns the download, on its own ticket, so the store builds its release unfiltered.
+      const ticket = await new TicketService(connection).createTicket({
+        subject: `pq-urn-release ${randomUUID().slice(0, 8)}`,
+        description: null,
+        priority: 'medium'
+      });
+      await connection.sql(SQL`
+        INSERT INTO data_request (reason, team_id, requested_by, ticket_id, download_id, create_user)
+        VALUES (
+          'Parquet URN release test',
+          ${ticket.team_id},
+          ${connection.systemUserId()},
+          ${ticket.ticket_id},
+          ${download_id},
+          ${connection.systemUserId()}
+        );
+      `);
+      const { download_version_id: downloadVersionId } = await downloadVersionRepo.createDownloadVersion(
+        download_id,
+        ticket.ticket_id,
+        'pending'
+      );
       const storedSize = await pipelineService.storeDownloadVersionFeatureSet({
         downloadVersionId,
         source,
-        statements,
-        applyRequesterFilter: false
+        statements
       });
 
       const stored = await connection.sql<{ submission_feature_id: number }>(SQL`
