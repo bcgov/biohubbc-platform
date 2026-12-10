@@ -8,8 +8,6 @@ import {
   SubmissionUploadFeatureTypesResponse,
   ISubmissionUploadFeatureGeometryExtent,
   ISubmissionUploadFeatureTypePropertiesResponse,
-  IgcNotifyGenericMessage,
-  IgcNotifyRecipient,
   ISubmissionUploadReconciliationCounts,
   ISubmissionUploadReviewDetail,
   ISubmissionUploadReviewFeatureRuleResponse,
@@ -515,22 +513,17 @@ const useAdminApi = (axios: AxiosInstance) => {
   };
 
   /**
-   * Send notification to recipient
+   * Send a plain-text email through BC Notify.
    *
-   * @param {IgcNotifyRecipient} recipient
-   * @param {IgcNotifyGenericMessage} message
-   * @return {*}  {Promise<number>}
+   * @param {string[]} recipients Email addresses to send to.
+   * @param {string} subject Subject line.
+   * @param {string} body Plain-text body, sent as written.
+   * @return {*}  {Promise<string>} The id BC Notify accepted the email under.
    */
-  const sendGCNotification = async (
-    recipient: IgcNotifyRecipient,
-    message: IgcNotifyGenericMessage
-  ): Promise<boolean> => {
-    const { status } = await axios.post(`/api/gcnotify/send`, {
-      recipient,
-      message
-    });
+  const sendEmailNotification = async (recipients: string[], subject: string, body: string): Promise<string> => {
+    const { data } = await axios.post<{ notifyId: string }>('/api/gcnotify/send', { recipients, subject, body });
 
-    return status === 200;
+    return data.notifyId;
   };
 
   /**
@@ -582,7 +575,7 @@ const useAdminApi = (axios: AxiosInstance) => {
     deleteSubmissionUploadReviewSecurityAssignments,
     getSubmissionUploadFeature,
     getSubmissionUploadFeatureProperties,
-    sendGCNotification,
+    sendEmailNotification,
     addSystemUser
   };
 };

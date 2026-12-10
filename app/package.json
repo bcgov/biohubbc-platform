@@ -37,7 +37,7 @@
     "@mui/material": "^7.3.2",
     "@mui/system": "^7.3.2",
     "@mui/x-data-grid": "^8.11.2",
-    "@tanstack/react-query": "^5.108.4",
+    "@tanstack/react-query": "^5.108.6",
     "@tmcw/togeojson": "^7.1.2",
     "@turf/bbox": "^7.5.1",
     "axios": "^1.22.0",

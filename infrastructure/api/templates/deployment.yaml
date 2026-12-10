@@ -278,24 +278,26 @@ spec:
               value: {{ .Values.app.uploadMultipart.presignedUrlBatchSize | quote }}
             - name: UPLOAD_PRESIGNED_URL_EXPIRY_SECONDS
               value: {{ .Values.app.uploadMultipart.presignedUrlExpirySeconds | quote }}
-            # GCNotify
-            - name: GCNOTIFY_SECRET_API_KEY
+            # BC Notify. The URL and the key belong to one Notify tenant. The secrets are optional, so
+            # the pod starts without them and a send fails with an error naming the missing variable.
+            - name: BC_NOTIFY_API_URL
+              value: {{ .Values.app.bcNotify.apiUrl | quote }}
+            - name: BC_NOTIFY_API_KEY
               valueFrom:
                 secretKeyRef:
                   key: key
-                  name: {{ .Values.app.gcnotify.apiSecret }}
-            - name: GCNOTIFY_ADMIN_EMAIL
-              value: {{ .Values.app.gcnotify.adminEmail }}
-            - name: GCNOTIFY_REQUEST_ACCESS_SECURE_DOCUMENTS
-              value: {{ .Values.app.gcnotify.requestAccessSecureDocuments }}
-            - name: GCNOTIFY_ONBOARDING_REQUEST_EMAIL_TEMPLATE
-              value: {{ .Values.app.gcnotify.onboardingRequestEmailTemplate }}
-            - name: GCNOTIFY_ONBOARDING_REQUEST_SMS_TEMPLATE
-              value: {{ .Values.app.gcnotify.onboardingRequestSmsTemplate }}
-            - name: GCNOTIFY_EMAIL_URL
-              value: {{ .Values.app.gcnotify.emailUrl }}
-            - name: GCNOTIFY_SMS_URL
-              value: {{ .Values.app.gcnotify.smsUrl }}
+                  name: {{ .Values.app.bcNotify.apiKeySecret }}
+                  optional: true
+            - name: BC_NOTIFY_REQUEST_TIMEOUT_MS
+              value: {{ .Values.app.bcNotify.requestTimeoutMs | quote }}
+            {{- if .Values.app.bcNotify.adminRecipientsSecret }}
+            - name: BC_NOTIFY_ADMIN_RECIPIENTS
+              valueFrom:
+                secretKeyRef:
+                  key: recipients
+                  name: {{ .Values.app.bcNotify.adminRecipientsSecret }}
+                  optional: true
+            {{- end }}
           image: "{{ .Values.image.registry }}/{{ .Values.image.image }}:{{ include "app.imageTag" . }}"
           imagePullPolicy: Always
           ports:

@@ -44,3 +44,30 @@ export const getOptionalNumberEnv = (keys: string | string[]): number | undefine
 export const getNumberEnv = (keys: string | string[], defaultValue: number): number => {
   return getOptionalNumberEnv(keys) ?? defaultValue;
 };
+
+/**
+ * Read a positive whole-number environment variable.
+ *
+ * A value that is present but unusable throws rather than falling back: silently substituting a
+ * default turns a deployment typo into a service that runs with settings nobody chose.
+ *
+ * @param {string} name Environment variable name.
+ * @param {number} defaultValue Value used when the variable is not set.
+ * @throws {Error} If the variable is set to anything other than a positive whole number.
+ * @return {*}  {number}
+ */
+export const getPositiveWholeNumberEnv = (name: string, defaultValue: number): number => {
+  const raw = getOptionalEnv(name);
+
+  if (raw === undefined) {
+    return defaultValue;
+  }
+
+  const value = Number(raw);
+
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new Error(`${name} must be a positive whole number, received: ${raw}`);
+  }
+
+  return value;
+};

@@ -7,7 +7,16 @@ export type TicketStatus = 'open' | 'closed';
 export type TicketPriority = 'low' | 'medium' | 'high' | 'critical';
 export type TicketSystemUserStatus = 'requested' | 'started' | 'blocked' | 'resolved';
 export type SubmissionUploadJobStatus =
-  'uploaded' | 'ingesting' | 'ingested' | 'reconciled' | 'promoted' | 'indexing' | 'indexed' | 'invalid' | 'failed';
+  | 'draft'
+  | 'uploaded'
+  | 'ingesting'
+  | 'ingested'
+  | 'reconciled'
+  | 'promoted'
+  | 'indexing'
+  | 'indexed'
+  | 'invalid'
+  | 'failed';
 export type SubmissionValidationStatus = 'pending' | 'started' | 'completed' | 'invalid' | 'failed';
 /** `approving` is an approval whose features are still being published by a background job. */
 export type SubmissionUploadDecision = 'pending' | 'approving' | 'approved' | 'denied';
