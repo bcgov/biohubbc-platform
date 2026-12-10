@@ -10,6 +10,7 @@ import { ApiPaginationOptions } from '../../zod-schema/pagination';
 import { DBService } from '../db-service';
 import { ExpressionTreeService } from '../expression-tree-service';
 import { PolicyExpressionService } from './policy-expression-service';
+import { PolicyOwnershipService } from './policy-ownership-service';
 import {
   CacheFanOutTransition,
   PolicyDetail,
@@ -22,6 +23,7 @@ import { SecurityScopeService } from './security-scope-service';
 
 export class PolicyService extends DBService {
   policyRepository: PolicyRepository;
+  policyOwnershipService: PolicyOwnershipService;
   policyExpressionService: PolicyExpressionService;
   policyStatementService: PolicyStatementService;
   expressionTreeService: ExpressionTreeService;
@@ -37,6 +39,7 @@ export class PolicyService extends DBService {
   constructor(connection: IDBConnection) {
     super(connection);
     this.policyRepository = new PolicyRepository(connection);
+    this.policyOwnershipService = new PolicyOwnershipService(connection);
     this.policyExpressionService = new PolicyExpressionService(connection);
     this.policyStatementService = new PolicyStatementService(connection);
     this.expressionTreeService = new ExpressionTreeService(connection);
@@ -153,37 +156,12 @@ export class PolicyService extends DBService {
       return this.policyRepository.updatePolicy(policyId, policyData);
     }
 
-    await this.assertPolicyNotOwnedByDataRequest(
+    await this.policyOwnershipService.assertPolicyNotOwnedByDataRequest(
       policyId,
       'This policy belongs to a data request. Change its status from the data request.'
     );
 
     return this.writePolicyStatusChange(currentPolicy, { ...policyData, status: policyData.status });
-  }
-
-  /**
-   * Assert that a policy does not belong to an active data request. The status of a request's
-   * policy is the request's status, and the policy lives as long as the request: only the request's
-   * own status change may move it, and only the request's own delete may delete it.
-   *
-   * @private
-   * @param {string} policyId - Policy UUID.
-   * @param {string} message - The refusal shown to the caller, naming what to do instead.
-   * @return {Promise<void>}
-   * @throws {ApiConflictError} If the policy belongs to an active data request.
-   * @memberof PolicyService
-   */
-  private async assertPolicyNotOwnedByDataRequest(policyId: string, message: string): Promise<void> {
-    const dataRequest = await this.policyRepository.findPolicyDataRequest(policyId);
-
-    if (!dataRequest) {
-      return;
-    }
-
-    throw new ApiConflictError(message, [
-      'PolicyService->assertPolicyNotOwnedByDataRequest',
-      { policyId, dataRequestId: dataRequest.data_request_id }
-    ]);
   }
 
   /**
@@ -328,7 +306,7 @@ export class PolicyService extends DBService {
    * @memberof PolicyService
    */
   async deletePolicy(policyId: string): Promise<void> {
-    await this.assertPolicyNotOwnedByDataRequest(
+    await this.policyOwnershipService.assertPolicyNotOwnedByDataRequest(
       policyId,
       'This policy belongs to a data request. Delete the data request instead.'
     );

@@ -1,6 +1,6 @@
 import { IDBConnection } from '../../database/db';
 import { isUrnNarrowedToSubmissionOrFeature, normalizeFeatureUrn } from '../../database/urn-utils';
-import { ApiConflictError, ApiValidationError } from '../../errors/api-error';
+import { ApiValidationError } from '../../errors/api-error';
 import {
   CreatePolicyStatement,
   PolicyEffect,
@@ -15,6 +15,7 @@ import {
 import { TeamPolicyRepository } from '../../repositories/authorization/team-policy-repository';
 import { PolicyExpressionRepository } from '../../repositories/policy-expression-repository';
 import { DBService } from '../db-service';
+import { PolicyOwnershipService } from './policy-ownership-service';
 import { SecurityScopeService } from './security-scope-service';
 
 const DENY_STATEMENT_ON_DATA_REQUEST_POLICY_MESSAGE =
@@ -26,6 +27,7 @@ const NARROWED_STATEMENT_ON_DATA_REQUEST_POLICY_MESSAGE =
 export class PolicyStatementService extends DBService {
   policyStatementRepository: PolicyStatementRepository;
   policyRepository: PolicyRepository;
+  policyOwnershipService: PolicyOwnershipService;
   policyExpressionRepository: PolicyExpressionRepository;
   securityScopeService: SecurityScopeService;
   teamPolicyRepository: TeamPolicyRepository;
@@ -34,6 +36,7 @@ export class PolicyStatementService extends DBService {
     super(connection);
     this.policyStatementRepository = new PolicyStatementRepository(connection);
     this.policyRepository = new PolicyRepository(connection);
+    this.policyOwnershipService = new PolicyOwnershipService(connection);
     this.policyExpressionRepository = new PolicyExpressionRepository(connection);
     this.securityScopeService = new SecurityScopeService(connection);
     this.teamPolicyRepository = new TeamPolicyRepository(connection);
@@ -63,7 +66,10 @@ export class PolicyStatementService extends DBService {
       policyStatementData.submission_feature_urn
     );
     if (dataRequestRefusalMessage) {
-      await this.assertPolicyNotOwnedByDataRequest(policyStatementData.policy_id, dataRequestRefusalMessage);
+      await this.policyOwnershipService.assertPolicyNotOwnedByDataRequest(
+        policyStatementData.policy_id,
+        dataRequestRefusalMessage
+      );
     }
 
     if (policyStatementData.policy_expression_id) {
@@ -161,7 +167,7 @@ export class PolicyStatementService extends DBService {
       policyStatementData.submission_feature_urn
     );
     if (dataRequestRefusalMessage) {
-      await this.assertPolicyNotOwnedByDataRequest(targetPolicyId, dataRequestRefusalMessage);
+      await this.policyOwnershipService.assertPolicyNotOwnedByDataRequest(targetPolicyId, dataRequestRefusalMessage);
     }
 
     if (policyStatementData.policy_expression_id) {
@@ -282,30 +288,6 @@ export class PolicyStatementService extends DBService {
     }
 
     return null;
-  }
-
-  /**
-   * Assert that no data request owns a policy, before a statement its release cannot apply is
-   * stored on it.
-   *
-   * @private
-   * @param {string} policyId - Policy UUID the statement would belong to.
-   * @param {string} message - Why a release cannot apply the statement, shown to the caller.
-   * @return {Promise<void>}
-   * @throws {ApiConflictError} When a data request owns the policy.
-   * @memberof PolicyStatementService
-   */
-  private async assertPolicyNotOwnedByDataRequest(policyId: string, message: string): Promise<void> {
-    const dataRequest = await this.policyRepository.findPolicyDataRequest(policyId);
-
-    if (!dataRequest) {
-      return;
-    }
-
-    throw new ApiConflictError(message, [
-      'PolicyStatementService->assertPolicyNotOwnedByDataRequest',
-      { policyId, dataRequestId: dataRequest.data_request_id }
-    ]);
   }
 
   /**
