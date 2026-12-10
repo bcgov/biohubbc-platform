@@ -19,7 +19,7 @@ import { CreatePolicyStatementPayload, PolicyEffect } from '../models/policy-sta
 import { Team } from '../models/team';
 import { DataRequestRepository } from '../repositories/data-request-repository';
 import { FeatureIngestionRepository } from '../repositories/ingestion/feature-ingestion-repository';
-import { _generateDataRequestPolicyName, _generateDataRequestTeamName } from '../utils/data-request';
+import { _generateDataRequestTeamName } from '../utils/data-request';
 import { normalizeCase } from '../utils/normalize';
 import { ApiPaginationOptions } from '../zod-schema/pagination';
 import { PolicyExpressionService } from './access-policy/policy-expression-service';
@@ -368,9 +368,11 @@ export class DataRequestService extends DBService {
       );
     }
 
+    // The policy's name is the request's download name, which the requester sees once a release is
+    // approved, so it reads like the request's ticket subject.
     const policy = await this.policyService.createPolicyWithStatements(
       {
-        name: _generateDataRequestPolicyName(),
+        name: this._generateTicketSubject(payload.reason, featureTypes).slice(0, 100),
         description: 'Auto-generated policy for ticket-linked data request',
         status: 'requested'
       },

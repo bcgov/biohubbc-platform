@@ -734,10 +734,12 @@ describe('DataRequestService', () => {
       expression: buildMockExpression()
     });
 
-    // Step 4: createPolicyWithStatements is called once; policy data carries status:'requested'
-    // and a non-empty description (the description is human-readable context, not load-bearing).
+    // Step 4: createPolicyWithStatements is called once; policy data carries status:'requested', the
+    // name the requester sees on the request's download (read like the ticket subject), and a non-empty
+    // description (the description is human-readable context, not load-bearing).
     expect(createPolicyStub).to.have.been.calledOnce;
     expect(createPolicyStub.firstCall.args[0].status).to.equal('requested');
+    expect(createPolicyStub.firstCall.args[0].name).to.equal('Data Request: observation, telemetry — r');
     expect(createPolicyStub.firstCall.args[0].description).to.be.a('string').and.not.empty;
 
     // Step 5: statements array deeply equals the per-feature-type ALLOW URNs in order.
