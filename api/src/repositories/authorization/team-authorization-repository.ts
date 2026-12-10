@@ -83,6 +83,9 @@ export class TeamAuthorizationRepository extends BaseRepository {
   /**
    * Find a team membership for a user through a submission upload.
    *
+   * The user must belong to both the upload's team and the team of the upload's submission. Upload membership may
+   * exist without submission membership, but gives no access on its own.
+   *
    * @param {number} systemUserId
    * @param {string} submissionUploadId
    * @return {Promise<SubmissionUploadRecord | null>}
@@ -97,13 +100,20 @@ export class TeamAuthorizationRepository extends BaseRepository {
       .queryBuilder()
       .select('su.submission_upload_id', 'tm.record_end_date')
       .from('submission_upload as su')
+      .join('submission as s', 's.submission_id', 'su.submission_id')
       .join('team as team', 'team.team_id', 'su.team_id')
       .join('team_member as tm', 'tm.team_id', 'su.team_id')
+      .join('team as submission_team', 'submission_team.team_id', 's.team_id')
+      .join('team_member as submission_tm', 'submission_tm.team_id', 's.team_id')
       .where('su.submission_upload_id', submissionUploadId)
       .where('tm.system_user_id', systemUserId)
+      .where('submission_tm.system_user_id', systemUserId)
       .whereNull('su.record_end_date')
+      .whereNull('s.record_end_date')
       .whereNull('team.record_end_date')
       .whereNull('tm.record_end_date')
+      .whereNull('submission_team.record_end_date')
+      .whereNull('submission_tm.record_end_date')
       .limit(1);
 
     const response = await this.connection.knex(query, SubmissionUploadRecord);

@@ -137,7 +137,7 @@ export const POST: Operation = [
 
 POST.apiDoc = {
   description:
-    "Initialize a new archive upload for an existing submission. The authenticated user must belong to the submission's contributor and have submission-team access (or system administrator access). The caller is granted access to the new upload. Optional submitters are added to the submission and upload teams.",
+    "Initialize a new archive upload for an existing submission. The authenticated user must belong to the submission's contributor and have submission-team access (or system administrator access). The caller and optional submitters form the new upload's team. The submission's team does not change.",
   tags: ['submission'],
   security: [{ Bearer: [] }],
   parameters: [
