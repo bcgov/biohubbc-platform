@@ -22,6 +22,7 @@ import {
 import { DownloadRepository } from '../../repositories/download/download-repository';
 import { DownloadVersionRepository } from '../../repositories/download/download-version-repository';
 import { dependencies as expressionEvaluation } from '../../repositories/expression-evaluation';
+import { SubmissionFeatureRepository } from '../../repositories/submission-feature-repository';
 import { CsvPropertyDefinition } from '../../utils/csv-utils';
 import { PARQUET_PROPERTIES_METADATA_KEY } from '../../utils/parquet-utils';
 import { CodeService } from '../code-service';
@@ -357,6 +358,56 @@ describe('DownloadPipelineService', () => {
       ]);
     });
 
+    it("gives a statement over any feature type that names one feature that feature's type, not every type", async () => {
+      // Verifies: urn:*:*:<id> is evaluated for its feature's type only, so no other type gets a query or a file
+      const service = new DownloadPipelineService(getMockDBConnection());
+      sinon.stub(CodeService.prototype, 'getFeatureTypeProperties').resolves(mockCodes);
+      const featureStatement = { ...stmt('*', EXPRESSION_ID), urn_feature_id: '7' };
+      sinon
+        .stub(PolicyStatementRepository.prototype, 'getActiveStatementsWithExpressionByPolicyId')
+        .resolves([featureStatement]);
+      const findTypeStub = sinon
+        .stub(SubmissionFeatureRepository.prototype, 'findSubmissionFeatureTypeName')
+        .resolves({ feature_type_name: 'survey' });
+
+      const result = await service.resolveParquetSchema(TEST_SOURCE);
+
+      expect(findTypeStub).to.have.been.calledOnceWithExactly('7');
+      expect(result.statements).to.deep.equal([{ ...featureStatement, urn_feature_type: 'survey' }]);
+      expect(result.featureTypes).to.deep.equal(['survey']);
+    });
+
+    it('drops a statement over any feature type whose one feature no longer exists', async () => {
+      // Verifies: a statement whose feature is gone selects nothing, so it gets no query and no file
+      const service = new DownloadPipelineService(getMockDBConnection());
+      sinon.stub(CodeService.prototype, 'getFeatureTypeProperties').resolves(mockCodes);
+      const surveyStatement = stmt('survey');
+      sinon
+        .stub(PolicyStatementRepository.prototype, 'getActiveStatementsWithExpressionByPolicyId')
+        .resolves([{ ...stmt('*'), urn_feature_id: '7' }, surveyStatement]);
+      sinon.stub(SubmissionFeatureRepository.prototype, 'findSubmissionFeatureTypeName').resolves(null);
+
+      const result = await service.resolveParquetSchema(TEST_SOURCE);
+
+      expect(result.statements).to.deep.equal([surveyStatement]);
+      expect(result.featureTypes).to.deep.equal(['survey']);
+    });
+
+    it('reads no feature type for a statement that names its type or names no feature', async () => {
+      // Verifies: only urn:*:*:<id> is looked up
+      const service = new DownloadPipelineService(getMockDBConnection());
+      sinon.stub(CodeService.prototype, 'getFeatureTypeProperties').resolves(mockCodes);
+      sinon.stub(PolicyStatementRepository.prototype, 'getActiveStatementsWithExpressionByPolicyId').resolves([
+        { ...stmt('survey'), urn_feature_id: '7' },
+        { ...stmt('*'), urn_submission_id: '14' }
+      ]);
+      const findTypeStub = sinon.stub(SubmissionFeatureRepository.prototype, 'findSubmissionFeatureTypeName');
+
+      await service.resolveParquetSchema(TEST_SOURCE);
+
+      expect(findTypeStub).not.to.have.been.called;
+    });
+
     it('returns a submission-limited statement beside another allow statement, each with its own submission part and expression', async () => {
       // Verifies: an unfiltered statement limited to a submission does not stand for its feature types, so the
       // statement beside it is kept, and a feature type with two statements is listed once
@@ -378,8 +429,9 @@ describe('DownloadPipelineService', () => {
       expect(result.featureTypes).to.deep.equal(['observation', 'survey']);
     });
 
-    it('expands a wildcard statement that names a feature, keeping its feature part', async () => {
-      // Verifies: an unfiltered `urn:*:*:<feature>` is not the everything statement
+    it('keeps a wildcard statement that names a feature to its feature, beside another statement', async () => {
+      // Verifies: an unfiltered `urn:*:*:<feature>` is not the everything statement: it takes its feature's type
+      // and keeps its feature part, and the statement beside it is kept
       const service = new DownloadPipelineService(getMockDBConnection());
       sinon.stub(CodeService.prototype, 'getFeatureTypeProperties').resolves(mockCodes);
       const featureStatement = { ...stmt('*'), urn_feature_id: '77' };
@@ -387,12 +439,14 @@ describe('DownloadPipelineService', () => {
       sinon
         .stub(PolicyStatementRepository.prototype, 'getActiveStatementsWithExpressionByPolicyId')
         .resolves([featureStatement, surveyStatement]);
+      sinon
+        .stub(SubmissionFeatureRepository.prototype, 'findSubmissionFeatureTypeName')
+        .resolves({ feature_type_name: 'observation' });
 
       const result = await service.resolveParquetSchema(TEST_SOURCE);
 
       expect(result.statements).to.deep.equal([
         { ...featureStatement, urn_feature_type: 'observation' },
-        { ...featureStatement, urn_feature_type: 'survey' },
         surveyStatement
       ]);
     });

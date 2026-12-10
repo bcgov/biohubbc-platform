@@ -12,6 +12,7 @@ import { ActivePolicyStatementWithExpression } from '../../repositories/authoriz
 import { BaseFeatureRow, DownloadRepository } from '../../repositories/download/download-repository';
 import { DownloadVersionRepository } from '../../repositories/download/download-version-repository';
 import { dependencies as expressionEvaluation } from '../../repositories/expression-evaluation';
+import { SubmissionFeatureRepository } from '../../repositories/submission-feature-repository';
 import { CsvPropertyDefinition } from '../../utils/csv-utils';
 import { buildParquetKey } from '../../utils/export-utils';
 import { optimizeExpression } from '../../utils/expression-optimization';
@@ -53,6 +54,7 @@ import {
 export class DownloadPipelineService extends DBService {
   downloadRepository: DownloadRepository;
   downloadVersionRepository: DownloadVersionRepository;
+  submissionFeatureRepository: SubmissionFeatureRepository;
   expressionTreeService: ExpressionTreeService;
   expressionTreeNormalizationService: ExpressionTreeNormalizationService;
   policyStatementService: PolicyStatementService;
@@ -62,6 +64,7 @@ export class DownloadPipelineService extends DBService {
     super(connection);
     this.downloadRepository = new DownloadRepository(connection);
     this.downloadVersionRepository = new DownloadVersionRepository(connection);
+    this.submissionFeatureRepository = new SubmissionFeatureRepository(connection);
     this.expressionTreeService = new ExpressionTreeService(connection);
     this.expressionTreeNormalizationService = new ExpressionTreeNormalizationService(connection);
     this.policyStatementService = new PolicyStatementService(connection);
@@ -172,6 +175,9 @@ export class DownloadPipelineService extends DBService {
    * single fetch — the statements are handed to `storeDownloadVersionFeatureSet`, which
    * resolves the version's feature set from them once.
    *
+   * A statement over any feature type that names one feature (`urn:*:*:<id>`) is given that
+   * feature's type first, so it is evaluated for that type only, not for every feature type.
+   *
    * `featureTypes` is the distinct feature types of the effective statements, in
    * `urn_feature_type` ASC order, so the downstream loop produces a stable, alphabetic
    * sequence of Parquet files. A feature type can have several statements.
@@ -186,7 +192,10 @@ export class DownloadPipelineService extends DBService {
     statements: ActivePolicyStatementWithExpression[];
   }> {
     const schemaLookup = await this.buildSchemaLookup();
-    const statements = await this.policyStatementService.getActiveStatementsWithExpressionByPolicyId(source.policy_id);
+    const policyStatements = await this.policyStatementService.getActiveStatementsWithExpressionByPolicyId(
+      source.policy_id
+    );
+    const statements = await this.resolveSingleFeatureTypes(policyStatements);
     const expandedStatements = resolveEffectiveDownloadStatements(statements, Array.from(schemaLookup.keys()));
     const featureTypes = Array.from(new Set(expandedStatements.map((statement) => statement.urn_feature_type)));
     return { schemaLookup, featureTypes, statements: expandedStatements };
@@ -621,6 +630,43 @@ export class DownloadPipelineService extends DBService {
   }
 
   /**
+   * Give each statement over any feature type that names one feature (`urn:*:*:<id>`) that
+   * feature's type, so it is not expanded to every feature type. Every other statement is
+   * returned as is.
+   *
+   * A feature's type never changes, so the statement selects what it selected before. A statement
+   * whose feature no longer exists selects nothing and is dropped. One read per such statement,
+   * which is expected to be uncommon.
+   *
+   * @private
+   * @param {ActivePolicyStatementWithExpression[]} statements - Active policy statements.
+   * @return {Promise<ActivePolicyStatementWithExpression[]>} The statements, in the order given.
+   * @memberof DownloadPipelineService
+   */
+  private async resolveSingleFeatureTypes(
+    statements: ActivePolicyStatementWithExpression[]
+  ): Promise<ActivePolicyStatementWithExpression[]> {
+    const resolved: ActivePolicyStatementWithExpression[] = [];
+
+    for (const statement of statements) {
+      if (statement.urn_feature_type !== '*' || statement.urn_feature_id === '*') {
+        resolved.push(statement);
+        continue;
+      }
+
+      const featureType = await this.submissionFeatureRepository.findSubmissionFeatureTypeName(
+        statement.urn_feature_id
+      );
+
+      if (featureType) {
+        resolved.push({ ...statement, urn_feature_type: featureType.feature_type_name });
+      }
+    }
+
+    return resolved;
+  }
+
+  /**
    * Build a lookup map from feature type name to property definitions.
    *
    * The definitions are every property ever assigned to the feature type under any Blueprint, so the
@@ -720,11 +766,6 @@ export function resolveEffectiveDownloadStatements(
     // feature, is not a short-circuit. It must be evaluated for each
     // materialized feature type, beside any concrete statements for that
     // same feature type.
-    // A wildcard ALLOW that names one feature (`urn:*:*:<id>`) is expanded
-    // the same way, though the feature has one type: every other type's
-    // subquery is a primary-key lookup that selects nothing, and gets an
-    // empty file, as any type with a statement and no features does. Such a
-    // statement is expected to be uncommon, so it is not special-cased.
     const concreteStatements =
       statement.urn_feature_type === '*'
         ? sortedFeatureTypes.map((featureType) => ({ ...statement, urn_feature_type: featureType }))

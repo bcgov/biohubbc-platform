@@ -64,6 +64,29 @@ describe('SubmissionFeatureRepository feature lookup', () => {
     expect(statement.values).to.eql([1]);
   });
 
+  it("finds a feature's type name at any lifecycle stage, casting the id as the URN trigger does", async () => {
+    // Verifies: the read joins the feature's type, has no lifecycle filter, and casts the URN part's text
+    const sql = sinon.stub().resolves(mockQueryResult([{ feature_type_name: 'survey' }], 1));
+    const repository = new SubmissionFeatureRepository(getMockDBConnection({ sql }));
+
+    expect(await repository.findSubmissionFeatureTypeName('7')).to.eql({ feature_type_name: 'survey' });
+
+    const statement = sql.firstCall.args[0];
+    expect(statement.text).to.include('JOIN feature_type ft');
+    expect(statement.text).to.include('::integer');
+    expect(statement.text).not.to.include(isSubmissionFeaturePublished('sf'));
+    expect(statement.text).not.to.include(isSubmissionFeatureCurrent('sf'));
+    expect(statement.values).to.eql(['7']);
+  });
+
+  it('returns null for the type name of a feature that does not exist', async () => {
+    // Verifies: find* maps an empty result to null
+    const sql = sinon.stub().resolves(mockQueryResult([], 0));
+    const repository = new SubmissionFeatureRepository(getMockDBConnection({ sql }));
+
+    expect(await repository.findSubmissionFeatureTypeName('7')).to.be.null;
+  });
+
   it('rejects the submission ID read of a missing or unpublished feature', async () => {
     const sql = sinon.stub().resolves(mockQueryResult([], 0));
     const repository = new SubmissionFeatureRepository(getMockDBConnection({ sql }));

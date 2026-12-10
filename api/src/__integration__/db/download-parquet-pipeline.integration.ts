@@ -1833,6 +1833,17 @@ describe('Download Parquet pipeline (integration)', function () {
       expect(storedIds).to.deep.equal([fixture.surveyA1]);
     });
 
+    it("AC2 — urn:*:*:<featureA1> releases that one feature only, in its own type's file only", async () => {
+      const fixture = await seedUrnFixture();
+      const policyId = await createEmptyPolicy();
+      await addAllowStatements(policyId, [{ urn: `urn:*:*:${fixture.surveyA1}` }]);
+
+      const { storedIds, featureTypes } = await buildRelease(policyId);
+
+      expect(storedIds).to.deep.equal([fixture.surveyA1]);
+      expect(featureTypes, 'one file, for the feature type of the one feature').to.deep.equal(['survey']);
+    });
+
     it("AC2 — urn:<A>:survey:* releases submission A's surveys only", async () => {
       const fixture = await seedUrnFixture();
       const policyId = await createEmptyPolicy();
