@@ -206,7 +206,7 @@ export class DownloadPipelineService extends DBService {
    * With `applyRequesterFilter` true, a feature must also pass the security filter for
    * `source.requested_by` — visibility is judged against the requesting user's authorization
    * scope, not the audit `create_user` or the worker's own connection grants. With it false
-   * (a data release, a version with a ticket) no access filter is applied for `requested_by`:
+   * (a data request's release) no access filter is applied for `requested_by`:
    * the query selects everything the policy selects.
    *
    * There is one effective statement per feature type and a feature has one type, so the
@@ -220,7 +220,7 @@ export class DownloadPipelineService extends DBService {
    * @param {DownloadSource} source - The download source (policy_id + requested_by).
    * @param {EffectiveDownloadStatement[]} statements - The effective statements, one per feature type.
    * @param {boolean} applyRequesterFilter - Whether to filter for `source.requested_by`; false for
-   *   a data release.
+   *   a data request's release.
    * @return {Promise<{ sql: string; bindings: readonly Knex.Value[] } | null>} The feature-id query
    *   with `?` placeholders, or null when there are no statements.
    * @memberof DownloadPipelineService
@@ -299,24 +299,26 @@ export class DownloadPipelineService extends DBService {
    * worker on the same version) nothing is written and the size of the set stored by the
    * first attempt is returned, so every attempt writes its files from the same set.
    *
-   * A data release (a version with a ticket) is stored with `applyRequesterFilter` false: its set
-   * is everything its policy selects, with no access filter for `source.requested_by`. Every other
-   * version is stored with it true and holds only what `source.requested_by` may access.
+   * A data request's release (a version on a ticket, of a download an active data request owns) is
+   * stored over everything its policy selects, with no access filter for `source.requested_by`: a
+   * system admin reviews it on the ticket before anyone can download it, and can approve it only
+   * once this build is ready. Every other version, ticketed or not, holds only what
+   * `source.requested_by` may access.
    *
    * @param {StoreDownloadVersionFeatureSetPayload} payload
    * @param {string} payload.downloadVersionId - The download version to store the set on.
    * @param {DownloadSource} payload.source - The download source (policy_id + requested_by).
    * @param {EffectiveDownloadStatement[]} payload.statements - The effective statements, one per feature type.
-   * @param {boolean} payload.applyRequesterFilter - Whether the set is filtered for
-   *   `source.requested_by`; false for a data release.
    * @return {Promise<number>} The number of features in the version's stored set.
    * @throws {ApiGeneralError} if the version has no stored set after the store.
    * @memberof DownloadPipelineService
    */
   async storeDownloadVersionFeatureSet(payload: StoreDownloadVersionFeatureSetPayload): Promise<number> {
-    const { downloadVersionId, source, statements, applyRequesterFilter } = payload;
+    const { downloadVersionId, source, statements } = payload;
 
-    const featureIdsQuery = await this.buildDownloadFeatureIdsQuery(source, statements, applyRequesterFilter);
+    const isDataRequestRelease = await this.downloadVersionRepository.isDataRequestRelease(downloadVersionId);
+
+    const featureIdsQuery = await this.buildDownloadFeatureIdsQuery(source, statements, !isDataRequestRelease);
 
     await this.downloadVersionRepository.updateDownloadVersionFeatureIds(
       downloadVersionId,

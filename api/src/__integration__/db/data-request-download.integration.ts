@@ -18,8 +18,10 @@ import SQL from 'sql-template-strings';
 import { defaultPoolConfig, getAPIUserDBConnection, IDBConnection, initDBPool } from '../../database/db';
 import { DataRequest } from '../../models/data-request';
 import { ExpressionTree } from '../../models/expression-tree';
+import { DownloadVersionRepository } from '../../repositories/download/download-version-repository';
 import { SecurityScopeService } from '../../services/access-policy/security-scope-service';
 import { DataRequestService } from '../../services/data-request-service';
+import { DownloadPolicyService } from '../../services/download/download-policy-service';
 import { DownloadService } from '../../services/download/download-service';
 import { TagRuleEvaluationService } from '../../services/tag-rule-evaluation-service';
 import { TicketService } from '../../services/ticket-service';
@@ -299,6 +301,63 @@ describe('Data request download (integration)', function () {
         await activeMemberIds(legacyTeamId),
         'the removed user is no longer an active member of the team linked through team_policy'
       ).to.deep.equal([requester]);
+    });
+  });
+
+  describe("AC5 — only a data request's release is built without the access filter", () => {
+    it("AC5 — a ticketed version of a request's download is a data request's release, until the request is deleted", async () => {
+      const requester = await createUser('requester');
+      const dataRequest = await createRequest(await createTicket(), requester, [requester]);
+      const version = await new DownloadService(connection).rerunDownload(
+        dataRequest.download_id,
+        dataRequest.ticket_id,
+        'pending'
+      );
+      const repository = new DownloadVersionRepository(connection);
+
+      expect(await repository.isDataRequestRelease(version.download_version_id)).to.be.true;
+
+      await connection.sql(SQL`
+        UPDATE data_request
+        SET record_end_date = now()
+        WHERE data_request_id = ${dataRequest.data_request_id};
+      `);
+
+      expect(
+        await repository.isDataRequestRelease(version.download_version_id),
+        'a deleted request no longer makes its download unfiltered'
+      ).to.be.false;
+    });
+
+    it("AC5 — a ticketed version of a download with no data request is not a data request's release", async () => {
+      const downloadService = new DownloadService(connection);
+      const { policy_id } = await new DownloadPolicyService(connection).createDownloadPolicy({
+        name: `Ticketed self-serve ${randomUUID().slice(0, 8)}`,
+        description: null,
+        expressionId: null
+      });
+      const { download_id } = await downloadService.createDownload({
+        policyId: policy_id,
+        format: 'parquet',
+        requestedBy: connection.systemUserId()
+      });
+      const version = await downloadService.rerunDownload(download_id, await createTicket(), 'pending');
+
+      expect(
+        await new DownloadVersionRepository(connection).isDataRequestRelease(version.download_version_id),
+        'a ticket alone does not lift the access filter'
+      ).to.be.false;
+    });
+
+    it("AC5 — a version of a request's download with no ticket is not a data request's release", async () => {
+      const requester = await createUser('requester');
+      const dataRequest = await createRequest(await createTicket(), requester, [requester]);
+      const version = await new DownloadService(connection).rerunDownload(dataRequest.download_id, null, 'approved');
+
+      expect(
+        await new DownloadVersionRepository(connection).isDataRequestRelease(version.download_version_id),
+        'a version no admin reviews on a ticket keeps the access filter'
+      ).to.be.false;
     });
   });
 });

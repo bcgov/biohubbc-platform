@@ -40,11 +40,6 @@ export interface StoreDownloadVersionFeatureSetPayload {
   downloadVersionId: string;
   source: DownloadSource;
   statements: EffectiveDownloadStatement[];
-  /**
-   * Whether the set is filtered to what `source.requested_by` may access. False for a data release
-   * (a version with a ticket), which holds everything its policy selects.
-   */
-  applyRequesterFilter: boolean;
 }
 
 /**

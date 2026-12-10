@@ -120,23 +120,18 @@ export const processDownloadJobHandler: PgBoss.WorkHandler<IProcessDownloadJobDa
       // mid-job retry (or a second worker on the same version) stores nothing and reads back the
       // set of the first attempt, so `featureCount` is the same on every attempt.
       //
-      // A data release (a version with a ticket) is built over everything its policy selects, with
-      // no access filter for `requested_by`: a system admin reviews it on the ticket before anyone
-      // can download it, and can approve it only once this build is ready. Every other version is
-      // filtered to what `requested_by` may access.
+      // The store decides the access filter: a data request's release is built over everything its
+      // policy selects, and every other version is filtered to what `requested_by` may access.
       //
       // The store commits on its own, so the version's row lock is released before the set is split:
       // a decision on the version, or the delete of its data request, does not wait on the split.
-      const featureCount = await withConnection(async (connection) => {
-        const review = await new DownloadVersionRepository(connection).getDownloadVersionReview(downloadVersionId);
-
-        return new DownloadPipelineService(connection).storeDownloadVersionFeatureSet({
+      const featureCount = await withConnection(async (connection) =>
+        new DownloadPipelineService(connection).storeDownloadVersionFeatureSet({
           downloadVersionId,
           source,
-          statements,
-          applyRequesterFilter: review.ticket_id === null
-        });
-      });
+          statements
+        })
+      );
 
       // The files the version gets: one per feature type, for the statements' feature types plus
       // every feature type present in the stored set, each with its own part of the set. The set is

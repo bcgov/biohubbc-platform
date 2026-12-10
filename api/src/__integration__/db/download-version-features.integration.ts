@@ -378,8 +378,7 @@ describe('Download version features (integration)', function () {
     const featureCount = await pipelineService.storeDownloadVersionFeatureSet({
       downloadVersionId: fixture.downloadVersionId,
       source: fixture.source,
-      statements: fixture.statements,
-      applyRequesterFilter: true
+      statements: fixture.statements
     });
     const fileFeatureIds = await writeFilesAndCaptureFeatureIds(fixture);
     await markReady(fixture.downloadVersionId, featureCount);
@@ -619,8 +618,7 @@ describe('Download version features (integration)', function () {
     await pipelineService.storeDownloadVersionFeatureSet({
       downloadVersionId: fixture.downloadVersionId,
       source: fixture.source,
-      statements: fixture.statements,
-      applyRequesterFilter: true
+      statements: fixture.statements
     });
     await pipelineService.transitionDownloadVersionStatus(fixture.downloadVersionId, DownloadStatusEnum.PROCESSING, [
       DownloadStatusEnum.PENDING

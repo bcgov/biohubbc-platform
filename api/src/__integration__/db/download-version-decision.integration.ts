@@ -175,8 +175,7 @@ describe('Download version decision (integration)', function () {
           urn_feature_type: featureTypeName,
           expression_id: null
         }
-      ],
-      applyRequesterFilter: true
+      ]
     });
     const fileFeatureSets = await pipelineService.listDownloadVersionFileFeatureSets(downloadVersionId, [
       featureTypeName

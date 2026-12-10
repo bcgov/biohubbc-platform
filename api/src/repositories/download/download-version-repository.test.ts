@@ -479,37 +479,30 @@ describe('DownloadVersionRepository', () => {
     });
   });
 
-  describe('getDownloadVersionReview', () => {
-    it('returns the decision and ticket of the active version, read without a row lock', async () => {
-      // Verifies: the read is by version id over active rows and takes no lock
-      const row = { download_version_id: VERSION_ID, decision: 'pending', ticket_id: TICKET_ID };
-      const sqlStub = sinon.stub().resolves(mockQueryResult([row], 1));
+  describe('isDataRequestRelease', () => {
+    it("returns true for a ticketed version of an active data request's download, read without a row lock", async () => {
+      // Verifies: the check needs the version's ticket and an active data request on its download
+      const sqlStub = sinon.stub().resolves(mockQueryResult([{ is_data_request_release: true }], 1));
       const repo = new DownloadVersionRepository(getMockDBConnection({ sql: sqlStub }));
 
-      const result = await repo.getDownloadVersionReview(VERSION_ID);
-
-      expect(result).to.equal(row);
+      expect(await repo.isDataRequestRelease(VERSION_ID)).to.be.true;
 
       const sqlText = sqlStub.firstCall.args[0].text;
-      expect(sqlText).to.include('ticket_id');
-      expect(sqlText).to.include('FROM download_version');
-      expect(sqlText).to.include('record_end_date IS NULL');
+      expect(sqlText).to.include('JOIN data_request dr');
+      expect(sqlText).to.include('dr.download_id = dv.download_id');
+      expect(sqlText).to.include('dv.ticket_id IS NOT NULL');
+      expect(sqlText).to.include('dv.record_end_date IS NULL');
+      expect(sqlText).to.include('dr.record_end_date IS NULL');
       expect(sqlText).to.not.include('FOR NO KEY UPDATE');
       expect(sqlStub.firstCall.args[0].values).to.deep.equal([VERSION_ID]);
     });
 
-    it('throws ApiNotFoundError when no active version matches', async () => {
-      // Verifies: get* maps an empty result to a 404-mapped error
-      const sqlStub = sinon.stub().resolves(mockQueryResult([], 0));
+    it('returns false when the check finds no match', async () => {
+      // Verifies: a version that is not a data request's release keeps the requester's filter
+      const sqlStub = sinon.stub().resolves(mockQueryResult([{ is_data_request_release: false }], 1));
       const repo = new DownloadVersionRepository(getMockDBConnection({ sql: sqlStub }));
 
-      try {
-        await repo.getDownloadVersionReview(VERSION_ID);
-        expect.fail();
-      } catch (error) {
-        expect(error).to.be.instanceOf(ApiNotFoundError);
-        expect((error as ApiNotFoundError).message).to.equal('Download version not found');
-      }
+      expect(await repo.isDataRequestRelease(VERSION_ID)).to.be.false;
     });
   });
 

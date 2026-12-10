@@ -841,6 +841,7 @@ describe('DownloadPipelineService', () => {
       sinon
         .stub(expressionEvaluation, 'buildBroadFeatureTypeSubquery')
         .returns(subqueryStub('SELECT broad WHERE type = ?', ['observation']));
+      sinon.stub(DownloadVersionRepository.prototype, 'isDataRequestRelease').resolves(false);
       const updateStub = sinon.stub(DownloadVersionRepository.prototype, 'updateDownloadVersionFeatureIds').resolves();
       const sizeStub = sinon
         .stub(DownloadVersionRepository.prototype, 'findDownloadVersionFeatureSetSize')
@@ -850,8 +851,7 @@ describe('DownloadPipelineService', () => {
       const result = await service.storeDownloadVersionFeatureSet({
         downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
         source: TEST_SOURCE,
-        statements: [stmt('observation', null)],
-        applyRequesterFilter: true
+        statements: [stmt('observation', null)]
       });
 
       // Step 3: The store received the version, the compiled SQL and its bindings
@@ -865,9 +865,13 @@ describe('DownloadPipelineService', () => {
       expect(result).to.equal(12);
     });
 
-    it('hands applyRequesterFilter to the feature-id query, so a data release is stored unfiltered', async () => {
-      // Verifies: the payload's flag, not a default, decides whether the requester's filter applies
+    it("filters for the requester unless the version is a data request's release, which is stored unfiltered", async () => {
+      // Verifies: the store decides the filter from the version's data request release check, for
+      // the version being stored; no caller passes it
       const service = new DownloadPipelineService(getMockDBConnection());
+      const releaseStub = sinon.stub(DownloadVersionRepository.prototype, 'isDataRequestRelease');
+      releaseStub.onFirstCall().resolves(false);
+      releaseStub.onSecondCall().resolves(true);
       const buildQuerySpy = sinon.spy(service, 'buildDownloadFeatureIdsQuery');
       const buildBroadStub = sinon
         .stub(expressionEvaluation, 'buildBroadFeatureTypeSubquery')
@@ -875,29 +879,29 @@ describe('DownloadPipelineService', () => {
       sinon.stub(DownloadVersionRepository.prototype, 'updateDownloadVersionFeatureIds').resolves();
       sinon.stub(DownloadVersionRepository.prototype, 'findDownloadVersionFeatureSetSize').resolves(2);
       const statements = [stmt('observation', null)];
+      const payload = { downloadVersionId: TEST_DOWNLOAD_VERSION_ID, source: TEST_SOURCE, statements };
 
-      await service.storeDownloadVersionFeatureSet({
-        downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
-        source: TEST_SOURCE,
-        statements,
-        applyRequesterFilter: false
-      });
+      await service.storeDownloadVersionFeatureSet(payload);
+      await service.storeDownloadVersionFeatureSet(payload);
 
-      expect(buildQuerySpy).to.have.been.calledOnceWithExactly(TEST_SOURCE, statements, false);
-      expect(buildBroadStub).to.have.been.calledOnceWithExactly('observation', undefined);
+      expect(releaseStub).to.have.always.been.calledWithExactly(TEST_DOWNLOAD_VERSION_ID);
+      expect(buildQuerySpy.firstCall).to.have.been.calledWithExactly(TEST_SOURCE, statements, true);
+      expect(buildBroadStub.firstCall).to.have.been.calledWithExactly('observation', TEST_SOURCE.requested_by);
+      expect(buildQuerySpy.secondCall).to.have.been.calledWithExactly(TEST_SOURCE, statements, false);
+      expect(buildBroadStub.secondCall).to.have.been.calledWithExactly('observation', undefined);
     });
 
     it('stores the empty set (null query, no bindings) when the download has no statements', async () => {
       // Verifies: no statements still stores a set, so the version records "built, empty"
       const service = new DownloadPipelineService(getMockDBConnection());
+      sinon.stub(DownloadVersionRepository.prototype, 'isDataRequestRelease').resolves(false);
       const updateStub = sinon.stub(DownloadVersionRepository.prototype, 'updateDownloadVersionFeatureIds').resolves();
       sinon.stub(DownloadVersionRepository.prototype, 'findDownloadVersionFeatureSetSize').resolves(0);
 
       const result = await service.storeDownloadVersionFeatureSet({
         downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
         source: TEST_SOURCE,
-        statements: [],
-        applyRequesterFilter: true
+        statements: []
       });
 
       expect(updateStub).to.have.been.calledOnceWithExactly(TEST_DOWNLOAD_VERSION_ID, null, []);
@@ -907,6 +911,7 @@ describe('DownloadPipelineService', () => {
     it('throws ApiGeneralError naming the version when no set is stored after the update', async () => {
       // Verifies: a version with no stored set after the store is a broken invariant, not a count of 0
       const service = new DownloadPipelineService(getMockDBConnection());
+      sinon.stub(DownloadVersionRepository.prototype, 'isDataRequestRelease').resolves(false);
       sinon.stub(DownloadVersionRepository.prototype, 'updateDownloadVersionFeatureIds').resolves();
       sinon.stub(DownloadVersionRepository.prototype, 'findDownloadVersionFeatureSetSize').resolves(null);
 
@@ -914,8 +919,7 @@ describe('DownloadPipelineService', () => {
         await service.storeDownloadVersionFeatureSet({
           downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
           source: TEST_SOURCE,
-          statements: [],
-          applyRequesterFilter: true
+          statements: []
         });
         expect.fail('Expected error');
       } catch (error) {

@@ -204,8 +204,7 @@ describe('Ingest → Download → Export (system integration)', function () {
     await pipelineService.storeDownloadVersionFeatureSet({
       downloadVersionId,
       source,
-      statements,
-      applyRequesterFilter: true
+      statements
     });
     // Split the stored set by feature type once, as the job does: each file is written from its part.
     const fileFeatureSets = await pipelineService.listDownloadVersionFileFeatureSets(
