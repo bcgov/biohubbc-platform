@@ -239,6 +239,11 @@ export interface ISlippyMapProps {
    */
   onSourceError?: (sourceId: string, error: unknown) => void;
   /**
+   * Fired when a tile of one of the applied sources loads, including a tile that loads empty. Lets the consumer tell
+   * that a source it recovered from an error is serving again.
+   */
+  onSourceTileLoad?: (sourceId: string) => void;
+  /**
    * Styling for the map container. The consumer is responsible for providing a height.
    */
   sx?: SxProps<Theme>;

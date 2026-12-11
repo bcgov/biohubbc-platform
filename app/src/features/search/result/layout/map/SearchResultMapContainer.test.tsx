@@ -1,4 +1,5 @@
 import { BC_BASEMAP_LAYER_ID, BC_BASEMAP_SOURCE_ID } from 'components/map/bc-basemap-layers';
+import { MARTIN_TILE_ERROR_QUIET_MS } from 'constants/martin';
 import { MAP_FIT_MAX_ZOOM, MAP_FIT_PADDING, MAP_MAX_ZOOM, MAP_MIN_ZOOM } from 'constants/spatial';
 import type { IMartinSession } from 'interfaces/useMartinApi.interface';
 import { useMemo } from 'react';
@@ -220,8 +221,7 @@ describe('SearchResultMapContainer', () => {
 
   describe('viewport', () => {
     it('opens on the extent of British Columbia', async () => {
-      // A session carries no extent of its own: nothing about the result set is materialized, so
-      // the map always frames the whole province.
+      // A session carries no extent of its own, so the map always frames the whole province.
       mocks.createMartinSession.mockResolvedValue(buildSession());
 
       renderContainer();
@@ -680,6 +680,103 @@ describe('SearchResultMapContainer', () => {
       expect(screen.getByTestId('search-result-map-loading')).toBeInTheDocument();
       expect(screen.queryByTestId('search-result-map')).not.toBeInTheDocument();
       expect(screen.queryByTestId('search-result-map-error')).not.toBeInTheDocument();
+    });
+
+    it('restores the recovery budget once tiles keep loading after a recovery', async () => {
+      mocks.createMartinSession.mockResolvedValue(buildSession());
+
+      renderContainer();
+      await waitFor(() => expect(screen.getByTestId('search-result-map')).toBeInTheDocument());
+
+      vi.useFakeTimers();
+
+      // Spend the budget: two recoveries, each followed by tiles that load.
+      await failTilesAndAwaitRecovery(1000);
+      await failTilesAndAwaitRecovery(2000);
+      expect(mocks.createMartinSession).toHaveBeenCalledTimes(3);
+
+      await act(async () => {
+        latestMapProps().onSourceTileLoad(SEARCH_RESULTS_SOURCE_ID);
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(MARTIN_TILE_ERROR_QUIET_MS);
+      });
+
+      // A later refusal recovers again, after the first backoff, rather than giving up.
+      await failTilesAndAwaitRecovery(1000);
+
+      expect(mocks.createMartinSession).toHaveBeenCalledTimes(4);
+      expect(screen.getByTestId('search-result-map')).toBeInTheDocument();
+    });
+
+    it('keeps the recovery budget spent while a tile keeps failing beside tiles that load', async () => {
+      mocks.createMartinSession.mockResolvedValue(buildSession());
+
+      renderContainer();
+      await waitFor(() => expect(screen.getByTestId('search-result-map')).toBeInTheDocument());
+
+      vi.useFakeTimers();
+
+      await failTilesAndAwaitRecovery(1000);
+      await failTilesAndAwaitRecovery(2000);
+
+      // Tiles load, but the failing one errors again before the quiet period is over.
+      await act(async () => {
+        latestMapProps().onSourceTileLoad(SEARCH_RESULTS_SOURCE_ID);
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(MARTIN_TILE_ERROR_QUIET_MS - 1);
+        latestMapProps().onSourceError(SEARCH_RESULTS_SOURCE_ID);
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(MARTIN_TILE_ERROR_QUIET_MS);
+      });
+
+      expect(mocks.createMartinSession).toHaveBeenCalledTimes(3);
+      expect(screen.getByTestId('search-result-map-error')).toBeInTheDocument();
+    });
+
+    it('restores the recovery budget only for tiles of the search-result source', async () => {
+      mocks.createMartinSession.mockResolvedValue(buildSession());
+
+      renderContainer();
+      await waitFor(() => expect(screen.getByTestId('search-result-map')).toBeInTheDocument());
+
+      vi.useFakeTimers();
+
+      await failTilesAndAwaitRecovery(1000);
+      await failTilesAndAwaitRecovery(2000);
+
+      await act(async () => {
+        latestMapProps().onSourceTileLoad(BC_BASEMAP_SOURCE_ID);
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(MARTIN_TILE_ERROR_QUIET_MS);
+      });
+      await act(async () => {
+        latestMapProps().onSourceError(SEARCH_RESULTS_SOURCE_ID);
+      });
+
+      expect(mocks.createMartinSession).toHaveBeenCalledTimes(3);
+      expect(screen.getByTestId('search-result-map-error')).toBeInTheDocument();
+    });
+
+    it('leaves no budget reset pending once unmounted', async () => {
+      mocks.createMartinSession.mockResolvedValue(buildSession());
+
+      const { unmount } = renderContainer();
+      await waitFor(() => expect(screen.getByTestId('search-result-map')).toBeInTheDocument());
+
+      vi.useFakeTimers();
+
+      await failTilesAndAwaitRecovery(1000);
+      await act(async () => {
+        latestMapProps().onSourceTileLoad(SEARCH_RESULTS_SOURCE_ID);
+      });
+
+      unmount();
+
+      expect(vi.getTimerCount()).toBe(0);
     });
 
     it('gives up re-minting after the recovery budget is spent, instead of looping', async () => {
