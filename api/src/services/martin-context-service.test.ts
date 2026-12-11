@@ -136,9 +136,12 @@ describe('MartinContextService', () => {
         { type: 'anonymous' },
         { submissionIds: undefined }
       );
-      expect(stubs.buildSearchFeatureIdsSubquery).to.have.been.calledOnceWithExactly(FEATURE_TYPE, null, null, {
-        submissionIds: undefined
-      });
+      expect(stubs.buildSearchFeatureIdsSubquery).to.have.been.calledOnce;
+      const [featureType, expression, systemUserId, filters] = stubs.buildSearchFeatureIdsSubquery.firstCall.args;
+      expect(featureType).to.equal(FEATURE_TYPE);
+      expect(expression).to.be.null;
+      expect(systemUserId).to.be.null;
+      expect(filters).to.deep.equal({ submissionIds: undefined });
       expect(stubs.ensureLiveContext).to.have.been.calledOnceWithExactly(
         {
           context_hash: contextHash,
