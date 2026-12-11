@@ -18,7 +18,6 @@ import {
   DownloadVersionDecisionTransition,
   DownloadVersionFeature,
   DownloadVersionRecord,
-  DownloadVersionReviewRecord,
   DownloadVersionStatusRecord,
   TicketDownloadVersion
 } from '../../models/download-version';
@@ -367,15 +366,18 @@ export class DownloadService extends DBService {
   }
 
   /**
-   * Find a download's newest version, whatever its decision.
+   * Find a download with its newest version, whatever that version's decision.
    *
-   * @param {string} downloadId - The parent download ID.
-   * @return {Promise<DownloadVersionReviewRecord | null>} The newest version's review state, or
-   *   null when the download has none.
+   * The scheduler reads it for the download's name and to skip a download that has no version yet.
+   * It applies no visibility rule, so it is not a read for a user's request.
+   *
+   * @param {string} downloadId - The download ID.
+   * @return {Promise<DownloadDetailRecord | null>} The download with its newest version, or null
+   *   when the download does not exist or has no version.
    * @memberof DownloadService
    */
-  async findLatestDownloadVersion(downloadId: string): Promise<DownloadVersionReviewRecord | null> {
-    return this.downloadVersionRepository.findLatestDownloadVersion(downloadId);
+  async findDownloadWithNewestVersion(downloadId: string): Promise<DownloadDetailRecord | null> {
+    return this.downloadRepository.findDownloadById(downloadId, false);
   }
 
   /**

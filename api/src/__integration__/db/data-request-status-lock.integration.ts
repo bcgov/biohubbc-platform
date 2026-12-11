@@ -121,6 +121,13 @@ describe('Data request status lock (integration)', function () {
 
     try {
       await cleanupConnection.open();
+      // A scheduler tick opens a ticket, with its own team, for the release it adds.
+      const tickTickets = await cleanupConnection.sql(SQL`
+        SELECT t.ticket_id, t.team_id
+        FROM ticket t
+        WHERE t.ticket_id <> ${ticketId}
+          AND t.ticket_id IN (SELECT ticket_id FROM download_version WHERE download_id = ${dataRequest.download_id});
+      `);
       await cleanupConnection.sql(SQL`DELETE FROM download_version WHERE download_id = ${dataRequest.download_id};`);
       await cleanupConnection.sql(SQL`DELETE FROM download_schedule WHERE download_id = ${dataRequest.download_id};`);
       await cleanupConnection.sql(
@@ -136,6 +143,11 @@ describe('Data request status lock (integration)', function () {
         DELETE FROM team_member WHERE team_id IN (${dataRequest.team_id}, ${ticketTeamId});
       `);
       await cleanupConnection.sql(SQL`DELETE FROM team WHERE team_id IN (${dataRequest.team_id}, ${ticketTeamId});`);
+      for (const tickTicket of tickTickets.rows) {
+        await cleanupConnection.sql(SQL`DELETE FROM ticket_status WHERE ticket_id = ${tickTicket.ticket_id};`);
+        await cleanupConnection.sql(SQL`DELETE FROM ticket WHERE ticket_id = ${tickTicket.ticket_id};`);
+        await cleanupConnection.sql(SQL`DELETE FROM team WHERE team_id = ${tickTicket.team_id};`);
+      }
       await cleanupConnection.commit();
     } finally {
       cleanupConnection.release();
@@ -542,11 +554,17 @@ describe('Data request status lock (integration)', function () {
     await denial;
     await secondConnection.commit();
 
-    // The tick committed a pending release, and the denial that waited for it denied that release
-    // and revoked the approved one.
-    expect(await committedVersions(), 'the release the tick added is denied, not pending').to.have.deep.members([
-      { decision: 'revoked', ticket_id: ticketId },
-      { decision: 'denied', ticket_id: ticketId }
+    // The tick committed a pending release on a ticket of its own, and the denial that waited for
+    // it denied that release and revoked the approved one on the request's ticket.
+    expect(
+      (await committedVersions()).map((version) => ({
+        decision: version.decision,
+        onRequestTicket: version.ticket_id === ticketId
+      })),
+      'the release the tick added is denied, not pending'
+    ).to.have.deep.members([
+      { decision: 'revoked', onRequestTicket: true },
+      { decision: 'denied', onRequestTicket: false }
     ]);
     expect(await committedActiveScheduleCount(), 'active schedules after the denial').to.equal(1);
   });
@@ -568,11 +586,17 @@ describe('Data request status lock (integration)', function () {
     await deletion;
     await secondConnection.commit();
 
-    // The tick committed a pending release, and the delete that waited for it denied that release
-    // and revoked the approved one.
-    expect(await committedVersions(), 'the release the tick added is denied, not pending').to.have.deep.members([
-      { decision: 'revoked', ticket_id: ticketId },
-      { decision: 'denied', ticket_id: ticketId }
+    // The tick committed a pending release on a ticket of its own, and the delete that waited for
+    // it denied that release and revoked the approved one on the request's ticket.
+    expect(
+      (await committedVersions()).map((version) => ({
+        decision: version.decision,
+        onRequestTicket: version.ticket_id === ticketId
+      })),
+      'the release the tick added is denied, not pending'
+    ).to.have.deep.members([
+      { decision: 'revoked', onRequestTicket: true },
+      { decision: 'denied', onRequestTicket: false }
     ]);
 
     expect(await committedActiveScheduleCount(), 'active schedules after the delete').to.equal(0);

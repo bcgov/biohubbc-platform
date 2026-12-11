@@ -16,6 +16,7 @@ const downloadVersion: TicketDownloadVersion = {
 
 const baseProps = {
   isNewestRelease: true,
+  hasDataRequestOnTicket: true,
   onApprove: vi.fn(),
   onDeny: vi.fn(),
   onResetDecision: vi.fn()
@@ -43,7 +44,11 @@ describe('TicketDataReleaseDecisionRow', () => {
     const { rerender } = render(
       <TicketDataReleaseDecisionRow {...baseProps} downloadVersion={{ ...downloadVersion, status: 'failed' }} />
     );
-    expect(screen.getByText('Build failed. Reset the data request to Reviewed and approve it again.')).toBeVisible();
+    expect(
+      screen.getByText(
+        'Build failed. Reset the data request to Reviewed and approve it again. Deny this release to close the ticket.'
+      )
+    ).toBeVisible();
 
     rerender(
       <TicketDataReleaseDecisionRow {...baseProps} downloadVersion={{ ...downloadVersion, status: 'processing' }} />
@@ -51,7 +56,24 @@ describe('TicketDataReleaseDecisionRow', () => {
     expect(screen.queryByText(/Build failed/)).not.toBeInTheDocument();
   });
 
-  it('gives no recovery hint on a failed release that a newer release has replaced', () => {
+  it('tells the admin the next scheduled run replaces a failed release whose ticket has no data request', () => {
+    render(
+      <TicketDataReleaseDecisionRow
+        {...baseProps}
+        hasDataRequestOnTicket={false}
+        downloadVersion={{ ...downloadVersion, status: 'failed' }}
+      />
+    );
+
+    expect(
+      screen.getByText(
+        'Build failed. The next scheduled run, if any, will create a new release on its own ticket. Deny this release to close the ticket.'
+      )
+    ).toBeVisible();
+    expect(screen.queryByText(/Reset the data request/)).not.toBeInTheDocument();
+  });
+
+  it('says only to deny a failed release that a newer release has replaced', () => {
     render(
       <TicketDataReleaseDecisionRow
         {...baseProps}
@@ -60,7 +82,7 @@ describe('TicketDataReleaseDecisionRow', () => {
       />
     );
 
-    expect(screen.queryByText(/Build failed/)).not.toBeInTheDocument();
+    expect(screen.getByText('Build failed. Deny this release to close the ticket.')).toBeVisible();
     expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
   });
 

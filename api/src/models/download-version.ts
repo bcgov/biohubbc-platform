@@ -52,22 +52,11 @@ export const DownloadVersionStatusRecord = z.object({
 export type DownloadVersionStatusRecord = z.infer<typeof DownloadVersionStatusRecord>;
 
 /**
- * A version's review state: its decision and the ticket it is reviewed on (`ticket_id`, null for a
- * self-serve version). Read by the scheduler to decide the next scheduled version's ticket and
- * decision.
+ * The grant that makes a download version a data request's release, the one case built without the
+ * requester's access filter. Read by `DownloadVersionRepository.findDataRequestReleaseGrant`.
  */
-export const DownloadVersionReviewRecord = z.object({
-  download_version_id: z.guid(),
-  decision: DownloadVersionDecision,
-  ticket_id: z.guid().nullable()
-});
-export type DownloadVersionReviewRecord = z.infer<typeof DownloadVersionReviewRecord>;
-
-/**
- * Read shape for the `SELECT EXISTS (...)` check of whether a version is a data request's release.
- */
-export const DataRequestReleaseCheck = z.object({ is_data_request_release: z.boolean() });
-export type DataRequestReleaseCheck = z.infer<typeof DataRequestReleaseCheck>;
+export const DataRequestReleaseGrantRecord = z.object({ download_version_id: z.guid() });
+export type DataRequestReleaseGrantRecord = z.infer<typeof DataRequestReleaseGrantRecord>;
 
 /**
  * A download version's decision, as the decision write returns it and as API clients receive it.

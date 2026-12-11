@@ -426,15 +426,13 @@ describe('DownloadScheduleService (integration)', function () {
       expect(publishStub.called).to.be.false;
     });
 
-    // A schedule never releases what a decision is holding back: the new version follows the
-    // download's newest version of any decision. Each case puts a newer version, with a different
-    // decision or ticket, on top of the approved ticketless v1 from createPolicyDownload, so the
-    // result shows the scheduler read the newest version and not just any version.
-    it('creates an approved version with no ticket when the newest version is ticketless and approved', async () => {
+    // Every run is independent: it takes neither the ticket nor the decision of the download's
+    // newest version. Each case puts a newer version, with a different decision or ticket, on top
+    // of the approved ticketless v1 from createPolicyDownload.
+    it('creates a pending version on a new ticket when the newest version is ticketless and approved', async () => {
       stubPublish();
       const ticketId = await createTicket();
       const { download_id, download_version_id } = await createPolicyDownload();
-      // An older ticketed, denied version must not hold back the newer approved ones.
       const olderId = await insertVersionAt(download_id, '-1 hour', 'denied', ticketId);
       const newestId = await insertVersionAt(download_id, '1 second', 'approved', null);
       await seedSchedule(download_id, { due: true });
@@ -442,24 +440,27 @@ describe('DownloadScheduleService (integration)', function () {
       await scheduleService.runDueSchedules();
 
       const created = await listVersionsExcept(download_id, [download_version_id, olderId, newestId]);
-      expect(created).to.deep.equal([{ decision: 'approved', ticket_id: null }]);
+      expect(created).to.have.length(1);
+      expect(created[0].decision).to.equal('pending');
+      expect(created[0].ticket_id).to.be.a('string').and.not.equal(ticketId);
     });
 
-    it('creates a pending version on the ticket when the newest version has a ticket', async () => {
+    it("creates a pending version on a new ticket, not the newest version's ticket, when the newest version has a ticket", async () => {
       stubPublish();
       const ticketId = await createTicket();
       const { download_id, download_version_id } = await createPolicyDownload();
-      // Approved on its ticket: the next scheduled version still waits for its own review.
       const newestId = await insertVersionAt(download_id, '1 second', 'approved', ticketId);
       await seedSchedule(download_id, { due: true });
 
       await scheduleService.runDueSchedules();
 
       const created = await listVersionsExcept(download_id, [download_version_id, newestId]);
-      expect(created).to.deep.equal([{ decision: 'pending', ticket_id: ticketId }]);
+      expect(created).to.have.length(1);
+      expect(created[0].decision).to.equal('pending');
+      expect(created[0].ticket_id).to.be.a('string').and.not.equal(ticketId);
     });
 
-    it('creates a denied version with no ticket when the newest version is ticketless and denied', async () => {
+    it('creates a pending version on a new ticket when the newest version is ticketless and denied', async () => {
       stubPublish();
       const { download_id, download_version_id } = await createPolicyDownload();
       const newestId = await insertVersionAt(download_id, '1 second', 'denied', null);
@@ -468,7 +469,9 @@ describe('DownloadScheduleService (integration)', function () {
       await scheduleService.runDueSchedules();
 
       const created = await listVersionsExcept(download_id, [download_version_id, newestId]);
-      expect(created).to.deep.equal([{ decision: 'denied', ticket_id: null }]);
+      expect(created).to.have.length(1);
+      expect(created[0].decision).to.equal('pending');
+      expect(created[0].ticket_id).to.be.a('string');
     });
 
     it('skips a download with no version: no version is created and the schedule still advances', async () => {

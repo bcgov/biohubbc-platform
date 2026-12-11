@@ -7,6 +7,7 @@ import { ArtifactStatusEnum } from '../../models/artifact';
 import { DATETIME_DATE_SUFFIX, DATETIME_TIME_SUFFIX } from '../../models/datetime-column';
 import { DownloadSource, ParquetFeatureData } from '../../models/download';
 import { DownloadStatusEnum } from '../../models/download-status';
+import { DataRequestReleaseGrantRecord } from '../../models/download-version';
 import { PolicyEffect } from '../../models/policy-statement';
 import { ActivePolicyStatementWithExpression } from '../../repositories/authorization/policy-statement-repository';
 import { BaseFeatureRow, DownloadRepository } from '../../repositories/download/download-repository';
@@ -213,11 +214,12 @@ export class DownloadPipelineService extends DBService {
    * saved. In every branch a feature is kept only when it is current and has a closure
    * self-loop.
    *
-   * With `applyRequesterFilter` true, a feature must also pass the security filter for
-   * `source.requested_by` — visibility is judged against the requesting user's authorization
-   * scope, not the audit `create_user` or the worker's own connection grants. With it false
-   * (a data request's release) no access filter is applied for `requested_by`:
-   * the query selects everything the policy selects.
+   * Without a grant, a feature must also pass the security filter for `source.requested_by` —
+   * visibility is judged against the requesting user's authorization scope, not the audit
+   * `create_user` or the worker's own connection grants. With a data request's release grant no
+   * access filter is applied for `requested_by`: the query selects everything the policy selects.
+   * The grant comes from `DownloadVersionRepository.findDataRequestReleaseGrant`; the store reads it
+   * for the version it builds, so no caller decides the filter.
    *
    * The per-statement subqueries are combined with UNION ALL. Several statements can select
    * the same feature (two statements of one feature type, for example), so the query can
@@ -233,8 +235,8 @@ export class DownloadPipelineService extends DBService {
    * @param {DownloadSource} source - The download source (policy_id + requested_by).
    * @param {ActivePolicyStatementWithExpression[]} statements - The effective statements, each with a
    *   concrete feature type.
-   * @param {boolean} applyRequesterFilter - Whether to filter for `source.requested_by`; false for
-   *   a data request's release.
+   * @param {(DataRequestReleaseGrantRecord | null)} grant - The version's data request release grant, or
+   *   null to filter for `source.requested_by`.
    * @return {Promise<{ sql: string; bindings: readonly Knex.Value[] } | null>} The feature-id query
    *   with `?` placeholders, or null when there are no statements.
    * @memberof DownloadPipelineService
@@ -242,11 +244,11 @@ export class DownloadPipelineService extends DBService {
   async buildDownloadFeatureIdsQuery(
     source: DownloadSource,
     statements: ActivePolicyStatementWithExpression[],
-    applyRequesterFilter: boolean
+    grant: DataRequestReleaseGrantRecord | null
   ): Promise<{ sql: string; bindings: readonly Knex.Value[] } | null> {
     // An undefined user means no access filter: the feature subqueries then select every current
-    // feature the statement selects.
-    const securityFilterUserId = applyRequesterFilter ? source.requested_by : undefined;
+    // feature the statement selects. Only a data request release grant gets it.
+    const securityFilterUserId = grant === null ? source.requested_by : undefined;
 
     const statementSubqueries: Knex.QueryBuilder[] = [];
     for (const statement of statements) {
@@ -318,9 +320,9 @@ export class DownloadPipelineService extends DBService {
   async storeDownloadVersionFeatureSet(payload: StoreDownloadVersionFeatureSetPayload): Promise<number> {
     const { downloadVersionId, source, statements } = payload;
 
-    const isDataRequestRelease = await this.downloadVersionRepository.isDataRequestRelease(downloadVersionId);
+    const grant = await this.downloadVersionRepository.findDataRequestReleaseGrant(downloadVersionId);
 
-    const featureIdsQuery = await this.buildDownloadFeatureIdsQuery(source, statements, !isDataRequestRelease);
+    const featureIdsQuery = await this.buildDownloadFeatureIdsQuery(source, statements, grant);
 
     await this.downloadVersionRepository.updateDownloadVersionFeatureIds(
       downloadVersionId,

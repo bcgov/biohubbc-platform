@@ -95,9 +95,8 @@ describe('TicketTimelineItems', () => {
     );
 
     expect(screen.getAllByText('Data Release')).toHaveLength(2);
-    expect(screen.getAllByText('Build failed. Reset the data request to Reviewed and approve it again.')).toHaveLength(
-      1
-    );
+    expect(screen.getAllByText(/^Build failed\./)).toHaveLength(2);
+    expect(screen.getAllByText(/will create a new release/)).toHaveLength(1);
   });
 
   it('renders a Data Release card per version the server sent, and passes on its decision', async () => {
@@ -164,6 +163,36 @@ describe('AC9 — release link, timeline', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("words the failed-build hint by whether the release's download belongs to a data request on the ticket", () => {
+    const failed = { ...requestVersions[1], status: 'failed' as const };
+
+    const { unmount } = render(
+      <TicketTimelineItems
+        {...baseProps}
+        ticket={{ ...ticket, data_requests: [approvedRequest], download_versions: [failed] }}
+      />,
+      { wrapper: MemoryRouter }
+    );
+    expect(
+      screen.getByText(
+        'Build failed. Reset the data request to Reviewed and approve it again. Deny this release to close the ticket.'
+      )
+    ).toBeVisible();
+    unmount();
+
+    render(
+      <TicketTimelineItems {...baseProps} ticket={{ ...ticket, data_requests: [], download_versions: [failed] }} />,
+      {
+        wrapper: MemoryRouter
+      }
+    );
+    expect(
+      screen.getByText(
+        'Build failed. The next scheduled run, if any, will create a new release on its own ticket. Deny this release to close the ticket.'
+      )
+    ).toBeVisible();
   });
 
   it('AC9 — links an approved request to its newest release', () => {

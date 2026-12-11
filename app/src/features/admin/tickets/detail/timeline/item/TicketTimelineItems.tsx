@@ -207,6 +207,9 @@ export const TicketTimelineItems = (props: ITicketTimelineItemsProps) => {
             <TicketTimelineDataReleaseItem
               downloadVersion={item.download_version}
               isNewestRelease={newestRelease?.download_version_id === item.download_version.download_version_id}
+              hasDataRequestOnTicket={ticket.data_requests.some(
+                (dataRequest) => dataRequest.download_id === item.download_version.download_id
+              )}
               dateLabel={
                 getRelativeTimeLabel(item.create_date, {
                   maxRelativeDays: 30,

@@ -23,7 +23,8 @@ import { ITicketTimelineDataReleaseItemProps } from './TicketTimelineDataRelease
  * @returns {JSX.Element} Ticket timeline item for a data release.
  */
 export const TicketTimelineDataReleaseItem = (props: ITicketTimelineDataReleaseItemProps) => {
-  const { downloadVersion, isNewestRelease, dateLabel, onApprove, onDeny, onResetDecision } = props;
+  const { downloadVersion, isNewestRelease, hasDataRequestOnTicket, dateLabel, onApprove, onDeny, onResetDecision } =
+    props;
   const statusChipProps = DOWNLOAD_STATUS_CHIP_PROPS[downloadVersion.status];
 
   return (
@@ -68,6 +69,7 @@ export const TicketTimelineDataReleaseItem = (props: ITicketTimelineDataReleaseI
         <TicketDataReleaseDecisionRow
           downloadVersion={downloadVersion}
           isNewestRelease={isNewestRelease}
+          hasDataRequestOnTicket={hasDataRequestOnTicket}
           onApprove={onApprove}
           onDeny={onDeny}
           onResetDecision={onResetDecision}

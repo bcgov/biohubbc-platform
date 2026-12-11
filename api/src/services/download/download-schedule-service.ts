@@ -4,7 +4,9 @@ import { DownloadScheduleRecord } from '../../models/download-schedule';
 import { DownloadScheduleRepository } from '../../repositories/download/download-schedule-repository';
 import { computeNextRunDate } from '../../utils/cron-utils';
 import { getLogger } from '../../utils/logger';
+import { _generateScheduledReleaseTicketText } from '../../utils/scheduled-release';
 import { DBService } from '../db-service';
+import { TicketService } from '../ticket-service';
 import { DownloadService } from './download-service';
 
 const defaultLog = getLogger('services/download/download-schedule-service');
@@ -197,23 +199,21 @@ export class DownloadScheduleService extends DBService {
    * the first tick after the request stops being denied. The schedule row is otherwise untouched,
    * so it runs again on its first due occurrence after the request is no longer denied.
    *
-   * Otherwise, a scheduled version does not release what a decision on the newest version is
-   * holding back. It takes the ticket of the download's newest version (of any decision) and follows
-   * that version's decision:
-   * - denied or revoked: the new version is denied, with or without a ticket, so a release denied or
-   *   revoked on a request that is not denied holds back every later scheduled version until a
-   *   system administrator approves one;
-   * - approved with no ticket: the new version is approved;
-   * - anything else (pending, or approved on a ticket): the new version is pending, because each
-   *   version on a ticket waits for its own review.
-   * A download with no version has nothing to follow, so it is skipped with a warning.
+   * Otherwise each run is independent: it opens its own ticket, on a new team with no members, and
+   * creates one pending version on it. A run takes nothing from an earlier version, neither its
+   * ticket nor its decision, so the download's users keep the earlier approved versions until a
+   * system administrator approves the new one on its ticket. The ticket of a data request's download
+   * says that its release is not limited to what the requester can access. A download with no
+   * version yet (a data request's draft download) is skipped with a warning.
    *
-   * The request's status and the newest version are read without a lock, so a tick never waits for
-   * a status move, a build or a decision in flight. A denial in flight does not stop the version this
-   * tick creates: the denial locks the schedule row this tick has claimed, so it waits for the tick
-   * and then denies that version, and the next due occurrence is skipped. A decision that commits
-   * after the read applies to the version it names, not to the one the tick creates; a system
-   * administrator decides that one on its own.
+   * Creating a ticket takes the ticket slug lock until the tick commits, and every other ticket
+   * creation waits on it. From its first ticket on, the tick does only single-row reads and writes
+   * and job publishes, so the lock is held no longer than the batch's own statements take.
+   *
+   * The request's status is read without a lock, so a tick never waits for a status move in
+   * flight. A denial in flight does not stop the version this tick creates: the denial locks the
+   * schedule row this tick has claimed, so it waits for the tick and then denies that version, and
+   * the next due occurrence is skipped.
    *
    * @return {Promise<void>}
    * @memberof DownloadScheduleService
@@ -221,8 +221,12 @@ export class DownloadScheduleService extends DBService {
   async runDueSchedules(): Promise<void> {
     const due = await this.downloadScheduleRepository.claimDueSchedules(POLL_BATCH_LIMIT);
 
+    // Created here, not in the constructor: TicketService's own constructor reaches this service.
+    const ticketService = new TicketService(this.connection);
+
     for (const schedule of due) {
-      const nextRunDate = computeNextRunDate(schedule.cron_expression, schedule.timezone, new Date());
+      const runDate = new Date();
+      const nextRunDate = computeNextRunDate(schedule.cron_expression, schedule.timezone, runDate);
       await this.downloadScheduleRepository.markRun(schedule.download_schedule_id, nextRunDate); // advance BEFORE rerun
 
       const dataRequestStatus = await this.downloadService.findDataRequestStatusByDownloadId(schedule.download_id);
@@ -236,26 +240,30 @@ export class DownloadScheduleService extends DBService {
         continue;
       }
 
-      const latestVersion = await this.downloadService.findLatestDownloadVersion(schedule.download_id);
+      const download = await this.downloadService.findDownloadWithNewestVersion(schedule.download_id);
 
-      if (!latestVersion) {
+      if (!download) {
         defaultLog.warn({
           label: 'runDueSchedules',
-          message: 'Scheduled download has no version to follow; skipping the rerun',
+          message: 'Scheduled download has no version yet; skipping the run',
           downloadId: schedule.download_id
         });
         continue;
       }
 
-      const isReleased = latestVersion.ticket_id === null && latestVersion.decision === 'approved';
-      const heldDecision =
-        latestVersion.decision === 'denied' || latestVersion.decision === 'revoked' ? 'denied' : 'pending';
+      const ticket = await ticketService.createTicket({
+        ..._generateScheduledReleaseTicketText({
+          downloadName: download.name,
+          downloadId: schedule.download_id,
+          cronExpression: schedule.cron_expression,
+          timezone: schedule.timezone,
+          runDate,
+          isDataRequestDownload: dataRequestStatus !== null
+        }),
+        priority: 'medium'
+      });
 
-      await this.downloadService.rerunDownload(
-        schedule.download_id,
-        latestVersion.ticket_id,
-        isReleased ? 'approved' : heldDecision
-      );
+      await this.downloadService.rerunDownload(schedule.download_id, ticket.ticket_id, 'pending');
     }
   }
 }

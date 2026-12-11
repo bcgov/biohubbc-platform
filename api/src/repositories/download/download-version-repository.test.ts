@@ -468,45 +468,16 @@ describe('DownloadVersionRepository', () => {
     });
   });
 
-  describe('findLatestDownloadVersion', () => {
-    it('returns the newest active version of the download, whatever its decision', async () => {
-      // Verifies: newest-first with the id tie-break, active rows only, no decision filter, no row lock
-      const row = { download_version_id: VERSION_ID, decision: 'denied', ticket_id: TICKET_ID };
-      const sqlStub = sinon.stub().resolves(mockQueryResult([row], 1));
+  describe('findDataRequestReleaseGrant', () => {
+    it("returns the grant for a ticketed version of an active data request's download, read without a row lock", async () => {
+      // Verifies: the grant needs the version's ticket and an active data request on its download
+      const sqlStub = sinon.stub().resolves(mockQueryResult([{ download_version_id: VERSION_ID }], 1));
       const repo = new DownloadVersionRepository(getMockDBConnection({ sql: sqlStub }));
 
-      const result = await repo.findLatestDownloadVersion(DOWNLOAD_ID);
-
-      expect(result).to.equal(row);
+      expect(await repo.findDataRequestReleaseGrant(VERSION_ID)).to.deep.equal({ download_version_id: VERSION_ID });
 
       const sqlText = sqlStub.firstCall.args[0].text;
-      expect(sqlText).to.include('record_end_date IS NULL');
-      expect(sqlText).to.include('ORDER BY create_date DESC, download_version_id DESC');
-      expect(sqlText).to.include('LIMIT 1');
-      expect(sqlText).to.not.include('FOR NO KEY UPDATE');
-      expect(sqlText).to.not.include('decision =');
-      expect(sqlStub.firstCall.args[0].values).to.deep.equal([DOWNLOAD_ID]);
-    });
-
-    it('returns null when the download has no version', async () => {
-      // Verifies: find* maps an empty result to null
-      const sqlStub = sinon.stub().resolves(mockQueryResult([], 0));
-      const repo = new DownloadVersionRepository(getMockDBConnection({ sql: sqlStub }));
-
-      expect(await repo.findLatestDownloadVersion(DOWNLOAD_ID)).to.be.null;
-    });
-  });
-
-  describe('isDataRequestRelease', () => {
-    it("returns true for a ticketed version of an active data request's download, read without a row lock", async () => {
-      // Verifies: the check needs the version's ticket and an active data request on its download
-      const sqlStub = sinon.stub().resolves(mockQueryResult([{ is_data_request_release: true }], 1));
-      const repo = new DownloadVersionRepository(getMockDBConnection({ sql: sqlStub }));
-
-      expect(await repo.isDataRequestRelease(VERSION_ID)).to.be.true;
-
-      const sqlText = sqlStub.firstCall.args[0].text;
-      expect(sqlText).to.include('JOIN data_request dr');
+      expect(sqlText).to.include('FROM data_request dr');
       expect(sqlText).to.include('dr.download_id = dv.download_id');
       expect(sqlText).to.include('dv.ticket_id IS NOT NULL');
       expect(sqlText).to.include('dv.record_end_date IS NULL');
@@ -515,12 +486,12 @@ describe('DownloadVersionRepository', () => {
       expect(sqlStub.firstCall.args[0].values).to.deep.equal([VERSION_ID]);
     });
 
-    it('returns false when the check finds no match', async () => {
-      // Verifies: a version that is not a data request's release keeps the requester's filter
-      const sqlStub = sinon.stub().resolves(mockQueryResult([{ is_data_request_release: false }], 1));
+    it('returns null when the version is not a data request release', async () => {
+      // Verifies: no grant, so the requester's filter applies
+      const sqlStub = sinon.stub().resolves(mockQueryResult([], 0));
       const repo = new DownloadVersionRepository(getMockDBConnection({ sql: sqlStub }));
 
-      expect(await repo.isDataRequestRelease(VERSION_ID)).to.be.false;
+      expect(await repo.findDataRequestReleaseGrant(VERSION_ID)).to.be.null;
     });
   });
 

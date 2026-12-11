@@ -17,12 +17,12 @@ export type IPollDownloadSchedulesJobData = Record<string, never>;
 /**
  * Recurring poll that drives every due download-schedule rerun for this tick.
  *
- * The poll only enqueues — it claims due schedules, advances each past now(), and lets
- * `runDueSchedules` publish a process-download job per occurrence. The heavy Parquet rebuild stays a
- * separate background job, so a slow rebuild never blocks the tick: the poll does bounded DB work
- * (claim + advance + enqueue) and returns. Each tick runs in its own short-lived transaction via
- * `withConnection` — claim, advance, and enqueue commit together, so an occurrence is neither
- * skipped nor double-fired.
+ * The poll builds nothing — it claims due schedules, advances each past now(), and lets
+ * `runDueSchedules` open a ticket, create a pending version and publish a process-download job per
+ * occurrence. The heavy Parquet rebuild stays a separate background job, so a slow rebuild never
+ * blocks the tick: the poll does bounded DB work (claim + advance + ticket + version + enqueue) and
+ * returns. Each tick runs in its own short-lived transaction via `withConnection` — all of it
+ * commits together, so an occurrence is neither skipped nor double-fired.
  *
  * Failures are logged and re-thrown so pg-boss retries per the queue config and, on exhaustion,
  * moves the tick to the dead letter queue. A missed tick self-heals: still-due schedules remain due
