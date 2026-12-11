@@ -1,5 +1,6 @@
 import { defaultPoolConfig, initDBPool } from './database/db';
 import { initDBConstants } from './database/db-constants';
+import { validateTicketCreatedNotificationConfig } from './queue/jobs/ticket-created-notification-job';
 import { initPgBoss, stopPgBoss } from './queue/pg-boss-service';
 import { registerWorkers } from './queue/worker';
 import { validateBcNotifyConfig } from './utils/bc-notify-config';
@@ -16,8 +17,10 @@ const startQueue = async (): Promise<void> => {
   defaultLog.info({ label: 'startQueue', message: 'Initializing queue process' });
 
   // Email may be left unconfigured, but a value that is set and unusable is rejected here rather
-  // than by every send.
+  // than by every send. Ticket notifications link to the frontend, so emailing administrators needs
+  // a usable APP_HOST.
   validateBcNotifyConfig();
+  validateTicketCreatedNotificationConfig();
 
   // Initialize database pool
   initDBPool(defaultPoolConfig);

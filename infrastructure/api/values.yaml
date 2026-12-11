@@ -15,7 +15,9 @@ app:
   name: biohub-platform-api
   nodeEnv: "" # NODE_ENV specification variable
   nodeOptions: "" # NODE_OPTIONS specification variable
-  appHost: "" # APP host for application frontend
+  # Frontend host name without a scheme, read as https. Must equal the queue chart's app.appHost, which links
+  # notification emails to the same frontend.
+  appHost: ""
   timezone: America/Vancouver # Application timezone
 
   # Clamav
@@ -142,7 +144,8 @@ app:
     # fails with an error naming BC_NOTIFY_API_KEY. Read when the container starts, so restart the api
     # and queue deployments after creating or rotating it.
     apiKeySecret: bc-notify-api-key
-    # Longest wait for one BC Notify response, in milliseconds. A positive whole number.
+    # Longest wait for one BC Notify response, in milliseconds. A positive whole number, at most 60000, so one
+    # send always ends before a queued notification job expires.
     requestTimeoutMs: "30000"
     # Secret holding the administrators' comma-separated addresses under the key `recipients` (at most
     # 100). Optional like the key, and read at container start. An empty name leaves

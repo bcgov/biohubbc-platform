@@ -135,7 +135,32 @@ export const JobQueues = {
    * Dead letter queue for failed approve-submission-upload jobs.
    * Jobs are moved here after all retries are exhausted.
    */
-  APPROVE_SUBMISSION_UPLOAD_FAILED: 'approve-submission-upload-failed'
+  APPROVE_SUBMISSION_UPLOAD_FAILED: 'approve-submission-upload-failed',
+  /**
+   * Email the configured administrators that a ticket was created. Queued in the transaction that creates the
+   * ticket, so a ticket that is rolled back queues nothing.
+   */
+  TICKET_CREATED_NOTIFICATION: 'ticket-created-notification',
+  /**
+   * Dead letter queue for failed ticket-created-notification jobs.
+   * Jobs are moved here after all retries are exhausted.
+   */
+  TICKET_CREATED_NOTIFICATION_FAILED: 'ticket-created-notification-failed'
 } as const;
 
 export type JobQueueName = (typeof JobQueues)[keyof typeof JobQueues];
+
+/**
+ * Queue options for `ticket-created-notification`, used by both the API (which publishes) and the worker.
+ *
+ * pg-boss creates a queue with the options of whichever process creates it first and never updates them, and
+ * each job copies the queue's dead letter setting when it is inserted. Both processes therefore create the
+ * queue with these same options, so a publish that reaches a new database before the worker does still
+ * creates a queue that dead-letters.
+ */
+export const TICKET_CREATED_NOTIFICATION_QUEUE_OPTIONS = {
+  deadLetter: JobQueues.TICKET_CREATED_NOTIFICATION_FAILED,
+  retryLimit: 3,
+  retryDelay: 60,
+  retryBackoff: true
+} as const;

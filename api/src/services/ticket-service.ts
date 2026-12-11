@@ -12,8 +12,10 @@ import {
   UpdateTicketRequest
 } from '../models/ticket';
 import { CreateTicketReferenceRequest, TicketReference } from '../models/ticket-reference';
+import { publishTicketCreatedNotificationJob } from '../queue/publisher';
 import { TicketRepository } from '../repositories/ticket-repository';
 import { TicketTagRepository } from '../repositories/ticket-tag-repository';
+import { getBcNotifyAdminRecipients } from '../utils/bc-notify-config';
 import { ApiPaginationOptions } from '../zod-schema/pagination';
 import { TeamService } from './access-policy/team-service';
 import { BoardTicketService } from './board-ticket-service';
@@ -27,7 +29,25 @@ import { TicketSystemUserService } from './ticket-system-user-service';
 import { SubmissionUploadService } from './upload/submission-upload-service';
 import { UserService } from './user-service';
 
+/**
+ * Tickets, their status history, references and team.
+ *
+ * Creating a ticket queues an email to the configured administrators in the same transaction, so the email goes
+ * out only for a ticket that commits.
+ *
+ * @export
+ * @class TicketService
+ * @extends {DBService}
+ */
 export class TicketService extends DBService {
+  /**
+   * Mutable dependency bag used by tests to avoid stubbing module namespace exports under ESM.
+   */
+  static readonly dependencies = {
+    getBcNotifyAdminRecipients,
+    publishTicketCreatedNotificationJob
+  };
+
   teamService: TeamService;
   ticketRepository: TicketRepository;
   ticketCommentService: TicketCommentService;
@@ -66,6 +86,10 @@ export class TicketService extends DBService {
   /**
    * Create a new ticket and write its initial status entry.
    *
+   * When administrator recipients are configured, a `ticket-created-notification` job is queued in this
+   * transaction: it exists only if the ticket commits, and the email is sent by the worker after commit, so a
+   * BC Notify failure never fails ticket creation. A failure to queue the job fails the transaction.
+   *
    * @param {CreateTicketRequest} ticket - Ticket payload to create.
    * @returns {Promise<Ticket>} The newly created ticket.
    * @memberof TicketService
@@ -88,6 +112,12 @@ export class TicketService extends DBService {
 
     // Initialize status history with the ticket's initial status.
     await this.ticketStatusService.insertTicketStatus(createdTicket.ticket_id, createdTicket.status);
+
+    if (TicketService.dependencies.getBcNotifyAdminRecipients().length > 0) {
+      await TicketService.dependencies.publishTicketCreatedNotificationJob(this.connection, {
+        ticketId: createdTicket.ticket_id
+      });
+    }
 
     return createdTicket;
   }
@@ -121,6 +151,17 @@ export class TicketService extends DBService {
    */
   async getTicketById(ticketId: string): Promise<Ticket> {
     return this.ticketRepository.getTicketById(ticketId);
+  }
+
+  /**
+   * Find a ticket's core fields by its UUID.
+   *
+   * @param {string} ticketId - Ticket UUID.
+   * @returns {Promise<Ticket | null>} The ticket, or null if it does not exist or is deleted.
+   * @memberof TicketService
+   */
+  async findTicketById(ticketId: string): Promise<Ticket | null> {
+    return this.ticketRepository.findTicketById(ticketId);
   }
 
   /**

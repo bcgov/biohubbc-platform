@@ -160,14 +160,29 @@ describe('ArtifactAccessRequestService', () => {
       ]);
     });
 
-    it('links to the login path without a host when APP_HOST is unset', async () => {
-      delete process.env.APP_HOST;
+    it('links over https when APP_HOST is a bare host name', async () => {
+      process.env.APP_HOST = 'dev-biohub-platform.apps.silver.devops.gov.bc.ca';
 
       await new ArtifactAccessRequestService(getMockDBConnection()).sendAccessRequestEmails(REQUEST);
 
       const body: string = sendEmailStub.firstCall.args[0].body;
 
-      expect(body.split('\n').at(-1)).to.equal('View the documents: /login?redirect=%2Fsubmissions%2F7');
+      expect(body.split('\n').at(-1)).to.equal(
+        'View the documents: https://dev-biohub-platform.apps.silver.devops.gov.bc.ca/login?redirect=%2Fsubmissions%2F7'
+      );
+    });
+
+    it('sends nothing when APP_HOST is unset', async () => {
+      delete process.env.APP_HOST;
+
+      try {
+        await new ArtifactAccessRequestService(getMockDBConnection()).sendAccessRequestEmails(REQUEST);
+        expect.fail('Expected sendAccessRequestEmails to reject');
+      } catch (error) {
+        expect((error as Error).message).to.equal('APP_HOST must be set to build links to the BioHub frontend');
+      }
+
+      expect(sendEmailStub.callCount).to.equal(0);
     });
 
     it('keeps each single-line field on its own line', async () => {

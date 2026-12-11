@@ -16,6 +16,10 @@ app:
   nodeEnv: "" # NODE_ENV specification variable
   nodeOptions: "" # NODE_OPTIONS specification variable
   timezone: America/Vancouver # Application timezone
+  # Frontend host name without a scheme (the worker prefixes https://), used for links in notification emails.
+  # Set per environment in infrastructure/biohub-platform/values-<env>.yaml, equal to the api chart's app.appHost.
+  # Empty derives the PR preview host from the environment values, as the api chart does.
+  appHost: ""
 
   # Database
   database:
@@ -64,8 +68,13 @@ app:
     # without it the pod starts and sending an email fails with an error naming BC_NOTIFY_API_KEY. Read when
     # the container starts, so restart the deployment after creating or rotating it.
     apiKeySecret: bc-notify-api-key
-    # Longest wait for one BC Notify response, in milliseconds. A positive whole number.
+    # Longest wait for one BC Notify response, in milliseconds. A positive whole number, at most 60000, so one
+    # send always ends before its notification job expires.
     requestTimeoutMs: "30000"
+    # Secret holding the administrators' comma-separated addresses under the key `recipients`; the same secret the
+    # api reads. Optional and read at container start. An empty name leaves BC_NOTIFY_ADMIN_RECIPIENTS unset, so
+    # no administrator is emailed about new tickets.
+    adminRecipientsSecret: bc-notify-admin-recipients
 
   # Logging
   logging:

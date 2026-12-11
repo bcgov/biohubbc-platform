@@ -13,6 +13,7 @@
 
 import { expect } from 'chai';
 import { randomUUID } from 'node:crypto';
+import sinon from 'sinon';
 import SQL from 'sql-template-strings';
 import { z } from 'zod';
 import { defaultPoolConfig, getAPIUserDBConnection, IDBConnection, initDBPool } from '../../database/db';
@@ -44,6 +45,9 @@ describe('Ticket tags, boards, and swimlanes (integration)', function () {
   });
 
   beforeEach(async () => {
+    // Ticket notifications are covered by ticket-created-notification.integration.ts; here no recipients are
+    // configured whatever the environment holds, so creating a ticket queues nothing.
+    sinon.stub(TicketService.dependencies, 'getBcNotifyAdminRecipients').returns([]);
     connection = getAPIUserDBConnection();
     await connection.open();
     tagService = new TagService(connection);
@@ -55,8 +59,9 @@ describe('Ticket tags, boards, and swimlanes (integration)', function () {
   });
 
   afterEach(async () => {
+    sinon.restore();
     await connection.rollback();
-    connection.release();
+    await connection.release();
   });
 
   async function createTag(name: string): Promise<string> {

@@ -1,7 +1,7 @@
 import { IDBConnection } from '../database/db';
 import { ApiGeneralError } from '../errors/api-error';
+import { getAppBaseUrl } from '../utils/app-url';
 import { getBcNotifyAdminRecipients } from '../utils/bc-notify-config';
-import { getOptionalEnv } from '../utils/env-utils';
 import { formatPacificTime } from '../utils/pacific-time';
 import { formatPhoneNumber, makeLoginUrl } from '../utils/string-utils';
 import { BcNotifyService } from './bc-notify-service';
@@ -143,6 +143,7 @@ export class ArtifactAccessRequestService extends DBService {
    *
    * @param {ISubmitArtifactRequestAccess} request The access request.
    * @throws {ApiGeneralError} If no administrator recipients are configured; nothing is sent.
+   * @throws {Error} If `APP_HOST` is unset or unusable; nothing is sent.
    * @return {*}  {Promise<void>}
    * @memberof ArtifactAccessRequestService
    */
@@ -159,7 +160,7 @@ export class ArtifactAccessRequestService extends DBService {
       request,
       artifacts.map((artifact) => artifact.file_name),
       formatPacificTime(new Date()),
-      makeLoginUrl(getOptionalEnv('APP_HOST') ?? '', request.pathToParent)
+      makeLoginUrl(getAppBaseUrl(), request.pathToParent)
     );
 
     await this.bcNotifyService.sendEmail({

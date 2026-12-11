@@ -51,6 +51,16 @@ describe('TicketService', () => {
   });
 
   describe('createTicket', () => {
+    let getRecipientsStub: sinon.SinonStub;
+    let publishStub: sinon.SinonStub;
+
+    beforeEach(() => {
+      getRecipientsStub = sinon.stub(TicketService.dependencies, 'getBcNotifyAdminRecipients').returns([]);
+      publishStub = sinon
+        .stub(TicketService.dependencies, 'publishTicketCreatedNotificationJob')
+        .resolves({ status: 'published', jobId: 'job-1' });
+    });
+
     it('creates team, ticket and initial status history', async () => {
       const generatedTeamId = '99999999-9999-9999-9999-999999999999';
       const createdTicket: Ticket = { ...mockTicket, team_id: generatedTeamId };
@@ -139,6 +149,60 @@ describe('TicketService', () => {
         expect(error).to.equal(insertError);
         expect(insertHistoryStub).to.not.have.been.called;
       }
+    });
+
+    describe('notification', () => {
+      let insertHistoryStub: sinon.SinonStub;
+
+      beforeEach(() => {
+        sinon.stub(TicketRepository.prototype, 'lockTicketSlugGeneration').resolves();
+        sinon.stub(TicketRepository.prototype, 'getNextTicketSlug').resolves('04900001');
+        sinon.stub(TeamService.prototype, 'createTeam').resolves({
+          team_id: mockTicket.team_id,
+          name: 'Auto Team',
+          description: null,
+          member_count: 0
+        });
+        sinon.stub(TicketRepository.prototype, 'insertTicket').resolves(mockTicket);
+        insertHistoryStub = sinon.stub(TicketStatusService.prototype, 'insertTicketStatus').resolves();
+      });
+
+      it('queues one notification job in the ticket transaction when recipients are configured', async () => {
+        getRecipientsStub.returns(['admin@example.com']);
+
+        await service.createTicket({ subject: 'A ticket', description: 'desc', priority: 'medium' });
+
+        expect(publishStub).to.have.been.calledOnceWithExactly(mockDBConnection, { ticketId: mockTicket.ticket_id });
+        expect(publishStub).to.have.been.calledAfter(insertHistoryStub);
+      });
+
+      it('queues nothing when no recipients are configured', async () => {
+        await service.createTicket({ subject: 'A ticket', description: 'desc', priority: 'medium' });
+
+        expect(publishStub.callCount).to.equal(0);
+      });
+
+      it('fails ticket creation when the job cannot be queued', async () => {
+        getRecipientsStub.returns(['admin@example.com']);
+        const publishError = new Error('queue unavailable');
+        publishStub.rejects(publishError);
+
+        try {
+          await service.createTicket({ subject: 'A ticket', description: 'desc', priority: 'medium' });
+          expect.fail('Expected createTicket to reject');
+        } catch (error) {
+          expect(error).to.equal(publishError);
+        }
+      });
+    });
+  });
+
+  describe('findTicketById', () => {
+    it('returns what the repository finds', async () => {
+      const findStub = sinon.stub(TicketRepository.prototype, 'findTicketById').resolves(null);
+
+      expect(await service.findTicketById(mockTicket.ticket_id)).to.be.null;
+      expect(findStub).to.have.been.calledOnceWithExactly(mockTicket.ticket_id);
     });
   });
 
