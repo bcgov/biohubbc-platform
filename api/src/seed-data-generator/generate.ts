@@ -244,7 +244,11 @@ export async function generateSnapshot(options: GenerateSnapshotOptions): Promis
   // Securing only happens when the caller asks for it (the sampler run omits it); the Moose run
   // passes the default identifiers, or its own override.
   if (options.secureDeploymentIdentifiers !== undefined) {
-    await secureDeployments(chain.submissionId, chain.submissionUploadId, options.secureDeploymentIdentifiers);
+    await secureDeploymentsAndStudyAreas(
+      chain.submissionId,
+      chain.submissionUploadId,
+      options.secureDeploymentIdentifiers
+    );
   }
 
   return { submissionId: chain.submissionId, submissionUploadId: chain.submissionUploadId };
@@ -601,7 +605,7 @@ async function createSnapshotTicket(
  * @param {string[]} identifiers The animal_identifier values of the deployments to secure.
  * @returns {Promise<void>}
  */
-async function secureDeployments(
+async function secureDeploymentsAndStudyAreas(
   submissionId: number,
   submissionUploadId: string,
   identifiers: string[]

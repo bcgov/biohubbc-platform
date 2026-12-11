@@ -23,7 +23,7 @@ import { SecurityScopeRepository } from '../../repositories/authorization/securi
 import { SecurityScopeService } from '../../services/access-policy/security-scope-service';
 import { createTestUpload } from '../helpers/test-feature-property-helpers';
 import {
-  buildFullScopeFeatureBitmap,
+  buildScopeFeatureBitmap,
   createPolicy,
   createPolicyStatement,
   createTeam,
@@ -210,25 +210,6 @@ describe('Security scope feature bitmap (integration)', function () {
     };
   }
 
-  /**
-   * Resolve the scope's URN, then build its bitmap, the way the bitmap job does. Returns false, building
-   * nothing, when the URN does not resolve.
-   *
-   * @param {string} securityScopeId The scope to build.
-   * @return {*}  {Promise<boolean>} Whether the scope's URN resolved.
-   */
-  async function resolveAndBuildBitmap(securityScopeId: string): Promise<boolean> {
-    const urn = await scopeService.resolveUrnForScope(securityScopeId);
-
-    if (!urn) {
-      return false;
-    }
-
-    await buildFullScopeFeatureBitmap(scopeService, securityScopeId, urn);
-
-    return true;
-  }
-
   async function getBitmap(securityScopeId: string): Promise<{
     ids: number[] | null;
     cardinality: number | null;
@@ -284,8 +265,8 @@ describe('Security scope feature bitmap (integration)', function () {
     // The dataset exists in the submission but is not secured, so this scope matches no secured feature.
     const emptyScopeId = await createResolvableScope(`urn:${fixture.submissionId}:dataset:*`);
 
-    expect(await resolveAndBuildBitmap(scopeId), 'survey scope resolves').to.be.true;
-    expect(await resolveAndBuildBitmap(emptyScopeId), 'dataset scope resolves').to.be.true;
+    expect(await buildScopeFeatureBitmap(scopeRepo, scopeId), 'survey scope resolves').to.be.true;
+    expect(await buildScopeFeatureBitmap(scopeRepo, emptyScopeId), 'dataset scope resolves').to.be.true;
 
     const bitmap = await getBitmap(scopeId);
 
@@ -310,10 +291,10 @@ describe('Security scope feature bitmap (integration)', function () {
     const fixture = await seedSurveySubtree();
     const scopeId = await createResolvableScope(`urn:${fixture.submissionId}:survey:*`);
 
-    expect(await resolveAndBuildBitmap(scopeId), 'scope resolves').to.be.true;
+    expect(await buildScopeFeatureBitmap(scopeRepo, scopeId), 'scope resolves').to.be.true;
     const first = await getBitmap(scopeId);
 
-    expect(await resolveAndBuildBitmap(scopeId), 'scope resolves').to.be.true;
+    expect(await buildScopeFeatureBitmap(scopeRepo, scopeId), 'scope resolves').to.be.true;
     const second = await getBitmap(scopeId);
 
     expect(first.bytes, 'feature_ids after the first build').to.not.be.null;
@@ -325,7 +306,7 @@ describe('Security scope feature bitmap (integration)', function () {
     const fixture = await seedSurveySubtree();
     const scopeId = await createResolvableScope(`urn:${fixture.submissionId}:*:*`);
 
-    expect(await resolveAndBuildBitmap(scopeId), 'scope resolves').to.be.true;
+    expect(await buildScopeFeatureBitmap(scopeRepo, scopeId), 'scope resolves').to.be.true;
 
     // The survey's subtree, plus the secured report outside it. The unsecured dataset is not granted by a scope.
     const bitmap = await getBitmap(scopeId);

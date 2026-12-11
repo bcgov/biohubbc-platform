@@ -46,7 +46,7 @@ describe('Delayed recompute jobs (integration)', function () {
         AND singleton_key = ANY(${singletonKeys}::text[])
     `);
     await connection.commit();
-    connection.release();
+    await connection.release();
     await stopPgBoss();
   });
 
@@ -61,7 +61,7 @@ describe('Delayed recompute jobs (integration)', function () {
     await connection.open();
     const result = await publishComputeScopeFeatureBitmapJob(connection, { securityScopeId, submissionId: null });
     await connection.commit();
-    connection.release();
+    await connection.release();
     return result;
   }
 
@@ -85,7 +85,7 @@ describe('Delayed recompute jobs (integration)', function () {
       QueuedJob
     );
     await connection.commit();
-    connection.release();
+    await connection.release();
     return response.rows;
   }
 

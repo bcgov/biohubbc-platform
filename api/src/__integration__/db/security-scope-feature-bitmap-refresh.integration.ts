@@ -1159,8 +1159,9 @@ describe('Security scope feature bitmap refresh (integration)', function () {
 
         const bitmap = await getBitmap(connection, scope.securityScopeId);
 
-        expect(bitmap.ids, 'parent the rule was removed from').to.not.include(submission.parentId);
-        expect(bitmap.ids, 'child covered only through the removed rule').to.not.include(submission.childId);
+        expect(bitmap.ids, 'every id but the parent the rule was removed from and its child').to.eql(
+          submission.builtIds.filter((id) => id !== submission.parentId && id !== submission.childId)
+        );
       } finally {
         // The review is this test's own committed row, and the cleanup hook's delete of the upload
         // would fail on it. Both transactions end first, the first connection's before the second's,
@@ -1239,8 +1240,10 @@ describe('Security scope feature bitmap refresh (integration)', function () {
 
         const bitmap = await getBitmap(connection, scope.securityScopeId);
 
-        expect(bitmap.ids, 'parent the rule was removed from').to.not.include(submission.parentId);
-        expect(bitmap.ids, 'child covered only through the removed rule').to.not.include(submission.childId);
+        expect(
+          bitmap.ids.filter((id) => id === submission.parentId || id === submission.childId),
+          'the parent the rule was removed from and its child, in feature_ids'
+        ).to.eql([]);
       } finally {
         // As in the test above: both transactions end, the first connection's before the second's, so
         // nothing holds a lock on the scope when the review and then the fixture rows are deleted.
