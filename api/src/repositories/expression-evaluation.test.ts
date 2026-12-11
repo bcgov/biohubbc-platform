@@ -5,10 +5,12 @@ import { NormalizedExpressionTree } from '../models/expression-tree-internal';
 import { optimizeExpression } from '../utils/expression-optimization';
 import { parseTimestamp } from '../utils/timestamp';
 import {
+  applySearchFeatureFilters,
   buildBroadFeatureTypeCountSubquery,
   buildBroadFeatureTypeSubquery,
   buildExpressionTreeCountFeatureIdsSubquery,
   buildExpressionTreeFeatureIdsSubquery,
+  buildSearchFeatureIdsSubquery,
   buildUnfilteredExpressionTreeFeatureIdsSubquery,
   buildUrnExpressionTreeFeatureIdsSubquery,
   buildUrnFeatureTypeSubquery
@@ -735,6 +737,90 @@ describe('expression-evaluation', () => {
       expect(sql).to.include('rb_contains');
       expect(sql).to.not.include('security_scope_anchor');
       expect(sql).to.not.include('self_closure');
+    });
+  });
+
+  describe('buildSearchFeatureIdsSubquery', () => {
+    const numberExpression: NormalizedExpressionTree = {
+      type: 'expression',
+      operator: 'AND',
+      clauses: [normalizedPredicate(47, null, { type: 'number', operator: 'GreaterThan', value: 5 })]
+    };
+
+    it('selects every visible current feature of the type when there is no expression', () => {
+      const sql = buildSearchFeatureIdsSubquery('fish', null, 42).toString();
+
+      expect(sql).to.equal(buildBroadFeatureTypeSubquery('fish', 42).toString());
+    });
+
+    it("selects the expression's matches when there is one", () => {
+      const sql = buildSearchFeatureIdsSubquery('survey', numberExpression, null).toString();
+
+      expect(sql).to.equal(buildExpressionTreeFeatureIdsSubquery('survey', numberExpression, null).toString());
+    });
+
+    it('passes the ordering and pagination options to the candidate query', () => {
+      const options = { sort: 'submission_feature_id', order: 'asc', limit: 10 } as const;
+
+      const sql = buildSearchFeatureIdsSubquery('fish', null, null, undefined, options).toString();
+
+      expect(sql).to.equal(buildBroadFeatureTypeSubquery('fish', null, options).toString());
+    });
+
+    it('scopes a browse-all search on the feature column', () => {
+      const sql = buildSearchFeatureIdsSubquery('fish', null, 42, { submissionIds: [3, 5] }).toString();
+
+      expect(sql).to.include(
+        '"sf"."submission_feature_id" in (select "submission_feature_id" from "submission_feature" where "submission_id" in (3, 5)'
+      );
+    });
+
+    it('scopes an expression search on the anchor feature column', () => {
+      const sql = buildSearchFeatureIdsSubquery('survey', numberExpression, null, { submissionIds: [3, 5] }).toString();
+
+      expect(sql).to.include(
+        '"anchor_sf"."submission_feature_id" in (select "submission_feature_id" from "submission_feature" where "submission_id" in (3, 5)'
+      );
+    });
+  });
+
+  describe('applySearchFeatureFilters', () => {
+    const candidateQuery = () => getKnex()('candidates as c').select('c.submission_feature_id');
+
+    it('leaves the query unchanged without filters', () => {
+      const query = candidateQuery();
+
+      applySearchFeatureFilters(query, 'c.submission_feature_id');
+
+      expect(query.toString()).to.equal('select "c"."submission_feature_id" from "candidates" as "c"');
+    });
+
+    it("keeps a submission scope's current features", () => {
+      const query = candidateQuery();
+
+      applySearchFeatureFilters(query, 'c.submission_feature_id', { submissionIds: [3, 5] });
+
+      expect(query.toString()).to.equal(
+        'select "c"."submission_feature_id" from "candidates" as "c" where "c"."submission_feature_id" in ' +
+          '(select "submission_feature_id" from "submission_feature" where "submission_id" in (3, 5) and exists ' +
+          '(select 1 from "submission_feature_closure" as "scope_closure" ' +
+          'where scope_closure.source_submission_feature_id = submission_feature.submission_feature_id ' +
+          'and scope_closure.target_submission_feature_id = submission_feature.submission_feature_id))'
+      );
+    });
+
+    it("keeps an upload scope's features that are not end-dated", () => {
+      const query = candidateQuery();
+
+      applySearchFeatureFilters(query, 'c.submission_feature_id', {
+        submissionUploadIds: ['33333333-3333-3333-3333-333333333333']
+      });
+
+      expect(query.toString()).to.equal(
+        'select "c"."submission_feature_id" from "candidates" as "c" where "c"."submission_feature_id" in ' +
+          '(select "submission_feature_id" from "submission_feature" ' +
+          'where "submission_upload_id" in (\'33333333-3333-3333-3333-333333333333\') and "record_end_date" is null)'
+      );
     });
   });
 
