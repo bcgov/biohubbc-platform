@@ -7,7 +7,8 @@ import {
   Map as MapLibreMap,
   type MapGeoJSONFeature,
   type MapLibreEvent,
-  type MapMouseEvent
+  type MapMouseEvent,
+  type MapSourceDataEvent
 } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
@@ -101,6 +102,7 @@ export const SlippyMap = (props: ISlippyMapProps) => {
     onEmptyMapClick,
     onMapLoad,
     onSourceError,
+    onSourceTileLoad,
     onViewportChange,
     onUserZoom,
     sx
@@ -125,6 +127,7 @@ export const SlippyMap = (props: ISlippyMapProps) => {
     onEmptyMapClick,
     onMapLoad,
     onSourceError,
+    onSourceTileLoad,
     onViewportChange,
     onUserZoom
   });
@@ -193,6 +196,7 @@ export const SlippyMap = (props: ISlippyMapProps) => {
       onEmptyMapClick,
       onMapLoad,
       onSourceError,
+      onSourceTileLoad,
       onViewportChange,
       onUserZoom
     };
@@ -513,6 +517,18 @@ export const SlippyMap = (props: ISlippyMapProps) => {
     };
 
     /**
+     * Surfaces tile loads of the applied sources. MapLibre reports a failed tile as an error instead, so a source data
+     * event that carries a tile is a tile that loaded.
+     */
+    const handleSourceData = (event: MapSourceDataEvent) => {
+      if (!event.tile || !appliedSourceIdsRef.current.includes(event.sourceId)) {
+        return;
+      }
+
+      callbacksRef.current.onSourceTileLoad?.(event.sourceId);
+    };
+
+    /**
      * Reports the viewport to the consumer, with the means to ask which tiles any applied source needs for it.
      */
     const emitViewport = () => {
@@ -568,6 +584,7 @@ export const SlippyMap = (props: ISlippyMapProps) => {
     map.on('click', handleMapClick);
     map.on('mousemove', handleMapMouseMove);
     map.on('error', handleMapError);
+    map.on('sourcedata', handleSourceData);
     map.on('zoomstart', handleZoomStart);
     // Fires after a resize as well, so a map shown after being hidden reports the viewport it now has.
     map.on('moveend', emitViewport);
@@ -597,6 +614,7 @@ export const SlippyMap = (props: ISlippyMapProps) => {
       map.off('click', handleMapClick);
       map.off('mousemove', handleMapMouseMove);
       map.off('error', handleMapError);
+      map.off('sourcedata', handleSourceData);
       map.off('zoomstart', handleZoomStart);
       map.off('moveend', emitViewport);
 

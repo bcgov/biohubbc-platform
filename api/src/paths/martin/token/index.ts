@@ -42,12 +42,15 @@ POST.apiDoc = {
  * through the same normalization the search endpoint applies, so the map can never show something
  * the table view would hide, or the reverse.
  *
- * The token the browser receives carries only an opaque context id. The persisted expression and the
- * caller's identity stay server-side, and the tile function evaluates both — including live team
- * membership — every time a tile is generated. A client therefore cannot widen its own access by
- * editing the token, and securing a feature (or revoking a membership) affects tiles within one
- * Martin cache expiry rather than lasting for the life of the session. A search of any size can be
- * mapped: what is stored is the search, not its results.
+ * The token the browser receives carries only an opaque context id. The persisted expression, the
+ * caller's identity and the feature set they resolve to stay server-side: the context's feature set is
+ * built here, in the database, by the evaluator the search list uses, and the tile function draws only
+ * the features in it. A client therefore cannot widen its own access by editing the token.
+ *
+ * The feature set is a snapshot that serves tiles for at most one Martin cache expiry after it is
+ * built, and the token expires no later than the set, so the client re-mints, and the set is rebuilt,
+ * before it ages out. Tiles cached just before then are served for one more cache expiry, so a newly
+ * secured feature (or a revoked membership) can keep showing for up to about twice the cache expiry.
  *
  * Tile bytes never pass through this API: the browser fetches tiles from the Martin Gateway.
  *
@@ -81,10 +84,13 @@ export function createMartinSession(): RequestHandler {
 
       const martinTokenService = new MartinTokenService();
 
-      const { token, expiresIn } = martinTokenService.mintToken({
-        source: MARTIN_SOURCE.SEARCH,
-        ctx: context.martinContextId
-      });
+      const { token, expiresIn } = martinTokenService.mintToken(
+        {
+          source: MARTIN_SOURCE.SEARCH,
+          ctx: context.martinContextId
+        },
+        context.featureIdsExpiresInSeconds
+      );
 
       return res.status(200).json({
         token,
@@ -101,7 +107,7 @@ export function createMartinSession(): RequestHandler {
       await connection.rollback();
       throw error;
     } finally {
-      connection.release();
+      await connection.release();
     }
   };
 }

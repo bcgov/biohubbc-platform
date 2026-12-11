@@ -77,11 +77,15 @@ export class MartinTokenService {
    * database can resolve. A token is therefore useless for learning anything about the caller, and a
    * client cannot widen its own access by editing it.
    *
+   * The lifetime defaults to the configured token lifetime. A caller whose context can serve tiles for less than
+   * that passes the shorter lifetime, so the client refreshes before the context stops serving.
+   *
    * @param {MartinTokenClaims} claims - Source the token is scoped to, and the opaque context id.
+   * @param {number} [ttlSeconds] - Token lifetime, seconds. Never longer than the configured token lifetime.
    * @return {*}  {MintedMartinToken}
    * @memberof MartinTokenService
    */
-  mintToken(claims: MartinTokenClaims): MintedMartinToken {
+  mintToken(claims: MartinTokenClaims, ttlSeconds?: number): MintedMartinToken {
     const privateKey = getPrivateKey();
 
     const keyId = process.env.MARTIN_TOKEN_KID;
@@ -90,7 +94,8 @@ export class MartinTokenService {
       throw new HTTP500('Tile tokens are not configured');
     }
 
-    const { tokenTtlSeconds: expiresIn } = getMartinConfig();
+    const { tokenTtlSeconds } = getMartinConfig();
+    const expiresIn = Math.min(ttlSeconds ?? tokenTtlSeconds, tokenTtlSeconds);
     const jti = uuidv4();
 
     const token = jwt.sign({ source: claims.source, ctx: claims.ctx, scope: 'tiles:read' }, privateKey, {

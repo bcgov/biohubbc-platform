@@ -1,6 +1,7 @@
 import { Knex } from 'knex';
 import { getKnex } from '../database/db';
 import { NormalizedExpressionTree, NormalizedExpressionTreeClause } from '../models/expression-tree-internal';
+import type { SearchFeatureFilters } from '../models/search';
 import type { SearchFeatureQueryOptions } from '../models/search-feature-pagination';
 import { hasCompatiblePredicates } from '../utils/expression-optimization';
 import {
@@ -225,6 +226,79 @@ export function buildUrnExpressionTreeFeatureIdsSubquery(
 }
 
 /**
+ * Build a Knex subquery that returns the submission_feature_id of every feature a search shows its caller: the
+ * expression's matches, or every visible current feature of the type when there is no expression, limited to the
+ * submission or upload scope.
+ *
+ * The feature search list and the map's feature set (`MartinContextService`) both resolve their features here, so
+ * the map draws exactly what the list returns for the same caller, feature type, expression and scope.
+ *
+ * @param {string | null} anchorFeatureType - Result type; null searches all published types for wildcard policy screening.
+ * @param {(NormalizedExpressionTree | null)} expression - Validated and optimized criteria, or null for all features in scope.
+ * @param {number | null | undefined} systemUserId - Security context (null = anonymous, undefined = unrestricted).
+ * @param {SearchFeatureFilters} [filters] - Submission/upload scope.
+ * @param {SearchFeatureQueryOptions} [options] - Optional anchor ordering and pagination.
+ * @return {Knex.QueryBuilder} Unexecuted subquery returning submission_feature_id rows.
+ */
+export function buildSearchFeatureIdsSubquery(
+  anchorFeatureType: string | null,
+  expression: NormalizedExpressionTree | null,
+  systemUserId: number | null | undefined,
+  filters?: SearchFeatureFilters,
+  options?: SearchFeatureQueryOptions
+): Knex.QueryBuilder {
+  const featureIds = expression
+    ? dependencies.buildExpressionTreeFeatureIdsSubquery(anchorFeatureType, expression, systemUserId, options)
+    : dependencies.buildBroadFeatureTypeSubquery(anchorFeatureType, systemUserId, options);
+
+  applySearchFeatureFilters(
+    featureIds,
+    expression ? 'anchor_sf.submission_feature_id' : 'sf.submission_feature_id',
+    filters
+  );
+
+  return featureIds;
+}
+
+/**
+ * Limit a search's candidate features to a submission or upload scope, before pagination.
+ *
+ * A submission scope keeps the scope's current features (those with a closure self-loop); an upload scope keeps the
+ * upload's features that are not end-dated. Without a submission or upload id the query is left unchanged.
+ *
+ * @param {Knex.QueryBuilder} query - Candidate query, modified in place.
+ * @param {string} featureIdColumn - Qualified feature identifier column of `query`.
+ * @param {SearchFeatureFilters} [filters] - Submission/upload scope.
+ * @return {void}
+ */
+export function applySearchFeatureFilters(
+  query: Knex.QueryBuilder,
+  featureIdColumn: string,
+  filters?: SearchFeatureFilters
+): void {
+  if (!filters || (!filters.submissionIds?.length && !filters.submissionUploadIds?.length)) {
+    return;
+  }
+  const knex = getKnex();
+
+  const scopedFeatures = knex('submission_feature').select('submission_feature_id');
+  if (filters.submissionIds?.length) {
+    scopedFeatures
+      .whereIn('submission_id', filters.submissionIds)
+      .whereExists(
+        knex('submission_feature_closure as scope_closure')
+          .select(knex.raw('1'))
+          .whereRaw('scope_closure.source_submission_feature_id = submission_feature.submission_feature_id')
+          .whereRaw('scope_closure.target_submission_feature_id = submission_feature.submission_feature_id')
+      );
+  }
+  if (filters.submissionUploadIds?.length) {
+    scopedFeatures.whereIn('submission_upload_id', filters.submissionUploadIds).whereNull('record_end_date');
+  }
+  query.whereIn(featureIdColumn, scopedFeatures);
+}
+
+/**
  * Builds the current feature IDs used by the broad estimate path.
  *
  * Unlike the paginated broad search, this query resolves security as two small sets and removes
@@ -334,6 +408,8 @@ export const dependencies = {
   buildBroadFeatureTypeSubquery,
   buildUrnFeatureTypeSubquery,
   buildUrnExpressionTreeFeatureIdsSubquery,
+  buildSearchFeatureIdsSubquery,
+  applySearchFeatureFilters,
   buildBroadFeatureTypeCountSubquery,
   buildUnfilteredExpressionTreeFeatureIdsSubquery,
   buildExpressionTreeCountFeatureIdsSubquery

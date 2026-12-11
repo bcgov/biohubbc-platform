@@ -54,7 +54,7 @@ in the umbrella chart:
 | `gateway.image.*` | Martin Gateway image, built and pushed by the deploy workflows. |
 | `gateway.allowedSources` | Sources the gateway will serve. Anything else is rejected regardless of what Martin publishes. |
 | `gateway.minZoom` / `gateway.maxZoom` | Zoom bounds enforced before a request reaches Martin. |
-| `gateway.cache.*` | Tile cache TTL, size cap, and the `sourceVersion` cache buster. |
+| `gateway.sourceVersion` | Cache buster appended to every upstream tile URL; bump it to invalidate Martin's cached tiles. |
 | `gateway.rateLimit.*` | Per token and coarse per IP budgets. |
 | `gateway.token.*` | Expected audience/issuer, and the public key secret name. |
 | `route.host` / `route.path` | Public route. Leave `host` empty in PR environments to derive the per-PR app hostname. |
@@ -72,9 +72,9 @@ publishes every table and function its database role can read. Only the function
 Three sources are published:
 
 - **`search`** (`biohub.martin_search`) — authorized search-result tiles. Resolves the opaque context id
-  the gateway forwards, then applies the feature security predicate **at serve time**, so securing a
-  feature removes it from tiles within one gateway cache TTL rather than lasting for the life of a
-  session.
+  the gateway forwards to the feature set the API built for that context when it was minted (a roaring
+  bitmap of the features the search list returns for the same caller and search), and draws only those
+  features' geometries. See [Feature sets](#feature-sets).
 - **`feature`** (`biohub.martin_feature`) — the spatial properties of one submission feature. The
   submission and feature ids travel inside the verified token, so no context row is needed; access is
   decided when the token is minted.
@@ -89,10 +89,27 @@ gateway in front of it deliberately adds none. Cache keys include the full reque
 trusted `context` parameter the gateway injects partitions the cache per authorization context and
 entries can never leak between contexts.
 
-By default Martin evicts entries only under size pressure. Because tiles are security filtered at
-render time, that would let a newly secured feature keep appearing in already-cached tiles
-indefinitely — so both configs set `cache.expiry` (`app.martin.cacheExpiry`, default `5m`), which is
-the upper bound on that takedown window.
+By default Martin evicts entries only under size pressure. That would let a newly secured feature keep
+appearing in already-cached tiles indefinitely, so both configs set `cache.expiry`
+(`app.martin.cacheExpiry`, default `5m`). Together with the feature set age limit below, it bounds that
+takedown window.
+
+### Feature sets
+
+A search context's feature set is a snapshot, built in the mint's transaction. `biohub.martin_search`
+refuses to build a tile from a set older than `biohub.martin_feature_ids_max_age()`, or from a missing
+one: it raises SQLSTATE `BH001`, Martin answers with a server error (which it does not cache), and the
+gateway returns a 502. The client then re-mints, which rebuilds the set on the same context.
+
+The age limit is defined once, as `MARTIN_FEATURE_IDS_MAX_AGE_SECONDS` in
+`database/src/procedures/03_martin_search.ts`, and must equal `app.martin.cacheExpiry` here and
+`cache.expiry` in `compose.yml`; `api/src/constants/martin.test.ts` fails when they differ. A search token expires no later
+than its context's feature set, so an open map refreshes its token, and the set is rebuilt, before the
+set ages out.
+
+A tile cached just before the set aged out is served for one more cache expiry, so a newly secured
+feature, or a revoked team membership, can keep showing for up to about **twice the cache expiry**
+(10 minutes by default). A newly accepted upload stays off the map until the set is next rebuilt.
 
 ### Database access
 
