@@ -12,6 +12,7 @@ import { ActivePolicyStatementWithExpression } from '../../repositories/authoriz
 import { BaseFeatureRow, DownloadRepository } from '../../repositories/download/download-repository';
 import { DownloadVersionRepository } from '../../repositories/download/download-version-repository';
 import { dependencies as expressionEvaluation } from '../../repositories/expression-evaluation';
+import { SubmissionFeatureRepository } from '../../repositories/submission-feature-repository';
 import { CsvPropertyDefinition } from '../../utils/csv-utils';
 import { buildParquetKey } from '../../utils/export-utils';
 import { optimizeExpression } from '../../utils/expression-optimization';
@@ -33,7 +34,6 @@ import { BucketType, ObjectStorageService } from '../object-storage/object-stora
 import { ArtifactService } from '../upload/artifact-service';
 import {
   DownloadVersionFileFeatureSet,
-  EffectiveDownloadStatement,
   StoreDownloadVersionFeatureSetPayload,
   WriteFeatureTypeParquetPayload
 } from './download-pipeline-service.interface';
@@ -54,6 +54,7 @@ import {
 export class DownloadPipelineService extends DBService {
   downloadRepository: DownloadRepository;
   downloadVersionRepository: DownloadVersionRepository;
+  submissionFeatureRepository: SubmissionFeatureRepository;
   expressionTreeService: ExpressionTreeService;
   expressionTreeNormalizationService: ExpressionTreeNormalizationService;
   policyStatementService: PolicyStatementService;
@@ -63,6 +64,7 @@ export class DownloadPipelineService extends DBService {
     super(connection);
     this.downloadRepository = new DownloadRepository(connection);
     this.downloadVersionRepository = new DownloadVersionRepository(connection);
+    this.submissionFeatureRepository = new SubmissionFeatureRepository(connection);
     this.expressionTreeService = new ExpressionTreeService(connection);
     this.expressionTreeNormalizationService = new ExpressionTreeNormalizationService(connection);
     this.policyStatementService = new PolicyStatementService(connection);
@@ -167,14 +169,18 @@ export class DownloadPipelineService extends DBService {
    * a Parquet download.
    *
    * The download's policy is the single source of truth for both the list of feature
-   * types to export and (per type) whether to filter by an expression tree or to
-   * project the broad feature-type set. Returning the full statements list alongside
-   * the schema lookup keeps the caller to a single fetch — the statements are handed to
-   * `storeDownloadVersionFeatureSet`, which resolves the version's feature set from them
-   * once.
+   * types to export and which features of each type are selected: a statement selects
+   * the features its URN covers, filtered by its expression tree when it has one.
+   * Returning the effective statements alongside the schema lookup keeps the caller to a
+   * single fetch — the statements are handed to `storeDownloadVersionFeatureSet`, which
+   * resolves the version's feature set from them once.
    *
-   * Feature types come back in `urn_feature_type` ASC order so the downstream loop
-   * produces a stable, alphabetic sequence of Parquet files.
+   * A statement over any feature type that names one feature (`urn:*:*:<id>`) is given that
+   * feature's type first, so it is evaluated for that type only, not for every feature type.
+   *
+   * `featureTypes` is the distinct feature types of the effective statements, in
+   * `urn_feature_type` ASC order, so the downstream loop produces a stable, alphabetic
+   * sequence of Parquet files. A feature type can have several statements.
    *
    * @param {DownloadSource} source - The download source (policy_id + requested_by).
    * @return {Promise<{ schemaLookup: Map<string, CsvPropertyDefinition[]>; featureTypes: string[]; statements: ActivePolicyStatementWithExpression[] }>}
@@ -186,9 +192,12 @@ export class DownloadPipelineService extends DBService {
     statements: ActivePolicyStatementWithExpression[];
   }> {
     const schemaLookup = await this.buildSchemaLookup();
-    const statements = await this.policyStatementService.getActiveStatementsWithExpressionByPolicyId(source.policy_id);
+    const policyStatements = await this.policyStatementService.getActiveStatementsWithExpressionByPolicyId(
+      source.policy_id
+    );
+    const statements = await this.resolveSingleFeatureTypes(policyStatements);
     const expandedStatements = resolveEffectiveDownloadStatements(statements, Array.from(schemaLookup.keys()));
-    const featureTypes = expandedStatements.map((statement) => statement.urn_feature_type);
+    const featureTypes = Array.from(new Set(expandedStatements.map((statement) => statement.urn_feature_type)));
     return { schemaLookup, featureTypes, statements: expandedStatements };
   }
 
@@ -196,11 +205,12 @@ export class DownloadPipelineService extends DBService {
    * Build the query that selects every feature a download contains, across all of its
    * effective statements.
    *
-   * Per statement: when `expression_id` is set, the expression tree drives the feature-id
-   * subquery (several expressions for one feature type are UNIONed); when null, a broad
-   * subquery over the whole feature type is used. A statement limited to one submission
-   * (`urn_submission_id` other than `*`) uses the broad subquery over that submission's
-   * features. In every branch a feature is kept only when it is current and has a closure
+   * Each statement selects the features of its feature type that its URN covers: every
+   * submission's, or one submission's when `urn_submission_id` is an id; and every feature,
+   * or the one feature when `urn_feature_id` is an id. When `expression_id` is set, the
+   * expression tree narrows them; when null, all of them are selected. An id part is cast to an integer in
+   * the query, as the `security_scope` URN validation trigger cast it when the statement was
+   * saved. In every branch a feature is kept only when it is current and has a closure
    * self-loop.
    *
    * With `applyRequesterFilter` true, a feature must also pass the security filter for
@@ -209,8 +219,11 @@ export class DownloadPipelineService extends DBService {
    * (a data request's release) no access filter is applied for `requested_by`:
    * the query selects everything the policy selects.
    *
-   * There is one effective statement per feature type and a feature has one type, so the
-   * per-statement subqueries are disjoint and are combined with UNION ALL.
+   * The per-statement subqueries are combined with UNION ALL. Several statements can select
+   * the same feature (two statements of one feature type, for example), so the query can
+   * return an id more than once. The ids are aggregated into the version's stored bitmap
+   * (`rb_build_agg` in `DownloadVersionRepository.updateDownloadVersionFeatureIds`), which
+   * holds each feature once, so no de-duplication pass is made over the ids here.
    *
    * Returns the SQL and bindings, never the knex builder: a builder is thenable, so
    * returning one from an async method would execute it. The SQL is in knex's placeholder
@@ -218,7 +231,8 @@ export class DownloadPipelineService extends DBService {
    * in a `knex.raw` statement and run it through the connection's validated `knex` path.
    *
    * @param {DownloadSource} source - The download source (policy_id + requested_by).
-   * @param {EffectiveDownloadStatement[]} statements - The effective statements, one per feature type.
+   * @param {ActivePolicyStatementWithExpression[]} statements - The effective statements, each with a
+   *   concrete feature type.
    * @param {boolean} applyRequesterFilter - Whether to filter for `source.requested_by`; false for
    *   a data request's release.
    * @return {Promise<{ sql: string; bindings: readonly Knex.Value[] } | null>} The feature-id query
@@ -227,13 +241,9 @@ export class DownloadPipelineService extends DBService {
    */
   async buildDownloadFeatureIdsQuery(
     source: DownloadSource,
-    statements: EffectiveDownloadStatement[],
+    statements: ActivePolicyStatementWithExpression[],
     applyRequesterFilter: boolean
   ): Promise<{ sql: string; bindings: readonly Knex.Value[] } | null> {
-    if (statements.length === 0) {
-      return null;
-    }
-
     // An undefined user means no access filter: the feature subqueries then select every current
     // feature the statement selects.
     const securityFilterUserId = applyRequesterFilter ? source.requested_by : undefined;
@@ -241,23 +251,16 @@ export class DownloadPipelineService extends DBService {
     const statementSubqueries: Knex.QueryBuilder[] = [];
     for (const statement of statements) {
       const featureTypeName = statement.urn_feature_type;
-
-      if (statement.urn_submission_id !== '*') {
-        // A submission download: every feature of the type in one submission. `resolveEffectiveDownloadStatements`
-        // only returns a submission-limited statement on its own and without an expression.
-        statementSubqueries.push(
-          expressionEvaluation.buildSubmissionFeatureTypeSubquery(
-            featureTypeName,
-            Number(statement.urn_submission_id),
-            securityFilterUserId
-          )
-        );
-        continue;
-      }
+      const submissionId = parseUrnIdPart(statement.urn_submission_id);
+      const submissionFeatureId = parseUrnIdPart(statement.urn_feature_id);
 
       if (statement.expression_id === null) {
         statementSubqueries.push(
-          expressionEvaluation.buildBroadFeatureTypeSubquery(featureTypeName, securityFilterUserId)
+          expressionEvaluation.buildUrnFeatureTypeSubquery(
+            featureTypeName,
+            { submissionId, submissionFeatureId },
+            securityFilterUserId
+          )
         );
         continue;
       }
@@ -265,23 +268,21 @@ export class DownloadPipelineService extends DBService {
       // The expression evaluator consumes the optimized internal tree shape.
       // `readExpressionTree` returns the public API tree, so validate and optimize
       // through the same stages used by search before generating SQL.
-      const expressionIds = statement.expression_ids ?? [statement.expression_id];
-      const expressionSubqueries = [];
-      for (const expressionId of expressionIds) {
-        const expressionTree = await this.expressionTreeService.readExpressionTree(expressionId);
-        const normalizedExpression = await this.expressionTreeNormalizationService.normalize(expressionTree);
-        const optimizedExpression = optimizeExpression(normalizedExpression);
-        expressionSubqueries.push(
-          expressionEvaluation.buildExpressionTreeFeatureIdsSubquery(
-            featureTypeName,
-            optimizedExpression,
-            securityFilterUserId
-          )
-        );
-      }
+      const expressionTree = await this.expressionTreeService.readExpressionTree(statement.expression_id);
+      const normalizedExpression = await this.expressionTreeNormalizationService.normalize(expressionTree);
+      const optimizedExpression = optimizeExpression(normalizedExpression);
       statementSubqueries.push(
-        expressionSubqueries.length === 1 ? expressionSubqueries[0] : getKnex().union(expressionSubqueries, true)
+        expressionEvaluation.buildUrnExpressionTreeFeatureIdsSubquery(
+          featureTypeName,
+          optimizedExpression,
+          { submissionId, submissionFeatureId },
+          securityFilterUserId
+        )
       );
+    }
+
+    if (statementSubqueries.length === 0) {
+      return null;
     }
 
     const query =
@@ -308,7 +309,8 @@ export class DownloadPipelineService extends DBService {
    * @param {StoreDownloadVersionFeatureSetPayload} payload
    * @param {string} payload.downloadVersionId - The download version to store the set on.
    * @param {DownloadSource} payload.source - The download source (policy_id + requested_by).
-   * @param {EffectiveDownloadStatement[]} payload.statements - The effective statements, one per feature type.
+   * @param {ActivePolicyStatementWithExpression[]} payload.statements - The effective statements, each with a
+   *   concrete feature type.
    * @return {Promise<number>} The number of features in the version's stored set.
    * @throws {ApiGeneralError} if the version has no stored set after the store.
    * @memberof DownloadPipelineService
@@ -628,6 +630,43 @@ export class DownloadPipelineService extends DBService {
   }
 
   /**
+   * Give each statement over any feature type that names one feature (`urn:*:*:<id>`) that
+   * feature's type, so it is not expanded to every feature type. Every other statement is
+   * returned as is.
+   *
+   * A feature's type never changes, so the statement selects what it selected before. A statement
+   * whose feature no longer exists selects nothing and is dropped. One read per such statement,
+   * which is expected to be uncommon.
+   *
+   * @private
+   * @param {ActivePolicyStatementWithExpression[]} statements - Active policy statements.
+   * @return {Promise<ActivePolicyStatementWithExpression[]>} The statements, in the order given.
+   * @memberof DownloadPipelineService
+   */
+  private async resolveSingleFeatureTypes(
+    statements: ActivePolicyStatementWithExpression[]
+  ): Promise<ActivePolicyStatementWithExpression[]> {
+    const resolved: ActivePolicyStatementWithExpression[] = [];
+
+    for (const statement of statements) {
+      if (statement.urn_feature_type !== '*' || statement.urn_feature_id === '*') {
+        resolved.push(statement);
+        continue;
+      }
+
+      const featureType = await this.submissionFeatureRepository.findSubmissionFeatureTypeName(
+        statement.urn_feature_id
+      );
+
+      if (featureType) {
+        resolved.push({ ...statement, urn_feature_type: featureType.feature_type_name });
+      }
+    }
+
+    return resolved;
+  }
+
+  /**
    * Build a lookup map from feature type name to property definitions.
    *
    * The definitions are every property ever assigned to the feature type under any Blueprint, so the
@@ -653,30 +692,61 @@ export class DownloadPipelineService extends DBService {
 }
 
 /**
+ * Read the submission or feature part of a policy statement's URN as the id it limits the statement to.
+ *
+ * A part other than `*` is the text of an existing submission or feature id: the `security_scope` URN
+ * validation trigger refuses any other value when the statement's scope is stored. The text is passed on as
+ * stored and cast to an integer in the query, as the trigger casts it.
+ *
+ * @param {string} urnIdPart - The URN part: `*`, or the text of an id.
+ * @return {string | null} `null` for `*` (no limit), otherwise the id's text.
+ */
+function parseUrnIdPart(urnIdPart: string): string | null {
+  return urnIdPart === '*' ? null : urnIdPart;
+}
+
+/**
+ * Whether an ALLOW statement selects every feature of its feature type: its URN names no submission and no
+ * feature, and it has no expression.
+ *
+ * @param {ActivePolicyStatementWithExpression} statement - An ALLOW statement.
+ * @return {boolean} True when no other statement can add a feature of the same feature type.
+ */
+function isWholeFeatureTypeStatement(statement: ActivePolicyStatementWithExpression): boolean {
+  return statement.urn_submission_id === '*' && statement.urn_feature_id === '*' && statement.expression_id === null;
+}
+
+/**
  * Resolve the effective download-driving statements for a policy.
  *
- * Download materialization only exports ALLOW scopes. An unfiltered broad
- * `urn:*:*:*` ALLOW statement dominates narrower ALLOW statements because it
- * already covers every materialized feature type. A filtered wildcard ALLOW
+ * Download materialization only exports ALLOW scopes. An unfiltered ALLOW
+ * statement over `urn:*:*:*` dominates every other ALLOW statement because it
+ * already covers every materialized feature type. Any other wildcard ALLOW
  * does not dominate: for example, `*:*:* WHERE species = moose` must still be
  * combined with `*:telemetry:* WHERE description contains cow`, because the
- * two statements describe different result sets. Overlapping filtered
- * statements for a feature type are collapsed into one effective statement so
- * the writer can UNION the expression subqueries into one Parquet file.
+ * two statements describe different result sets. Such a statement is expanded
+ * to one statement per feature type, keeping its submission part, feature part
+ * and expression.
+ *
+ * Statements are merged only when their whole URN and their expression match:
+ * a repeat is returned once. Within one feature type, an unfiltered statement
+ * over `urn:*:<type>:*` covers the whole type, so it is returned alone for
+ * that type. Otherwise a feature type keeps every statement that selects part
+ * of it, and the download holds the union of what they select.
  *
  * @param {ActivePolicyStatementWithExpression[]} statements - Active policy statements with optional expression ids.
  * @param {string[]} featureTypes - Materialized feature type names available for wildcard expansion.
- * @return {ActivePolicyStatementWithExpression[]} Effective statements, one per exported feature type.
+ * @return {ActivePolicyStatementWithExpression[]} Effective statements, each with a concrete feature type, ordered
+ *   by feature type name and then in the order given.
  */
 export function resolveEffectiveDownloadStatements(
   statements: ActivePolicyStatementWithExpression[],
   featureTypes: string[]
-): EffectiveDownloadStatement[] {
+): ActivePolicyStatementWithExpression[] {
   const allowStatements = statements.filter((statement) => statement.effect === PolicyEffect.ALLOW);
-  assertSubmissionStatementStandsAlone(allowStatements);
   const sortedFeatureTypes = [...featureTypes].sort((a, b) => a.localeCompare(b));
   const broadWildcardAllow = allowStatements.find(
-    (statement) => statement.urn_feature_type === '*' && statement.expression_id === null
+    (statement) => statement.urn_feature_type === '*' && isWholeFeatureTypeStatement(statement)
   );
 
   // This is the only global short-circuit: an unfiltered ALLOW over `*:*:*`
@@ -690,93 +760,45 @@ export function resolveEffectiveDownloadStatements(
   }
 
   const statementsByFeatureType = new Map<string, ActivePolicyStatementWithExpression[]>();
+  const seenStatementKeys = new Set<string>();
   for (const statement of allowStatements) {
-    if (statement.urn_feature_type !== '*') {
-      // Concrete statements target one feature type. Keep all of them for now:
-      // buildEffectiveDownloadStatement decides whether a broad concrete ALLOW
-      // dominates filtered statements, or whether filtered expressions must be
-      // UNIONed.
-      const featureStatements = statementsByFeatureType.get(statement.urn_feature_type) ?? [];
-      featureStatements.push(statement);
-      statementsByFeatureType.set(statement.urn_feature_type, featureStatements);
-      continue;
+    // A wildcard ALLOW that is filtered, or limited to a submission or a
+    // feature, is not a short-circuit. It must be evaluated for each
+    // materialized feature type, beside any concrete statements for that
+    // same feature type.
+    const concreteStatements =
+      statement.urn_feature_type === '*'
+        ? sortedFeatureTypes.map((featureType) => ({ ...statement, urn_feature_type: featureType }))
+        : [statement];
+
+    for (const concreteStatement of concreteStatements) {
+      // Two statements with the same URN and expression select the same
+      // features: keep the first.
+      const statementKey = [
+        concreteStatement.urn_submission_id,
+        concreteStatement.urn_feature_type,
+        concreteStatement.urn_feature_id,
+        concreteStatement.expression_id
+      ].join(':');
+      if (seenStatementKeys.has(statementKey)) {
+        continue;
+      }
+      seenStatementKeys.add(statementKey);
+
+      const featureStatements = statementsByFeatureType.get(concreteStatement.urn_feature_type) ?? [];
+      featureStatements.push(concreteStatement);
+      statementsByFeatureType.set(concreteStatement.urn_feature_type, featureStatements);
     }
-
-    // A wildcard ALLOW with an expression is not a short-circuit. It is a
-    // filtered rule that must be evaluated for each materialized feature type
-    // and combined with any concrete statements for that same feature type.
-    for (const featureType of sortedFeatureTypes) {
-      const featureStatements = statementsByFeatureType.get(featureType) ?? [];
-      featureStatements.push({ ...statement, urn_feature_type: featureType });
-      statementsByFeatureType.set(featureType, featureStatements);
-    }
   }
 
-  // Each feature type must produce at most one Parquet file. Collapse overlapping
-  // ALLOW statements per feature type before the writer runs.
-  return Array.from(statementsByFeatureType.entries()).map(([, featureStatements]) =>
-    buildEffectiveDownloadStatement(featureStatements)
-  );
-}
+  return Array.from(statementsByFeatureType.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .flatMap(([, featureStatements]) => {
+      // Within a single feature type, an unfiltered ALLOW over every
+      // submission and feature covers all rows for that type, so the other
+      // statements cannot add anything.
+      const wholeFeatureTypeAllow = featureStatements.find(isWholeFeatureTypeStatement);
 
-/**
- * Refuse a policy whose submission-limited ALLOW statement cannot be resolved on its own terms.
- *
- * A submission download's policy has one ALLOW statement, `urn:<submissionId>:*:*`, with no expression. The
- * merging in `resolveEffectiveDownloadStatements` compares statements by feature type and expression only, so a
- * submission-limited statement combined with other ALLOW statements, or with an expression, could have its
- * submission limit dropped or applied to the other statements. Policies can gain statements through the policy
- * administration endpoints, so this is checked rather than assumed.
- *
- * @param {ActivePolicyStatementWithExpression[]} allowStatements - The policy's active ALLOW statements.
- * @return {void}
- * @throws {ApiGeneralError} If a submission-limited statement has an expression or is not the only ALLOW statement.
- */
-function assertSubmissionStatementStandsAlone(allowStatements: ActivePolicyStatementWithExpression[]): void {
-  const submissionStatement = allowStatements.find((statement) => statement.urn_submission_id !== '*');
-
-  if (submissionStatement === undefined) {
-    return;
-  }
-
-  if (allowStatements.length > 1 || submissionStatement.expression_id !== null) {
-    throw new ApiGeneralError('A download limited to one submission must have exactly one statement and no filter', [
-      'resolveEffectiveDownloadStatements',
-      `policy statement ${submissionStatement.policy_statement_id} is limited to submission ${submissionStatement.urn_submission_id}`
-    ]);
-  }
-}
-
-/**
- * Collapse all ALLOW statements that target one concrete feature type into one
- * effective statement.
- *
- * A broad concrete ALLOW (`expression_id === null`) covers every row for that
- * feature type, so narrower filtered statements do not add anything. Otherwise,
- * all expression ids are retained so `buildDownloadFeatureIdsQuery` can UNION them.
- *
- * @param {ActivePolicyStatementWithExpression[]} featureStatements - ALLOW statements for a single concrete feature type.
- * @return {EffectiveDownloadStatement} One effective statement for the feature type.
- */
-function buildEffectiveDownloadStatement(
-  featureStatements: ActivePolicyStatementWithExpression[]
-): EffectiveDownloadStatement {
-  const broadFeatureAllow = featureStatements.find((statement) => statement.expression_id === null);
-  if (broadFeatureAllow !== undefined) {
-    // Within a single concrete feature type, an unfiltered ALLOW covers all rows
-    // for that type, so filtered statements cannot add anything.
-    return broadFeatureAllow;
-  }
-
-  const [firstStatement] = featureStatements;
-  if (featureStatements.length === 1) {
-    return firstStatement;
-  }
-
-  return {
-    ...firstStatement,
-    // Multiple filtered ALLOW statements for the same feature type are additive:
-    // export rows matching any expression by UNIONing their subqueries.
-    expression_ids: featureStatements.map((statement) => statement.expression_id as string)
-  };
+      return wholeFeatureTypeAllow === undefined ? featureStatements : [wholeFeatureTypeAllow];
+    });
 }

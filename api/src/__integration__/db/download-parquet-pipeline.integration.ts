@@ -20,7 +20,7 @@ import { randomInt, randomUUID } from 'node:crypto';
 import sinon from 'sinon';
 import SQL from 'sql-template-strings';
 import { defaultPoolConfig, getAPIUserDBConnection, IDBConnection, initDBPool } from '../../database/db';
-import { ApiConflictError } from '../../errors/api-error';
+import { ApiConflictError, ApiValidationError } from '../../errors/api-error';
 import { DATETIME_DATE_SUFFIX, DATETIME_TIME_SUFFIX } from '../../models/datetime-column';
 import { ParquetFeatureData } from '../../models/download';
 import { DownloadStatusEnum } from '../../models/download-status';
@@ -30,6 +30,8 @@ import { SecurityScopeRepository } from '../../repositories/authorization/securi
 import { BaseFeatureRow, DownloadRepository } from '../../repositories/download/download-repository';
 import { DownloadVersionRepository } from '../../repositories/download/download-version-repository';
 import { buildBroadFeatureTypeSubquery } from '../../repositories/expression-evaluation';
+import { PolicyService } from '../../services/access-policy/policy-service';
+import { PolicyStatementService } from '../../services/access-policy/policy-statement-service';
 import { BlueprintCompositionService } from '../../services/blueprint-composition-service';
 import { BlueprintFeatureTypeService } from '../../services/blueprint-feature-type-service';
 import { BlueprintVersionService } from '../../services/blueprint-version-service';
@@ -40,7 +42,10 @@ import { ObjectStorageService } from '../../services/object-storage/object-stora
 import { SubmissionFeatureClosureService } from '../../services/submission-feature-closure-service';
 import { TicketService } from '../../services/ticket-service';
 import { CsvPropertyDefinition } from '../../utils/csv-utils';
+import { allOf, predicate } from '../helpers/test-expression-helpers';
 import {
+  addPropertyValue,
+  createAssignedFeatureProperty,
   createBlueprintFeatureTypeProperty,
   createTestUpload,
   getBlueprintFeatureTypePropertyId,
@@ -1029,6 +1034,7 @@ describe('Download Parquet pipeline (integration)', function () {
       effect: PolicyEffect.ALLOW,
       urn_submission_id: '*',
       urn_feature_type,
+      urn_feature_id: '*',
       expression_id: null
     });
 
@@ -1404,6 +1410,7 @@ describe('Download Parquet pipeline (integration)', function () {
           effect: PolicyEffect.ALLOW,
           urn_submission_id: '*',
           urn_feature_type: 'survey',
+          urn_feature_id: '*',
           expression_id: null
         }
       ];
@@ -1599,6 +1606,352 @@ describe('Download Parquet pipeline (integration)', function () {
 
       expect(await exportedSurveyIds(submissionA, userId)).to.deep.equal([unsecuredA, securedA].sort((a, b) => a - b));
     });
+  });
+
+  describe('release — a statement selects what its whole URN selects (SIMSBIOHUB-1247)', () => {
+    /** One allow statement to put on the policy: its URN and, optionally, an expression of the policy. */
+    interface StatementInput {
+      urn: string;
+      policyExpressionId?: string;
+    }
+
+    /** The two-submission fixture. */
+    interface UrnFixture {
+      submissionA: number;
+      submissionB: number;
+      /** Survey of A that satisfies the fixture's expression. */
+      surveyA1: number;
+      /** Survey of A that does not satisfy it. */
+      surveyA2: number;
+      /** A feature of A of another type. */
+      captureA: number;
+      /** Survey of B that satisfies the fixture's expression. */
+      surveyB1: number;
+      /** Survey of B that does not satisfy it. */
+      surveyB2: number;
+      /** String property assigned to `survey`; `surveyA1` and `surveyB1` hold `matchingValue` under it. */
+      featurePropertyId: number;
+      matchingValue: string;
+    }
+
+    /**
+     * Seed two submissions: A holds two surveys and one capture, B holds two surveys. One survey of each submission
+     * holds a value, unique to the test, that the fixture's expression matches. Closures are rebuilt, as the
+     * release's selection reads them.
+     *
+     * @return {Promise<UrnFixture>} The submissions, their features and the property the expression reads.
+     */
+    async function seedUrnFixture(): Promise<UrnFixture> {
+      const submissionA = await createTestSubmission(connection);
+      const uploadA = await createTestUpload(connection, submissionA);
+      const surveyA1 = await insertFeatureRow({
+        submissionId: submissionA,
+        submissionUploadId: uploadA,
+        featureTypeName: 'survey'
+      });
+      const surveyA2 = await insertFeatureRow({
+        submissionId: submissionA,
+        submissionUploadId: uploadA,
+        featureTypeName: 'survey'
+      });
+      const captureA = await insertFeatureRow({
+        submissionId: submissionA,
+        submissionUploadId: uploadA,
+        featureTypeName: 'capture'
+      });
+
+      const submissionB = await createTestSubmission(connection);
+      const uploadB = await createTestUpload(connection, submissionB);
+      const surveyB1 = await insertFeatureRow({
+        submissionId: submissionB,
+        submissionUploadId: uploadB,
+        featureTypeName: 'survey'
+      });
+      const surveyB2 = await insertFeatureRow({
+        submissionId: submissionB,
+        submissionUploadId: uploadB,
+        featureTypeName: 'survey'
+      });
+
+      const { featurePropertyId, assignments } = await createAssignedFeatureProperty(connection, 'string', ['survey']);
+      const matchingValue = `urn-release-match-${randomUUID()}`;
+      const otherValue = `urn-release-other-${randomUUID()}`;
+      await addPropertyValue(connection, 'string', surveyA1, assignments.survey, matchingValue);
+      await addPropertyValue(connection, 'string', surveyB1, assignments.survey, matchingValue);
+      await addPropertyValue(connection, 'string', surveyA2, assignments.survey, otherValue);
+      await addPropertyValue(connection, 'string', surveyB2, assignments.survey, otherValue);
+
+      const closureService = new SubmissionFeatureClosureService(connection);
+      await closureService.computeClosureForUpload(uploadA);
+      await closureService.computeClosureForUpload(uploadB);
+
+      return {
+        submissionA,
+        submissionB,
+        surveyA1,
+        surveyA2,
+        captureA,
+        surveyB1,
+        surveyB2,
+        featurePropertyId,
+        matchingValue
+      };
+    }
+
+    /**
+     * Create an approved policy with no statement.
+     *
+     * @return {Promise<string>} The policy id.
+     */
+    async function createEmptyPolicy(): Promise<string> {
+      const policy = await new PolicyService(connection).createPolicyWithStatements(
+        { name: `pq-urn-release-${Date.now()}-${randomUUID().slice(0, 8)}`, status: 'approved' },
+        []
+      );
+      return policy.policy_id;
+    }
+
+    /**
+     * Save on the policy the expression that matches `surveyA1` and `surveyB1` of the fixture.
+     *
+     * @param {string} policyId - Policy to hold the expression.
+     * @param {UrnFixture} fixture - The fixture whose matching value the expression reads.
+     * @return {Promise<string>} The policy expression id, for a statement to reference.
+     */
+    async function createMatchingPolicyExpression(policyId: string, fixture: UrnFixture): Promise<string> {
+      const policyExpression = await new PolicyService(connection).createPolicyExpression(policyId, {
+        name: `urn-release-expression-${randomUUID().slice(0, 8)}`,
+        description: null,
+        expression: allOf(predicate(fixture.featurePropertyId, 'Equals', fixture.matchingValue))
+      });
+      return policyExpression.policy_expression_id;
+    }
+
+    /**
+     * Save allow statements on the policy, in order, through the statement service.
+     *
+     * @param {string} policyId - Policy to hold the statements.
+     * @param {StatementInput[]} statements - The statements to save.
+     * @return {Promise<void>}
+     */
+    async function addAllowStatements(policyId: string, statements: StatementInput[]): Promise<void> {
+      const statementService = new PolicyStatementService(connection);
+      for (const statement of statements) {
+        await statementService.createPolicyStatement({
+          policy_id: policyId,
+          effect: PolicyEffect.ALLOW,
+          submission_feature_urn: statement.urn,
+          policy_expression_id: statement.policyExpressionId ?? null
+        });
+      }
+    }
+
+    /**
+     * Build a release's feature set for the policy, as the job does: resolve the policy's statements, store the set
+     * every one of them selects on a new release of a data request (stored with no requester filter), and read the
+     * stored set back.
+     *
+     * @param {string} policyId - Policy the download is created for.
+     * @return {Promise<{ storedIds: number[]; storedSize: number; featureTypes: string[] }>} The stored set's ids,
+     *   ascending and as stored (not de-duplicated here); the size the build reported; and the feature types
+     *   `resolveParquetSchema` listed.
+     */
+    async function buildRelease(
+      policyId: string
+    ): Promise<{ storedIds: number[]; storedSize: number; featureTypes: string[] }> {
+      const { download_id } = await downloadService.createDownload({
+        policyId,
+        format: 'parquet',
+        requestedBy: null
+      });
+      const source = await downloadRepo.getDownloadSource(download_id);
+      const { statements, featureTypes } = await pipelineService.resolveParquetSchema(source);
+
+      // A data request owns the download, on its own ticket, so the store builds its release unfiltered.
+      const ticket = await new TicketService(connection).createTicket({
+        subject: `pq-urn-release ${randomUUID().slice(0, 8)}`,
+        description: null,
+        priority: 'medium'
+      });
+      await connection.sql(SQL`
+        INSERT INTO data_request (reason, team_id, requested_by, ticket_id, download_id, create_user)
+        VALUES (
+          'Parquet URN release test',
+          ${ticket.team_id},
+          ${connection.systemUserId()},
+          ${ticket.ticket_id},
+          ${download_id},
+          ${connection.systemUserId()}
+        );
+      `);
+      const { download_version_id: downloadVersionId } = await downloadVersionRepo.createDownloadVersion(
+        download_id,
+        ticket.ticket_id,
+        'pending'
+      );
+      const storedSize = await pipelineService.storeDownloadVersionFeatureSet({
+        downloadVersionId,
+        source,
+        statements
+      });
+
+      const stored = await connection.sql<{ submission_feature_id: number }>(SQL`
+        SELECT unnest(rb_to_array(feature_ids)) AS submission_feature_id
+        FROM download_version
+        WHERE download_version_id = ${downloadVersionId};
+      `);
+
+      return {
+        storedIds: stored.rows.map((row) => row.submission_feature_id).sort((a, b) => a - b),
+        storedSize,
+        featureTypes
+      };
+    }
+
+    /** Ascending copy of the ids, to compare with a stored set. */
+    function ascending(ids: number[]): number[] {
+      return [...ids].sort((a, b) => a - b);
+    }
+
+    it('AC2 — urn:<A>:*:* releases every feature of submission A, of any type, and nothing of B', async () => {
+      const fixture = await seedUrnFixture();
+      const policyId = await createEmptyPolicy();
+      await addAllowStatements(policyId, [{ urn: `urn:${fixture.submissionA}:*:*` }]);
+
+      const { storedIds } = await buildRelease(policyId);
+
+      expect(storedIds).to.deep.equal(ascending([fixture.surveyA1, fixture.surveyA2, fixture.captureA]));
+    });
+
+    it('AC2 — urn:*:survey:<featureA1> releases that one feature only', async () => {
+      const fixture = await seedUrnFixture();
+      const policyId = await createEmptyPolicy();
+      await addAllowStatements(policyId, [{ urn: `urn:*:survey:${fixture.surveyA1}` }]);
+
+      const { storedIds } = await buildRelease(policyId);
+
+      expect(storedIds).to.deep.equal([fixture.surveyA1]);
+    });
+
+    it("AC2 — urn:*:*:<featureA1> releases that one feature only, in its own type's file only", async () => {
+      const fixture = await seedUrnFixture();
+      const policyId = await createEmptyPolicy();
+      await addAllowStatements(policyId, [{ urn: `urn:*:*:${fixture.surveyA1}` }]);
+
+      const { storedIds, featureTypes } = await buildRelease(policyId);
+
+      expect(storedIds).to.deep.equal([fixture.surveyA1]);
+      expect(featureTypes, 'one file, for the feature type of the one feature').to.deep.equal(['survey']);
+    });
+
+    it("AC2 — urn:<A>:survey:* releases submission A's surveys only", async () => {
+      const fixture = await seedUrnFixture();
+      const policyId = await createEmptyPolicy();
+      await addAllowStatements(policyId, [{ urn: `urn:${fixture.submissionA}:survey:*` }]);
+
+      const { storedIds } = await buildRelease(policyId);
+
+      expect(storedIds).to.deep.equal(ascending([fixture.surveyA1, fixture.surveyA2]));
+    });
+
+    it("AC2 — urn:<A>:survey:* with an expression releases only submission A's survey that satisfies it", async () => {
+      const fixture = await seedUrnFixture();
+      const policyId = await createEmptyPolicy();
+      const policyExpressionId = await createMatchingPolicyExpression(policyId, fixture);
+      await addAllowStatements(policyId, [{ urn: `urn:${fixture.submissionA}:survey:*`, policyExpressionId }]);
+
+      const { storedIds } = await buildRelease(policyId);
+
+      // surveyB1 satisfies the expression too, but is outside the URN; surveyA2 is in the URN but does not satisfy it.
+      expect(storedIds).to.deep.equal([fixture.surveyA1]);
+    });
+
+    it('AC3 — overlapping statements release the union of what each selects, each feature once, in one survey file', async () => {
+      const fixture = await seedUrnFixture();
+      const policyId = await createEmptyPolicy();
+      const policyExpressionId = await createMatchingPolicyExpression(policyId, fixture);
+      await addAllowStatements(policyId, [
+        { urn: `urn:${fixture.submissionA}:survey:*` },
+        { urn: 'urn:*:survey:*', policyExpressionId }
+      ]);
+
+      const { storedIds, storedSize, featureTypes } = await buildRelease(policyId);
+
+      // surveyA1 is selected by both statements.
+      expect(storedIds).to.deep.equal(ascending([fixture.surveyA1, fixture.surveyA2, fixture.surveyB1]));
+      expect(storedIds, 'stored ids hold no feature twice').to.have.lengthOf(new Set(storedIds).size);
+      expect(storedSize, 'size of the stored set').to.equal(new Set(storedIds).size);
+      expect(
+        featureTypes.filter((featureTypeName) => featureTypeName === 'survey'),
+        'survey among the feature types'
+      ).to.have.length(1);
+    });
+
+    it('AC2 — urn:<A>:survey:<featureA1> releases that one feature only', async () => {
+      const fixture = await seedUrnFixture();
+      const policyId = await createEmptyPolicy();
+      await addAllowStatements(policyId, [{ urn: `urn:${fixture.submissionA}:survey:${fixture.surveyA1}` }]);
+
+      const { storedIds } = await buildRelease(policyId);
+
+      expect(storedIds).to.deep.equal([fixture.surveyA1]);
+    });
+
+    // The security_scope URN validation trigger refuses these when the statement's scope is stored, on any policy.
+    const refusedUrns: {
+      title: string;
+      urn: (fixture: UrnFixture) => string;
+      reason: (fixture: UrnFixture) => string;
+    }[] = [
+      {
+        title: 'a submission that does not exist (urn:999999999:survey:*)',
+        urn: () => 'urn:999999999:survey:*',
+        reason: () => 'submission_id 999999999 does not exist'
+      },
+      {
+        title: 'a submission part that is not a number (urn:abc:survey:*)',
+        urn: () => 'urn:abc:survey:*',
+        reason: () =>
+          'its submission and feature parts must each be * or a number from 1 to 2147483647 with no leading zero'
+      },
+      {
+        title: 'a submission written with a leading zero (urn:0<A>:survey:*)',
+        urn: (fixture) => `urn:0${fixture.submissionA}:survey:*`,
+        reason: () =>
+          'its submission and feature parts must each be * or a number from 1 to 2147483647 with no leading zero'
+      },
+      {
+        title: 'a feature that does not exist (urn:*:survey:999999999)',
+        urn: () => 'urn:*:survey:999999999',
+        reason: () => 'submission_feature_id 999999999 does not exist'
+      },
+      {
+        title: 'a feature that is not in the named submission (urn:<B>:survey:<featureA1>)',
+        urn: (fixture) => `urn:${fixture.submissionB}:survey:${fixture.surveyA1}`,
+        reason: (fixture) =>
+          `submission_feature_id ${fixture.surveyA1} does not belong to submission_id ${fixture.submissionB} or feature_type survey`
+      }
+    ];
+
+    for (const refused of refusedUrns) {
+      it(`an allow statement naming ${refused.title} is refused on save with the reason`, async () => {
+        const fixture = await seedUrnFixture();
+        const policyId = await createEmptyPolicy();
+        const urn = refused.urn(fixture);
+
+        let error: unknown;
+        try {
+          await addAllowStatements(policyId, [{ urn }]);
+        } catch (caught) {
+          error = caught;
+        }
+
+        expect(error, 'the save should be refused').to.be.instanceOf(ApiValidationError);
+        expect((error as ApiValidationError).message).to.equal(
+          `The URN ${urn} cannot be saved: ${refused.reason(fixture)}.`
+        );
+      });
+    }
   });
 
   describe('schema and values are independent of Blueprint configuration', () => {

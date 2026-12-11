@@ -1245,46 +1245,26 @@ describe('DataRequestService', () => {
       expect(rerunStub).not.to.have.been.called;
     });
 
-    for (const urn of ['urn:42:survey:*', 'urn:*:survey:7', 'urn:42:survey:7']) {
-      it(`reviewed -> approved is refused with a conflict when the policy has an allow statement for ${urn}, before anything is written`, async () => {
-        const { lockStub, getStatementsStub, updateStatusStub, rerunStub } = stubStatusChange('reviewed', 'approved');
+    for (const urn of ['urn:42:*:*', 'urn:42:survey:*', 'urn:*:survey:7', 'urn:42:survey:7']) {
+      it(`reviewed -> approved stages one pending release when the policy has an allow statement for ${urn}`, async () => {
+        const { getStatementsStub, updateStatusStub, rerunStub } = stubStatusChange('reviewed', 'approved');
         getStatementsStub.resolves([
           policyStatement(PolicyEffect.ALLOW),
           { ...policyStatement(PolicyEffect.ALLOW), submission_feature_urn: urn }
         ]);
         const service = new DataRequestService(getMockDBConnection());
 
-        try {
-          await service.updateDataRequestStatus(mockDataRequest.data_request_id, 'approved');
-          expect.fail();
-        } catch (error) {
-          expect(error).to.be.instanceOf(ApiConflictError);
-          expect((error as ApiConflictError).message).to.equal(
-            "This request's policy has a statement narrowed to a submission or a feature, which a data release does not apply. Replace it with urn:*:<feature type>:* and an expression before approving."
-          );
-        }
+        const result = await service.updateDataRequestStatus(mockDataRequest.data_request_id, 'approved');
 
-        // The statements are read under the policy lock.
-        expect(getStatementsStub).to.have.been.calledOnceWithExactly(mockDataRequest.policy_id);
-        expect(lockStub).to.have.been.calledBefore(getStatementsStub);
-        expect(updateStatusStub).not.to.have.been.called;
-        expect(rerunStub).not.to.have.been.called;
+        expect(result).to.eql({ ...mockDataRequest, status: 'approved' });
+        expect(updateStatusStub).to.have.been.calledOnceWithExactly(mockDataRequest.policy_id, 'approved');
+        expect(rerunStub).to.have.been.calledOnceWithExactly(
+          mockDataRequest.download_id,
+          mockDataRequest.ticket_id,
+          'pending'
+        );
       });
     }
-
-    it('reviewed -> approved is not refused when every statement is an allow statement of a feature type only', async () => {
-      const { getStatementsStub, rerunStub } = stubStatusChange('reviewed', 'approved');
-      getStatementsStub.resolves([
-        policyStatement(PolicyEffect.ALLOW),
-        { ...policyStatement(PolicyEffect.ALLOW), submission_feature_urn: 'urn:*:*:*' }
-      ]);
-      const service = new DataRequestService(getMockDBConnection());
-
-      const result = await service.updateDataRequestStatus(mockDataRequest.data_request_id, 'approved');
-
-      expect(result.status).to.equal('approved');
-      expect(rerunStub).to.have.been.calledOnce;
-    });
 
     for (const currentStatus of ['requested', 'denied'] as const) {
       it(`${currentStatus} -> approved is refused before anything is written`, async () => {

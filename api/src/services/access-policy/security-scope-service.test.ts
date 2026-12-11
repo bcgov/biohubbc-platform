@@ -3,7 +3,7 @@ import { describe } from 'mocha';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import { getMockDBConnection } from '../../__mocks__/db';
-import { ApiConflictError } from '../../errors/api-error';
+import { ApiConflictError, ApiExecuteSQLError, ApiValidationError } from '../../errors/api-error';
 import { SecurityScopeRepository } from '../../repositories/authorization/security-scope-repository';
 import { TeamPolicyRepository } from '../../repositories/authorization/team-policy-repository';
 import { SecurityScopeService } from './security-scope-service';
@@ -917,6 +917,82 @@ describe('SecurityScopeService', () => {
 
       expect(SecurityScopeService.getAnchorSubmissionId(urn, null)).to.be.null;
     });
+  });
+
+  describe('ensureSecurityScope URN refusal', () => {
+    /**
+     * Run `ensureSecurityScope` against a scope insert that fails with the given error, and return what it throws.
+     *
+     * @param {unknown} insertError - The error the repository throws.
+     * @return {Promise<unknown>} The error the service throws.
+     */
+    const ensureWithFailingInsert = async (insertError: unknown): Promise<unknown> => {
+      sinon.stub(SecurityScopeRepository.prototype, 'ensureSecurityScope').rejects(insertError);
+
+      try {
+        await new SecurityScopeService(getMockDBConnection()).ensureSecurityScope('urn:42:Survey:*');
+      } catch (error) {
+        return error;
+      }
+
+      return undefined;
+    };
+
+    it('answers a URN the trigger refuses as a validation error carrying its reason', async () => {
+      // Verifies: the trigger's own message reaches the caller, without its prefix
+      const error = await ensureWithFailingInsert(
+        new ApiExecuteSQLError('Failed to execute SQL', [
+          new Error('Invalid security_scope URN: submission_id 42 does not exist')
+        ])
+      );
+
+      expect(error).to.be.instanceOf(ApiValidationError);
+      expect((error as ApiValidationError).message).to.equal(
+        'The URN urn:42:survey:* cannot be saved: submission_id 42 does not exist.'
+      );
+    });
+
+    it('rethrows any other failed query unchanged', async () => {
+      // Verifies: only a URN refusal is translated
+      const insertError = new ApiExecuteSQLError('Failed to execute SQL', [new Error('connection terminated')]);
+
+      const error = await ensureWithFailingInsert(insertError);
+
+      expect(error).to.equal(insertError);
+    });
+  });
+
+  describe('ensureSecurityScope id parts', () => {
+    for (const urn of [
+      'urn:05:survey:*',
+      'urn:*:survey:05',
+      'urn:abc:survey:*',
+      'urn:1_000:survey:*',
+      'urn:+5:survey:*',
+      'urn:0:survey:*',
+      'urn: 5:survey:*',
+      'urn:*:survey:1.5',
+      'urn:2147483648:survey:*',
+      'urn:*:survey:99999999999'
+    ]) {
+      it(`refuses ${urn} before anything is stored`, async () => {
+        // Verifies: an id part that is not `*` or plain digits in the integer range is a validation error, and no insert is made
+        const ensureStub = sinon.stub(SecurityScopeRepository.prototype, 'ensureSecurityScope');
+
+        let error: unknown;
+        try {
+          await new SecurityScopeService(getMockDBConnection()).ensureSecurityScope(urn);
+        } catch (caught) {
+          error = caught;
+        }
+
+        expect(error).to.be.instanceOf(ApiValidationError);
+        expect((error as ApiValidationError).message).to.equal(
+          `The URN ${urn} cannot be saved: its submission and feature parts must each be * or a number from 1 to 2147483647 with no leading zero.`
+        );
+        expect(ensureStub).to.not.have.been.called;
+      });
+    }
   });
 
   describe('ensureSecurityScope feature type case', () => {

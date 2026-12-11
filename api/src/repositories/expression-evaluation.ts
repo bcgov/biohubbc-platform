@@ -147,27 +147,81 @@ export function buildBroadFeatureTypeSubquery(
 }
 
 /**
- * Build a Knex subquery that returns every closure-eligible submission_feature_id of the given feature type in one
- * submission, with the security filter applied for the given user.
+ * The id parts of a policy statement's URN, as stored. Each is cast to an integer in the query, as the
+ * `security_scope` URN validation trigger casts it, so the query reads an id exactly as the check that accepted it
+ * did.
+ */
+export interface UrnScope {
+  /** Submission the features belong to; `null` for any submission. */
+  submissionId: string | null;
+  /** The one feature selected; `null` for any feature. */
+  submissionFeatureId: string | null;
+}
+
+/**
+ * Build a Knex subquery that returns every closure-eligible submission_feature_id a policy statement's URN covers:
+ * the features of the given feature type, in one submission when the URN names one, and the one feature when the
+ * URN names one. The security filter is applied for the given user.
  *
- * The broad projection of `buildBroadFeatureTypeSubquery`, limited to the submission. The submission predicate sits
- * inside the projection so the scan starts from the submission's features (`submission_feature_idx1`) rather than
- * the whole feature type.
+ * The broad projection of `buildBroadFeatureTypeSubquery`, limited by the URN. The submission and feature predicates
+ * sit inside the projection so the scan starts from the submission's features (`submission_feature_idx1`) or the
+ * feature's row rather than the whole feature type.
  *
  * @param {string} featureTypeName - Result type.
- * @param {number} submissionId - Submission the features belong to.
+ * @param {UrnScope} urnScope - The URN's id parts as stored.
  * @param {number | null | undefined} systemUserId - Security context: a user id, `null` (anonymous, only unsecured
  *   features), or `undefined` for no access filter.
  * @return {Knex.QueryBuilder} Unexecuted subquery returning submission_feature_id rows.
  */
-export function buildSubmissionFeatureTypeSubquery(
+export function buildUrnFeatureTypeSubquery(
   featureTypeName: string,
-  submissionId: number,
+  urnScope: UrnScope,
   systemUserId: number | null | undefined
 ): Knex.QueryBuilder {
   const query = buildBroadFeatureTypeSubquery(featureTypeName, systemUserId);
 
-  return query.where('sf.submission_id', submissionId);
+  if (urnScope.submissionId !== null) {
+    query.whereRaw('?? = ?::integer', ['sf.submission_id', urnScope.submissionId]);
+  }
+  if (urnScope.submissionFeatureId !== null) {
+    query.whereRaw('?? = ?::integer', ['sf.submission_feature_id', urnScope.submissionFeatureId]);
+  }
+
+  return query;
+}
+
+/**
+ * Build a Knex subquery that returns the submission_feature_id rows matching the given expression tree among the
+ * features a policy statement's URN covers: the anchor feature type, in one submission when the URN names one, and
+ * the one feature when the URN names one. The security filter is applied for the given user.
+ *
+ * The projection of `buildExpressionTreeFeatureIdsSubquery`, limited by the URN. The submission and feature
+ * predicates sit on the anchor relation, so the expression is evaluated only for the features the URN covers.
+ *
+ * @param {string} anchorFeatureType - Result type.
+ * @param {NormalizedExpressionTree} expression - Expression tree criteria.
+ * @param {UrnScope} urnScope - The URN's id parts as stored.
+ * @param {number | null | undefined} systemUserId - Security context: a user id, `null` (anonymous, only unsecured
+ *   features), or `undefined` for no access filter.
+ * @return {Knex.QueryBuilder} Unexecuted subquery returning submission_feature_id rows.
+ */
+export function buildUrnExpressionTreeFeatureIdsSubquery(
+  anchorFeatureType: string,
+  expression: NormalizedExpressionTree,
+  urnScope: UrnScope,
+  systemUserId: number | null | undefined
+): Knex.QueryBuilder {
+  const knex = getKnex();
+  const query = buildExpressionTargetIdsQuery(anchorFeatureType, expression, knex, systemUserId);
+
+  if (urnScope.submissionId !== null) {
+    query.whereRaw('?? = ?::integer', ['anchor_sf.submission_id', urnScope.submissionId]);
+  }
+  if (urnScope.submissionFeatureId !== null) {
+    query.whereRaw('?? = ?::integer', ['anchor_sf.submission_feature_id', urnScope.submissionFeatureId]);
+  }
+
+  return query;
 }
 
 /**
@@ -278,7 +332,8 @@ export function buildExpressionTreeCountFeatureIdsSubquery(
 export const dependencies = {
   buildExpressionTreeFeatureIdsSubquery,
   buildBroadFeatureTypeSubquery,
-  buildSubmissionFeatureTypeSubquery,
+  buildUrnFeatureTypeSubquery,
+  buildUrnExpressionTreeFeatureIdsSubquery,
   buildBroadFeatureTypeCountSubquery,
   buildUnfilteredExpressionTreeFeatureIdsSubquery,
   buildExpressionTreeCountFeatureIdsSubquery
