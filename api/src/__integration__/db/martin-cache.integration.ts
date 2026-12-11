@@ -20,6 +20,7 @@ import { expect } from 'chai';
 import SQL from 'sql-template-strings';
 import { z } from 'zod';
 import { defaultPoolConfig, getAPIUserDBConnection, IDBConnection, initDBPool } from '../../database/db';
+import { getFeatureIdsMaxAgeSeconds } from '../helpers/test-martin-context-helpers';
 import { createTestFeature, createTestSubmission } from '../helpers/test-submission-helpers';
 
 const FEATURE_TYPE = 'species_observation';
@@ -237,11 +238,7 @@ describe('Martin tile cache keying (integration)', function () {
 
   it('does not cache a tile refused for an aged-out feature set', async () => {
     const tileFeatureId = await createTileFeature();
-    const ageLimit = await connection.sql(
-      SQL`SELECT extract(epoch FROM biohub.martin_feature_ids_max_age())::integer AS seconds;`,
-      z.object({ seconds: z.number() })
-    );
-    const contextId = await createCommittedContext([tileFeatureId], ageLimit.rows[0].seconds + 1);
+    const contextId = await createCommittedContext([tileFeatureId], (await getFeatureIdsMaxAgeSeconds(connection)) + 1);
 
     await connection.commit();
 

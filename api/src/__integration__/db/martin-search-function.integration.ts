@@ -26,6 +26,7 @@ import { MartinContextService } from '../../services/martin-context-service';
 import { SearchFeatureService } from '../../services/search-feature-service';
 import { SubmissionFeatureClosureService } from '../../services/submission-feature-closure-service';
 import { createAssignedFeatureProperty } from '../helpers/test-feature-property-helpers';
+import { ageFeatureSet, getFeatureIdsMaxAgeSeconds } from '../helpers/test-martin-context-helpers';
 import { addTeamMember, createTeam, secureFeature } from '../helpers/test-rbac-helpers';
 import { createTestFeature, createTestSubmission } from '../helpers/test-submission-helpers';
 
@@ -160,11 +161,7 @@ describe('Tile search function (integration)', function () {
 
     geometryProperty = spatial;
 
-    const maxAge = await connection.sql(
-      SQL`SELECT extract(epoch FROM biohub.martin_feature_ids_max_age())::integer AS seconds;`,
-      z.object({ seconds: z.number() })
-    );
-    maxAgeSeconds = maxAge.rows[0].seconds;
+    maxAgeSeconds = await getFeatureIdsMaxAgeSeconds(connection);
   });
 
   afterEach(async () => {
@@ -338,21 +335,6 @@ describe('Tile search function (integration)', function () {
   };
 
   /**
-   * Move a context's feature set build time back, so it reads as that many seconds old.
-   *
-   * @param {string} martinContextId
-   * @param {number} ageSeconds
-   * @return {*}  {Promise<void>}
-   */
-  const ageFeatureSet = async (martinContextId: string, ageSeconds: number): Promise<void> => {
-    await connection.sql(SQL`
-      UPDATE martin_context
-      SET feature_ids_built_at = now() - make_interval(secs => ${ageSeconds})
-      WHERE martin_context_id = ${martinContextId};
-    `);
-  };
-
-  /**
    * Mint a context, age its feature set past the limit and mint again, so the set reflects the fixtures as they are
    * now. Asserts the rebuild kept the context id.
    *
@@ -362,7 +344,7 @@ describe('Tile search function (integration)', function () {
   const remint = async (options: MintOptions = {}): Promise<string> => {
     const martinContextId = await mint(options);
 
-    await ageFeatureSet(martinContextId, maxAgeSeconds + 1);
+    await ageFeatureSet(connection, martinContextId, maxAgeSeconds + 1);
 
     const rebuilt = await mint(options);
 
@@ -772,7 +754,7 @@ describe('Tile search function (integration)', function () {
         }
       }
 
-      // Two features in three stay open; the rest are secured.
+      // One feature in three stays open; the other two are secured.
       const secured = featureIds.filter((_, ordinal) => ordinal % 3 !== 0);
 
       for (const featureId of secured) {
@@ -960,7 +942,11 @@ describe('Tile search function (integration)', function () {
       }
 
       for (const context of [await remint({ submissionIds: [submissionId] }), await remint()]) {
-        expect(await contextFeatureIds(context)).to.not.include(superseded);
+        const fixtureIds = (await contextFeatureIds(context)).filter((id) => id === superseded || id === successor);
+
+        expect(fixtureIds, 'the rebuilt set holds the successor in place of its predecessor').to.deep.equal([
+          successor
+        ]);
         expect(await canSee(context, successor)).to.be.true;
       }
     });
@@ -1004,7 +990,7 @@ describe('Tile search function (integration)', function () {
       const contextId = await mint();
 
       // Aged past the limit as well: an expired context is empty rather than refused.
-      await ageFeatureSet(contextId, maxAgeSeconds + 1);
+      await ageFeatureSet(connection, contextId, maxAgeSeconds + 1);
       await connection.sql(SQL`
         UPDATE martin_context SET record_end_date = now() - interval '60 seconds'
         WHERE martin_context_id = ${contextId};
@@ -1017,7 +1003,7 @@ describe('Tile search function (integration)', function () {
       await createFeatureWithPoint(TEST_LNG, TEST_LAT);
       const contextId = await mint();
 
-      await ageFeatureSet(contextId, maxAgeSeconds + 1);
+      await ageFeatureSet(connection, contextId, maxAgeSeconds + 1);
       await connection.sql(SQL`
         UPDATE feature_type SET record_end_date = now() WHERE feature_type_id = ${featureTypeId};
       `);
@@ -1043,10 +1029,10 @@ describe('Tile search function (integration)', function () {
       await createFeatureWithPoint(TEST_LNG, TEST_LAT);
       const contextId = await mint();
 
-      await ageFeatureSet(contextId, maxAgeSeconds - 1);
+      await ageFeatureSet(connection, contextId, maxAgeSeconds - 1);
       expect(await renderTile(contextId)).to.be.greaterThan(0);
 
-      await ageFeatureSet(contextId, maxAgeSeconds);
+      await ageFeatureSet(connection, contextId, maxAgeSeconds);
       await expectRefused(contextId);
     });
 
@@ -1054,7 +1040,7 @@ describe('Tile search function (integration)', function () {
       const featureId = await createFeatureWithPoint(TEST_LNG, TEST_LAT);
       const contextId = await mint();
 
-      await ageFeatureSet(contextId, maxAgeSeconds);
+      await ageFeatureSet(connection, contextId, maxAgeSeconds);
       await expectRefused(contextId);
 
       expect(await mint(), 'the re-mint resolves to the refused context').to.equal(contextId);
@@ -1073,10 +1059,14 @@ describe('Tile search function (integration)', function () {
     });
 
     it('leaves out a feature whose closure is missing (fails closed)', async () => {
+      const current = await createFeatureWithPoint(TEST_LNG, TEST_LAT);
       const featureId = await createFeatureWithPoint(TEST_LNG, TEST_LAT, false);
       const contextId = await mint();
 
-      expect(await contextFeatureIds(contextId)).to.not.include(featureId);
+      const fixtureIds = (await contextFeatureIds(contextId)).filter((id) => id === current || id === featureId);
+
+      // The current feature beside it shows the set was built over these fixtures, so the absence is the closure's.
+      expect(fixtureIds).to.deep.equal([current]);
       expect(await canSee(contextId, featureId)).to.be.false;
     });
 
