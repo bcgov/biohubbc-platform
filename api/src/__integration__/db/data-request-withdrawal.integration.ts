@@ -198,7 +198,7 @@ describe('Data request withdrawal (integration)', function () {
   // ── A deleted request's releases stay denied ─────────────────────────
 
   describe('a release decision after the request is deleted', () => {
-    it('refuses approved and pending with a 409 and leaves the release denied; denied is still accepted; the member still gets nothing', async () => {
+    it('refuses every decision with a 409 and leaves the release revoked; the member still gets nothing', async () => {
       const dataRequest = await createRequest();
       const downloadId = dataRequest.download_id;
       const releaseId = await stageRelease(dataRequest);
@@ -206,20 +206,24 @@ describe('Data request withdrawal (integration)', function () {
       expect((await memberListing(downloadId))?.download_version_id, 'listed before the delete').to.equal(releaseId);
 
       await asSystemAdmin(() => new DataRequestService(connection).deleteDataRequest(dataRequest.data_request_id));
-      expect(await storedDecision(releaseId), 'the delete denies the release').to.equal('denied');
+      expect(await storedDecision(releaseId), 'the delete revokes the approved release').to.equal('revoked');
 
       await expectHttpStatus(
         () => decide(downloadId, releaseId, 'approved'),
         409,
         'decision approved after the delete'
       );
-      expect(await storedDecision(releaseId), 'after the refused approval').to.equal('denied');
+      expect(await storedDecision(releaseId), 'after the refused approval').to.equal('revoked');
 
       await expectHttpStatus(() => decide(downloadId, releaseId, 'pending'), 409, 'decision pending after the delete');
-      expect(await storedDecision(releaseId), 'after the refused reset').to.equal('denied');
+      expect(await storedDecision(releaseId), 'after the refused reset').to.equal('revoked');
 
-      const denied = await decide(downloadId, releaseId, 'denied');
-      expect(denied).to.deep.equal({ download_version_id: releaseId, decision: 'denied' });
+      await expectHttpStatus(() => decide(downloadId, releaseId, 'denied'), 409, 'decision denied after the delete');
+      expect(await storedDecision(releaseId), 'after the refused denial').to.equal('revoked');
+
+      // A repeat of the stored decision is refused too.
+      await expectHttpStatus(() => decide(downloadId, releaseId, 'revoked'), 409, 'decision revoked after the delete');
+      expect(await storedDecision(releaseId), 'after the refused repeat').to.equal('revoked');
 
       // The member of the requesting team, a non-admin, still gets nothing.
       await expectHttpStatus(
@@ -273,7 +277,7 @@ describe('Data request withdrawal (integration)', function () {
       );
     });
 
-    it('DataRequestService.deleteDataRequest still ends the request and its policy, and denies its release', async () => {
+    it('DataRequestService.deleteDataRequest still ends the request and its policy, and revokes its approved release', async () => {
       const dataRequest = await createRequest();
       const releaseId = await stageRelease(dataRequest);
       await decide(dataRequest.download_id, releaseId, 'approved');
@@ -282,7 +286,7 @@ describe('Data request withdrawal (integration)', function () {
 
       expect(await isDataRequestActive(dataRequest.data_request_id), 'the request has ended').to.equal(false);
       expect(await isPolicyActive(dataRequest.policy_id), 'the policy has ended').to.equal(false);
-      expect(await storedDecision(releaseId)).to.equal('denied');
+      expect(await storedDecision(releaseId)).to.equal('revoked');
     });
 
     it('PolicyService.deletePolicy still deletes a policy that belongs to no data request', async () => {

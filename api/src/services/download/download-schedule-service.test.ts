@@ -186,6 +186,33 @@ describe('DownloadScheduleService', () => {
     });
   });
 
+  describe('endActiveSchedule', () => {
+    it('returns without disabling anything when there is no active schedule', async () => {
+      const findStub = sinon
+        .stub(DownloadScheduleRepository.prototype, 'findActiveScheduleByDownloadId')
+        .resolves(null);
+      const disableStub = sinon.stub(DownloadScheduleRepository.prototype, 'disableSchedule');
+
+      const service = new DownloadScheduleService(getMockDBConnection());
+      await service.endActiveSchedule(DOWNLOAD_ID);
+
+      expect(findStub).to.have.been.calledOnceWithExactly(DOWNLOAD_ID);
+      expect(disableStub).to.not.have.been.called;
+    });
+
+    it('disables the active schedule by its id when one exists', async () => {
+      sinon
+        .stub(DownloadScheduleRepository.prototype, 'findActiveScheduleByDownloadId')
+        .resolves(createMockSchedule({ download_schedule_id: 9 }));
+      const disableStub = sinon.stub(DownloadScheduleRepository.prototype, 'disableSchedule').resolves();
+
+      const service = new DownloadScheduleService(getMockDBConnection());
+      await service.endActiveSchedule(DOWNLOAD_ID);
+
+      expect(disableStub).to.have.been.calledOnceWithExactly(9);
+    });
+  });
+
   describe('runDueSchedules', () => {
     it('claims due schedules with the poll batch limit', async () => {
       const claimStub = sinon.stub(DownloadScheduleRepository.prototype, 'claimDueSchedules').resolves([]);
@@ -227,6 +254,7 @@ describe('DownloadScheduleService', () => {
         decision: 'approved',
         ticket_id: null
       });
+      sinon.stub(DownloadService.prototype, 'findDataRequestStatusByDownloadId').resolves(null);
       const authStub = sinon.stub(DownloadService.prototype, 'getAuthorizedDownload');
 
       const service = new DownloadScheduleService(getMockDBConnection());
@@ -256,7 +284,7 @@ describe('DownloadScheduleService', () => {
     const LATEST_VERSION_ID = 'dddd0000-0000-0000-0000-000000000001';
     const rerunCases: {
       name: string;
-      latest: { ticket_id: string | null; decision: 'pending' | 'approved' | 'denied' };
+      latest: { ticket_id: string | null; decision: 'pending' | 'approved' | 'denied' | 'revoked' };
       expected: [string | null, 'pending' | 'approved' | 'denied'];
     }[] = [
       {
@@ -285,6 +313,11 @@ describe('DownloadScheduleService', () => {
         expected: [TICKET_ID, 'denied']
       },
       {
+        name: 'ticketed and revoked → denied, on the ticket',
+        latest: { ticket_id: TICKET_ID, decision: 'revoked' },
+        expected: [TICKET_ID, 'denied']
+      },
+      {
         name: 'ticketed and pending → pending, on the ticket',
         latest: { ticket_id: TICKET_ID, decision: 'pending' },
         expected: [TICKET_ID, 'pending']
@@ -296,6 +329,7 @@ describe('DownloadScheduleService', () => {
         const row = { download_schedule_id: 1, download_id: 'dl-a', cron_expression: '0 2 * * *', timezone: 'UTC' };
         sinon.stub(DownloadScheduleRepository.prototype, 'claimDueSchedules').resolves([row]);
         sinon.stub(DownloadScheduleRepository.prototype, 'markRun').resolves();
+        sinon.stub(DownloadService.prototype, 'findDataRequestStatusByDownloadId').resolves(null);
         const latestStub = sinon
           .stub(DownloadService.prototype, 'findLatestDownloadVersion')
           .resolves({ download_version_id: LATEST_VERSION_ID, ...rerunCase.latest });
@@ -313,6 +347,7 @@ describe('DownloadScheduleService', () => {
       const rowB = { download_schedule_id: 2, download_id: 'dl-b', cron_expression: '0 2 * * *', timezone: 'UTC' };
       sinon.stub(DownloadScheduleRepository.prototype, 'claimDueSchedules').resolves([rowA, rowB]);
       const markRunStub = sinon.stub(DownloadScheduleRepository.prototype, 'markRun').resolves();
+      sinon.stub(DownloadService.prototype, 'findDataRequestStatusByDownloadId').resolves(null);
       sinon
         .stub(DownloadService.prototype, 'findLatestDownloadVersion')
         .withArgs('dl-a')
@@ -328,6 +363,32 @@ describe('DownloadScheduleService', () => {
       await new DownloadScheduleService(getMockDBConnection()).runDueSchedules();
 
       expect(markRunStub).to.have.been.calledTwice;
+      expect(rerunStub).to.have.been.calledOnceWithExactly('dl-b', null, 'approved');
+    });
+
+    it('skips a download of a denied data request, still advancing its schedule, and carries on to the next', async () => {
+      // Verifies: a denied request's due schedule is marked run and creates no version, whatever
+      // its newest version says, and the skip does not stop the rest of the batch.
+      const rowA = { download_schedule_id: 1, download_id: 'dl-a', cron_expression: '0 2 * * *', timezone: 'UTC' };
+      const rowB = { download_schedule_id: 2, download_id: 'dl-b', cron_expression: '0 2 * * *', timezone: 'UTC' };
+      sinon.stub(DownloadScheduleRepository.prototype, 'claimDueSchedules').resolves([rowA, rowB]);
+      const markRunStub = sinon.stub(DownloadScheduleRepository.prototype, 'markRun').resolves();
+      const statusStub = sinon.stub(DownloadService.prototype, 'findDataRequestStatusByDownloadId');
+      statusStub.withArgs('dl-a').resolves('denied');
+      // Only a denied request is skipped: a reviewed one still reruns.
+      statusStub.withArgs('dl-b').resolves('reviewed');
+      sinon.stub(DownloadService.prototype, 'findLatestDownloadVersion').resolves({
+        download_version_id: 'dddd0000-0000-0000-0000-000000000001',
+        decision: 'approved',
+        ticket_id: null
+      });
+      const rerunStub = sinon.stub(DownloadService.prototype, 'rerunDownload').resolves(createMockDownloadVersion());
+
+      await new DownloadScheduleService(getMockDBConnection()).runDueSchedules();
+
+      expect(markRunStub).to.have.been.calledTwice;
+      expect(markRunStub.firstCall.args[0]).to.equal(1);
+      expect(markRunStub.firstCall).to.have.been.calledBefore(statusStub.firstCall);
       expect(rerunStub).to.have.been.calledOnceWithExactly('dl-b', null, 'approved');
     });
   });

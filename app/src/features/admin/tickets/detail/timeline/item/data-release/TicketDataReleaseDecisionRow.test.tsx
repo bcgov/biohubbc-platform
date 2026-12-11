@@ -79,7 +79,8 @@ describe('TicketDataReleaseDecisionRow', () => {
 
   it.each([
     ['approved', 'Approved', 'MuiButton-colorSuccess'],
-    ['denied', 'Denied', 'MuiButton-colorError']
+    ['denied', 'Denied', 'MuiButton-colorError'],
+    ['revoked', 'Revoked', 'MuiButton-colorError']
   ] as const)('shows a %s release as one button that resets the decision', async (decision, label, colorClass) => {
     const user = userEvent.setup();
     const decided = { ...downloadVersion, decision };

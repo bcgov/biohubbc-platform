@@ -15,6 +15,7 @@ import { DownloadStatusEnum } from '../../models/download-status';
 import {
   DownloadVersionDecision,
   DownloadVersionDecisionResult,
+  DownloadVersionDecisionTransition,
   DownloadVersionFeature,
   DownloadVersionRecord,
   DownloadVersionReviewRecord,
@@ -23,6 +24,7 @@ import {
 } from '../../models/download-version';
 import { DownloadVersionExportListRow } from '../../models/download-version-export';
 import { ExpressionTree } from '../../models/expression-tree';
+import { PolicyStatus } from '../../models/policy';
 import { publishProcessDownloadJob } from '../../queue/publisher';
 import { DownloadRepository } from '../../repositories/download/download-repository';
 import { DownloadVersionExportRepository } from '../../repositories/download/download-version-export-repository';
@@ -46,6 +48,27 @@ export interface CreateDownloadRequestPayload {
   expression: ExpressionTree | null;
   requestedBy: number | null;
 }
+
+/**
+ * The decisions each release decision may be reached from. A decision is not listed for itself: a
+ * repeat of the stored decision is answered before this is read.
+ */
+const DOWNLOAD_VERSION_DECISION_REACHABLE_FROM: Record<DownloadVersionDecision, DownloadVersionDecision[]> = {
+  pending: ['approved', 'denied', 'revoked'],
+  approved: ['pending'],
+  denied: ['pending'],
+  revoked: ['approved']
+};
+
+/**
+ * What withdrawing a download's versions does to each decision: a version the team could download
+ * is revoked, and one still awaiting review is denied. Denied and revoked versions are not named,
+ * so they keep their decisions.
+ */
+const DOWNLOAD_VERSION_WITHDRAWAL_TRANSITIONS: DownloadVersionDecisionTransition[] = [
+  { from_decision: 'approved', to_decision: 'revoked' },
+  { from_decision: 'pending', to_decision: 'denied' }
+];
 
 /**
  * Result of creating a download request.
@@ -356,6 +379,21 @@ export class DownloadService extends DBService {
   }
 
   /**
+   * Find the status of the data request that owns a download.
+   *
+   * The scheduler reads it to skip a denied request's download. Null when no active data request
+   * owns the download (self-serve, or its request is deleted).
+   *
+   * @param {string} downloadId - The download ID.
+   * @return {Promise<PolicyStatus | null>} The owning data request's status, or null when the
+   *   download has no active data request.
+   * @memberof DownloadService
+   */
+  async findDataRequestStatusByDownloadId(downloadId: string): Promise<PolicyStatus | null> {
+    return this.downloadRepository.findDataRequestStatusByDownloadId(downloadId);
+  }
+
+  /**
    * Find the download versions linked to a ticket (its data releases), oldest first, each with
    * its stored per-type feature counts.
    *
@@ -373,7 +411,7 @@ export class DownloadService extends DBService {
   /**
    * Get one version belonging to a download.
    *
-   * A version that is not approved (pending or denied) is returned to a system admin only; for
+   * A version that is not approved (pending, denied or revoked) is returned to a system admin only; for
    * anyone else it is not found. The features, feature types and export reads go through this
    * method and inherit the rule.
    *
@@ -399,6 +437,36 @@ export class DownloadService extends DBService {
   }
 
   /**
+   * Validate a release decision move against an allowed current-decision set.
+   *
+   * Pure business-rule assertion; no I/O.
+   *
+   * @param {string} downloadVersionId - The download version ID (for error context).
+   * @param {DownloadVersionDecision} currentDecision - The version's stored decision.
+   * @param {DownloadVersionDecision} nextDecision - The decision being moved to.
+   * @param {DownloadVersionDecision[]} allowedCurrentDecisions - Decisions from which `nextDecision` is reachable.
+   * @return {void}
+   * @throws {ApiConflictError} if `currentDecision` is not in `allowedCurrentDecisions`.
+   * @memberof DownloadService
+   */
+  private assertDownloadVersionDecisionTransition(
+    downloadVersionId: string,
+    currentDecision: DownloadVersionDecision,
+    nextDecision: DownloadVersionDecision,
+    allowedCurrentDecisions: DownloadVersionDecision[]
+  ): void {
+    if (!allowedCurrentDecisions.includes(currentDecision)) {
+      throw new ApiConflictError(
+        `This release is ${currentDecision}. It cannot be set to ${nextDecision}. Reload the page to see its current decision.`,
+        [
+          'DownloadService->updateDownloadVersionDecision',
+          { downloadVersionId, currentDecision, nextDecision, allowedCurrentDecisions }
+        ]
+      );
+    }
+  }
+
+  /**
    * Record a system admin's review decision on a version of a download.
    *
    * The version row is locked first, so two concurrent decisions are applied one after the other.
@@ -406,12 +474,24 @@ export class DownloadService extends DBService {
    * who the version is returned to: it starts no build and writes no other column, and it applies
    * to any version, with or without a ticket.
    *
-   * A version of a deleted data request's download stays denied: deleting the request withdrew its
-   * releases, so only `denied` is accepted for it.
+   * Only these moves are accepted: `approved` or `denied` from `pending`; `revoked` from `approved`;
+   * and `pending` from `approved`, `denied` or `revoked`. Any other move is refused, so an approved
+   * version is never turned straight to denied and a denied or revoked one is approved only after
+   * a reset to pending.
+   *
+   * No decision is accepted for a version of a deleted data request's download, a repeat of the
+   * stored one included: deleting the request withdrew its releases for good.
+   *
+   * A version is approved only while its data request is approved: on a requested, reviewed or
+   * denied request the approval is refused, and the request is approved first. A download with no
+   * active data request (self-serve) has no such check. The other decisions are accepted whatever
+   * the request's status. The status is read without a lock on the request, so a request that
+   * leaves `approved` after the read does not undo the approval; a denial does, because it waits
+   * for this version's row lock and then revokes it.
    *
    * A version is approved only once its build is `ready` (or `downloaded`), so the decision is made
    * on a stored feature set whose counts the admin can see. Until then its contents are not fixed:
-   * a release is built from its policy as it reads when the job runs. `denied` and `pending` are
+   * a release is built from its policy as it reads when the job runs. The other decisions are
    * accepted at any build status.
    *
    * Does not enforce authorization — the route admits system administrators only.
@@ -422,8 +502,9 @@ export class DownloadService extends DBService {
    * @return {Promise<DownloadVersionDecisionResult>} The version id and its stored decision.
    * @throws {ApiNotFoundError} When the download version does not exist.
    * @throws {HTTP404} When the download version does not belong to the parent download.
-   * @throws {ApiConflictError} When the decision is not `denied` and the download belongs to a deleted data request,
-   *   or when the decision is `approved` and the version's build is not ready.
+   * @throws {ApiConflictError} When the download belongs to a deleted data request, when the decision is not
+   *   reachable from the stored one, or when the decision is `approved` and the download's data request is
+   *   not approved or the version's build is not ready.
    * @memberof DownloadService
    */
   async updateDownloadVersionDecision(
@@ -438,7 +519,7 @@ export class DownloadService extends DBService {
     }
 
     // Read after the version lock: a decision that waited behind a request's delete sees the deleted request.
-    if (decision !== 'denied' && (await this.downloadRepository.isDownloadOfDeletedDataRequest(downloadId))) {
+    if (await this.downloadRepository.isDownloadOfDeletedDataRequest(downloadId)) {
       throw new ApiConflictError('This release belongs to a deleted data request. Its decision cannot be changed.', [
         'DownloadService->updateDownloadVersionDecision',
         { downloadId, downloadVersionId }
@@ -447,6 +528,26 @@ export class DownloadService extends DBService {
 
     if (version.decision === decision) {
       return { download_version_id: version.download_version_id, decision: version.decision };
+    }
+
+    this.assertDownloadVersionDecisionTransition(
+      downloadVersionId,
+      version.decision,
+      decision,
+      DOWNLOAD_VERSION_DECISION_REACHABLE_FROM[decision]
+    );
+
+    // Read after the version lock: an approval of a pending version that waited behind a request's denial
+    // finds the version denied and is refused above; this read refuses one whose request is not approved.
+    if (decision === 'approved') {
+      const dataRequestStatus = await this.downloadRepository.findDataRequestStatusByDownloadId(downloadId);
+
+      if (dataRequestStatus !== null && dataRequestStatus !== 'approved') {
+        throw new ApiConflictError(
+          `This release's data request is ${dataRequestStatus}. Approve the data request before approving its release.`,
+          ['DownloadService->updateDownloadVersionDecision', { downloadId, downloadVersionId, dataRequestStatus }]
+        );
+      }
     }
 
     if (decision === 'approved' && version.status !== 'ready' && version.status !== 'downloaded') {
@@ -460,9 +561,11 @@ export class DownloadService extends DBService {
   }
 
   /**
-   * Set every active version of a download to denied, already denied ones included, so nothing of
-   * it is returned to anyone but a system admin and the write waits on any decision in flight on
-   * any version.
+   * Withdraw every active version of a download: an approved version becomes revoked and a pending
+   * one denied, so nothing of it is returned to anyone but a system admin. Denied and revoked
+   * versions keep their decisions and are not written. The repository locks every active version,
+   * those included, so the write waits on any decision in flight on any version and acts on the
+   * decision that committed.
    *
    * Does not enforce authorization.
    *
@@ -470,8 +573,11 @@ export class DownloadService extends DBService {
    * @return {Promise<void>}
    * @memberof DownloadService
    */
-  async denyDownloadVersions(downloadId: string): Promise<void> {
-    return this.downloadVersionRepository.denyDownloadVersions(downloadId);
+  async withdrawDownloadVersions(downloadId: string): Promise<void> {
+    return this.downloadVersionRepository.updateDownloadVersionDecisions(
+      downloadId,
+      DOWNLOAD_VERSION_WITHDRAWAL_TRANSITIONS
+    );
   }
 
   /**

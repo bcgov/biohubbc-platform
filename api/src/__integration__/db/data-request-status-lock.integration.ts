@@ -8,7 +8,17 @@
 // act on what it committed.
 //
 // A delete must also wait for a decision in flight on any release of the request, not only the
-// newest, and deny that release again: its update writes every version of the download.
+// newest, and deny that release again: its update locks every version of the download, including
+// the denied and revoked ones it would not write.
+//
+// A denial locks every version of the download too. It must wait for a decision in flight on a
+// release and act on what that decision committed: revoke a release it approved, and deny again a
+// denied release it reset to pending. A decision that comes behind a denial must wait for it and
+// then be refused, so no approved or pending release is left on a denied request.
+//
+// A delete must also wait for a scheduler tick in flight on the download's schedule and deny the
+// release that tick added: it ends the schedule, whose row the tick holds, before it withdraws the
+// releases.
 //
 // The lock is only observable across sessions, so the ticket and its reviewed request are
 // COMMITTED and torn down explicitly, as are the rows the two sessions commit.
@@ -23,9 +33,12 @@ import SQL from 'sql-template-strings';
 import { defaultPoolConfig, getAPIUserDBConnection, IDBConnection, initDBPool } from '../../database/db';
 import { ensureHTTPError } from '../../errors/http-error';
 import { DataRequest } from '../../models/data-request';
+import { DownloadScheduleDueRecord } from '../../models/download-schedule';
+import { DownloadScheduleRepository } from '../../repositories/download/download-schedule-repository';
 import { PolicyService } from '../../services/access-policy/policy-service';
 import { SecurityScopeService } from '../../services/access-policy/security-scope-service';
 import { DataRequestService } from '../../services/data-request-service';
+import { DownloadScheduleService } from '../../services/download/download-schedule-service';
 import { DownloadService } from '../../services/download/download-service';
 import { TagRuleEvaluationService } from '../../services/tag-rule-evaluation-service';
 import { TicketService } from '../../services/ticket-service';
@@ -109,6 +122,7 @@ describe('Data request status lock (integration)', function () {
     try {
       await cleanupConnection.open();
       await cleanupConnection.sql(SQL`DELETE FROM download_version WHERE download_id = ${dataRequest.download_id};`);
+      await cleanupConnection.sql(SQL`DELETE FROM download_schedule WHERE download_id = ${dataRequest.download_id};`);
       await cleanupConnection.sql(
         SQL`DELETE FROM data_request WHERE data_request_id = ${dataRequest.data_request_id};`
       );
@@ -143,6 +157,28 @@ describe('Data request status lock (integration)', function () {
       return result.rows;
     } finally {
       readConnection.release();
+    }
+  }
+
+  /** Approve the request and stand in for its release's finished build, committed. Returns the release's id. */
+  async function commitBuiltRelease(): Promise<string> {
+    const setupConnection = getAPIUserDBConnection();
+
+    try {
+      await setupConnection.open();
+      await new DataRequestService(setupConnection).updateDataRequestStatus(dataRequest.data_request_id, 'approved');
+      const staged = await setupConnection.sql(SQL`
+        SELECT download_version_id FROM download_version WHERE download_id = ${dataRequest.download_id};
+      `);
+      expect(staged.rows, 'the release').to.have.length(1);
+      // No worker runs here. Stand in for the finished build: a release is approved only once it is ready.
+      await setupConnection.sql(SQL`
+        UPDATE download_version SET status = 'ready' WHERE download_version_id = ${staged.rows[0].download_version_id};
+      `);
+      await setupConnection.commit();
+      return staged.rows[0].download_version_id;
+    } finally {
+      setupConnection.release();
     }
   }
 
@@ -274,13 +310,13 @@ describe('Data request status lock (integration)', function () {
       { decision: 'pending', ticket_id: ticketId }
     ]);
 
-    // The older release is approved; the decision is not yet committed.
+    // The older release is reset to pending; the decision is not yet committed.
     const decided = await new DownloadService(firstConnection).updateDownloadVersionDecision(
       dataRequest.download_id,
       olderVersionId,
-      'approved'
+      'pending'
     );
-    expect(decided.decision).to.equal('approved');
+    expect(decided.decision).to.equal('pending');
 
     let deleteSettled = false;
     const deletion = new DataRequestService(secondConnection)
@@ -296,10 +332,249 @@ describe('Data request status lock (integration)', function () {
     await deletion;
     await secondConnection.commit();
 
-    // The decision committed `approved`, and the delete that waited for it denied the release again.
+    // The decision committed `pending`, and the delete that waited for it denied the release again.
     expect(await committedVersions()).to.deep.equal([
       { decision: 'denied', ticket_id: ticketId },
       { decision: 'denied', ticket_id: ticketId }
     ]);
+  });
+
+  it('a denial waits for an approval decision in flight on a release and revokes it: no approved release is left on the denied request', async () => {
+    const releaseId = await commitBuiltRelease();
+
+    // The release is approved; the decision is not yet committed.
+    const decided = await new DownloadService(firstConnection).updateDownloadVersionDecision(
+      dataRequest.download_id,
+      releaseId,
+      'approved'
+    );
+    expect(decided.decision).to.equal('approved');
+
+    let denialSettled = false;
+    const denial = new DataRequestService(secondConnection)
+      .updateDataRequestStatus(dataRequest.data_request_id, 'denied')
+      .finally(() => {
+        denialSettled = true;
+      });
+
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    expect(denialSettled, 'the denial waits on the version row the decision holds').to.be.false;
+
+    await firstConnection.commit();
+    const denied = await denial;
+    await secondConnection.commit();
+
+    // The decision committed `approved`, and the denial that waited for it revoked the release.
+    expect(denied.status).to.equal('denied');
+    expect(await committedVersions()).to.deep.equal([{ decision: 'revoked', ticket_id: ticketId }]);
+  });
+
+  it('a denial waits for a reset in flight on a denied release and denies it again: no pending release is left on the denied request', async () => {
+    const releaseId = await commitBuiltRelease();
+
+    // The release is denied, committed: a decision the denial's moves do not name.
+    const setupConnection = getAPIUserDBConnection();
+
+    try {
+      await setupConnection.open();
+      await new DownloadService(setupConnection).updateDownloadVersionDecision(
+        dataRequest.download_id,
+        releaseId,
+        'denied'
+      );
+      await setupConnection.commit();
+    } finally {
+      setupConnection.release();
+    }
+
+    expect(await committedVersions()).to.deep.equal([{ decision: 'denied', ticket_id: ticketId }]);
+
+    // The release is reset to pending; the decision is not yet committed.
+    const decided = await new DownloadService(firstConnection).updateDownloadVersionDecision(
+      dataRequest.download_id,
+      releaseId,
+      'pending'
+    );
+    expect(decided.decision).to.equal('pending');
+
+    let denialSettled = false;
+    const denial = new DataRequestService(secondConnection)
+      .updateDataRequestStatus(dataRequest.data_request_id, 'denied')
+      .finally(() => {
+        denialSettled = true;
+      });
+
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    expect(denialSettled, 'the denial waits on the denied version row the reset holds').to.be.false;
+
+    await firstConnection.commit();
+    const denied = await denial;
+    await secondConnection.commit();
+
+    // The reset committed `pending`, and the denial that waited for it denied the release again.
+    expect(denied.status).to.equal('denied');
+    expect(await committedVersions()).to.deep.equal([{ decision: 'denied', ticket_id: ticketId }]);
+  });
+
+  it('a decision waits for a denial in flight and is refused: the release ends denied', async () => {
+    const releaseId = await commitBuiltRelease();
+
+    // The request is denied and its pending release with it; the denial is not yet committed.
+    await new DataRequestService(firstConnection).updateDataRequestStatus(dataRequest.data_request_id, 'denied');
+
+    let decisionSettled = false;
+    let decisionError: unknown;
+    const decision = new DownloadService(secondConnection)
+      .updateDownloadVersionDecision(dataRequest.download_id, releaseId, 'approved')
+      .catch((error: unknown) => {
+        decisionError = error;
+      })
+      .finally(() => {
+        decisionSettled = true;
+      });
+
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    expect(decisionSettled, 'the decision waits on the version row the denial holds').to.be.false;
+
+    await firstConnection.commit();
+    await decision;
+    await secondConnection.rollback();
+
+    // After the denial commits the decision reads the release as denied, so `approved` is not a move it accepts.
+    expect(decisionError, 'the decision should be refused').to.not.be.undefined;
+    expect(ensureHTTPError(decisionError).status).to.equal(409);
+    expect(await committedVersions()).to.deep.equal([{ decision: 'denied', ticket_id: ticketId }]);
+  });
+
+  /**
+   * Commit an approved release and a due schedule on the request's download, then run a scheduler
+   * tick on the first connection and leave it uncommitted. The request stays approved. The tick
+   * holds the schedule's row lock and has added a pending release only it can see.
+   */
+  async function runUncommittedTickAfterApprovedRelease(): Promise<void> {
+    const releaseId = await commitBuiltRelease();
+
+    const setupConnection = getAPIUserDBConnection();
+
+    try {
+      await setupConnection.open();
+      await new DownloadService(setupConnection).updateDownloadVersionDecision(
+        dataRequest.download_id,
+        releaseId,
+        'approved'
+      );
+      await new DownloadScheduleService(setupConnection).upsertSchedule(dataRequest.download_id, {
+        cron_expression: '0 2 * * *'
+      });
+      // Direct SQL: the next run date is moved into the past, relative to the database's own now().
+      const due = await setupConnection.sql(SQL`
+        UPDATE download_schedule
+        SET next_run_date = now() - interval '1 hour'
+        WHERE download_id = ${dataRequest.download_id} AND record_end_date IS NULL;
+      `);
+      expect(due.rowCount, 'active download_schedule row').to.equal(1);
+      await setupConnection.commit();
+    } finally {
+      setupConnection.release();
+    }
+
+    // This tick is committed, so its claim is narrowed to this download: the real claim would run
+    // every due schedule in the database. It takes the same row lock, held until the tick commits.
+    sinon.stub(DownloadScheduleRepository.prototype, 'claimDueSchedules').callsFake(async () => {
+      const claimed = await firstConnection.sql(
+        SQL`
+          SELECT download_schedule_id, download_id, cron_expression, timezone
+          FROM download_schedule
+          WHERE download_id = ${dataRequest.download_id}
+            AND next_run_date <= now()
+            AND record_end_date IS NULL
+          FOR UPDATE SKIP LOCKED;
+        `,
+        DownloadScheduleDueRecord
+      );
+      return claimed.rows;
+    });
+
+    // The tick claims the schedule and adds a release; it is not yet committed. The newest release is
+    // approved on a ticket, so the one the tick adds is pending.
+    await new DownloadScheduleService(firstConnection).runDueSchedules();
+    const ticked = await firstConnection.sql(SQL`
+      SELECT decision FROM download_version WHERE download_id = ${dataRequest.download_id};
+    `);
+    expect(
+      ticked.rows.map((row) => row.decision),
+      'the releases as the tick sees them'
+    ).to.have.members(['approved', 'pending']);
+  }
+
+  /** The number of active schedules on the request's download, read in a session of its own. */
+  async function committedActiveScheduleCount(): Promise<number> {
+    const readConnection = getAPIUserDBConnection();
+
+    try {
+      await readConnection.open();
+      const activeSchedules = await readConnection.sql(SQL`
+        SELECT download_schedule_id
+        FROM download_schedule
+        WHERE download_id = ${dataRequest.download_id} AND record_end_date IS NULL;
+      `);
+      await readConnection.commit();
+      return activeSchedules.rows.length;
+    } finally {
+      readConnection.release();
+    }
+  }
+
+  it('a denial waits for a scheduler tick in flight on the schedule and denies the release it added: no pending release is left on the denied request, and the schedule is kept', async () => {
+    await runUncommittedTickAfterApprovedRelease();
+
+    let denialSettled = false;
+    const denial = new DataRequestService(secondConnection)
+      .updateDataRequestStatus(dataRequest.data_request_id, 'denied')
+      .finally(() => {
+        denialSettled = true;
+      });
+
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    expect(denialSettled, 'the denial waits on the schedule row the tick holds').to.be.false;
+
+    await firstConnection.commit();
+    await denial;
+    await secondConnection.commit();
+
+    // The tick committed a pending release, and the denial that waited for it denied that release
+    // and revoked the approved one.
+    expect(await committedVersions(), 'the release the tick added is denied, not pending').to.have.deep.members([
+      { decision: 'revoked', ticket_id: ticketId },
+      { decision: 'denied', ticket_id: ticketId }
+    ]);
+    expect(await committedActiveScheduleCount(), 'active schedules after the denial').to.equal(1);
+  });
+
+  it('a delete waits for a scheduler tick in flight on the schedule and denies the release it added: no pending release is left on the deleted request', async () => {
+    await runUncommittedTickAfterApprovedRelease();
+
+    let deleteSettled = false;
+    const deletion = new DataRequestService(secondConnection)
+      .deleteDataRequest(dataRequest.data_request_id)
+      .finally(() => {
+        deleteSettled = true;
+      });
+
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    expect(deleteSettled, 'the delete waits on the schedule row the tick holds').to.be.false;
+
+    await firstConnection.commit();
+    await deletion;
+    await secondConnection.commit();
+
+    // The tick committed a pending release, and the delete that waited for it denied that release
+    // and revoked the approved one.
+    expect(await committedVersions(), 'the release the tick added is denied, not pending').to.have.deep.members([
+      { decision: 'revoked', ticket_id: ticketId },
+      { decision: 'denied', ticket_id: ticketId }
+    ]);
+
+    expect(await committedActiveScheduleCount(), 'active schedules after the delete').to.equal(0);
   });
 });

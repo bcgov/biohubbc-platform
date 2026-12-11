@@ -492,6 +492,38 @@ describe('DownloadRepository', () => {
     });
   });
 
+  describe('findDataRequestStatusByDownloadId', () => {
+    const downloadId = 'aaaa0000-0000-0000-0000-000000000001';
+
+    it('returns the status of the active data request that owns the download, read from its policy', async () => {
+      const sqlStub = sinon.stub().resolves(mockQueryResult([{ status: 'reviewed' }], 1));
+      const repo = new DownloadRepository(getMockDBConnection({ sql: sqlStub }));
+
+      const result = await repo.findDataRequestStatusByDownloadId(downloadId);
+
+      expect(result).to.equal('reviewed');
+      const sqlText: string = sqlStub.firstCall.args[0].text.replace(/\s+/g, ' ');
+      expect(sqlText).to.include('SELECT p.status FROM data_request dr');
+      expect(sqlText).to.include('JOIN download d ON d.download_id = dr.download_id');
+      expect(sqlText).to.include('JOIN policy p ON p.policy_id = d.policy_id');
+      expect(sqlText).to.include('dr.download_id = $1');
+      expect(sqlText).to.include('dr.record_end_date IS NULL');
+      expect(sqlText).to.include('d.record_end_date IS NULL');
+      expect(sqlText).to.include('p.record_end_date IS NULL');
+      // The status is returned, not judged: no status appears in the statement.
+      expect(sqlText).not.to.include("'denied'");
+      expect(sqlText).not.to.include("'approved'");
+      expect(sqlStub.firstCall.args[0].values).to.eql([downloadId]);
+    });
+
+    it('returns null when no active data request owns the download', async () => {
+      const sqlStub = sinon.stub().resolves(mockQueryResult([], 0));
+      const repo = new DownloadRepository(getMockDBConnection({ sql: sqlStub }));
+
+      expect(await repo.findDataRequestStatusByDownloadId(downloadId)).to.be.null;
+    });
+  });
+
   describe('streamFeatureBaseByFeatureIds', () => {
     const DOWNLOAD_ID = 'dddd0000-0000-0000-0000-000000000001';
     const FEATURE_IDS = Buffer.from('feature-type-bitmap');

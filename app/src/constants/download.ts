@@ -56,18 +56,21 @@ export const DOWNLOAD_TABLE_STATUS_CHIP_COLORS: Record<
 export const DOWNLOAD_VERSION_DECISION_LABELS: Record<DownloadVersionDecision, string> = {
   pending: 'Pending review',
   approved: 'Approved',
-  denied: 'Denied'
+  denied: 'Denied',
+  revoked: 'Revoked'
 };
 
 export const DOWNLOAD_VERSION_DECISION_BUTTON_COLORS: Record<DownloadVersionDecision, 'primary' | 'success' | 'error'> =
   {
     pending: 'primary',
     approved: 'success',
-    denied: 'error'
+    denied: 'error',
+    revoked: 'error'
   };
 
 export const DOWNLOAD_VERSION_DECISION_CHIP_COLORS: Record<DownloadVersionDecision, ChipProps['color']> = {
   pending: 'default',
   approved: 'success',
-  denied: 'error'
+  denied: 'error',
+  revoked: 'error'
 };

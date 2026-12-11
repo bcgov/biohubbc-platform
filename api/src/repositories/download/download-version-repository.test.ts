@@ -6,7 +6,7 @@ import { getMockDBConnection, mockQueryResult } from '../../__mocks__/db';
 import { createMockDownloadVersion, createMockDownloadVersionStatusRecord } from '../../__mocks__/download';
 import { ApiExecuteSQLError, ApiNotFoundError } from '../../errors/api-error';
 import { DownloadStatusEnum } from '../../models/download-status';
-import { DownloadVersionFeature } from '../../models/download-version';
+import { DownloadVersionDecisionTransition, DownloadVersionFeature } from '../../models/download-version';
 import { DownloadVersionRepository } from './download-version-repository';
 
 chai.use(sinonChai);
@@ -354,33 +354,51 @@ describe('DownloadVersionRepository', () => {
     });
   });
 
-  describe('denyDownloadVersions', () => {
-    it('denies every active version of the download, an already denied one included, writing only the decision', async () => {
-      const DOWNLOAD_ID = 'aaaa0000-0000-0000-0000-000000000001';
+  describe('updateDownloadVersionDecisions', () => {
+    const DOWNLOAD_ID = 'aaaa0000-0000-0000-0000-000000000001';
+    const transitions: DownloadVersionDecisionTransition[] = [
+      { from_decision: 'approved', to_decision: 'revoked' },
+      { from_decision: 'pending', to_decision: 'denied' }
+    ];
+
+    it('locks every active version of the download and writes only the ones a move names', async () => {
+      // Verifies: the lock read is not filtered by decision, and the write is an inner join on the moves
       const sqlStub = sinon.stub().resolves(mockQueryResult([], 2));
       const repo = new DownloadVersionRepository(getMockDBConnection({ sql: sqlStub }));
 
-      await repo.denyDownloadVersions(DOWNLOAD_ID);
+      await repo.updateDownloadVersionDecisions(DOWNLOAD_ID, transitions);
 
       expect(sqlStub).to.have.been.calledOnce;
 
-      const sqlText: string = sqlStub.firstCall.args[0].text;
-      expect(sqlText).to.include('UPDATE download_version');
-      const setClause = sqlText.slice(sqlText.indexOf('SET'), sqlText.indexOf('WHERE'));
-      expect(setClause.replace(/\s+/g, ' ').trim()).to.equal("SET decision = 'denied'");
-      const whereClause = sqlText.slice(sqlText.indexOf('WHERE')).replace(/\s+/g, ' ');
-      expect(whereClause).to.include('download_id = $1');
-      expect(whereClause).to.include('record_end_date IS NULL');
-      // Every version is written, so the update waits on a decision in flight on any of them.
-      expect(whereClause).not.to.include('decision');
-      expect(sqlStub.firstCall.args[0].values).to.eql([DOWNLOAD_ID]);
+      const sqlText: string = sqlStub.firstCall.args[0].text.replace(/\s+/g, ' ');
+      const lockRead = sqlText.slice(
+        sqlText.indexOf('WITH locked AS ('),
+        sqlText.indexOf('UPDATE download_version dv')
+      );
+      const write = sqlText.slice(sqlText.indexOf('UPDATE download_version dv'));
+
+      // Every active version is locked, whatever its decision, so the statement waits on a decision in flight on any of them.
+      expect(lockRead).to.include('SELECT download_version_id, decision FROM download_version');
+      expect(lockRead).to.include('WHERE download_id = $1 AND record_end_date IS NULL');
+      expect(lockRead).to.include('ORDER BY download_version_id FOR NO KEY UPDATE )');
+      expect(lockRead).not.to.include('jsonb_to_recordset');
+
+      // Only a version whose locked decision a move names is written, and only its decision.
+      expect(write).to.include('SET decision = t.to_decision::download_version_decision FROM locked l');
+      expect(write).to.include(
+        'JOIN jsonb_to_recordset($2::jsonb) AS t(from_decision text, to_decision text) ON t.from_decision = l.decision::text'
+      );
+      expect(write).to.include('WHERE dv.download_version_id = l.download_version_id');
+      expect(write).not.to.include('LEFT JOIN');
+      expect(write).not.to.include('COALESCE');
+      expect(sqlStub.firstCall.args[0].values).to.eql([DOWNLOAD_ID, JSON.stringify(transitions)]);
     });
 
-    it('is not an error when the download has no version to deny', async () => {
+    it('is not an error when the download has no version', async () => {
       const sqlStub = sinon.stub().resolves(mockQueryResult([], 0));
       const repo = new DownloadVersionRepository(getMockDBConnection({ sql: sqlStub }));
 
-      await repo.denyDownloadVersions('aaaa0000-0000-0000-0000-000000000001');
+      await repo.updateDownloadVersionDecisions(DOWNLOAD_ID, transitions);
 
       expect(sqlStub).to.have.been.calledOnce;
     });

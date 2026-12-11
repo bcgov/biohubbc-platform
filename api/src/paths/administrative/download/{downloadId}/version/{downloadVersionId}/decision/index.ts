@@ -27,7 +27,7 @@ export const PATCH: Operation = [
 
 PATCH.apiDoc = {
   description:
-    'Record the review decision on a download version: approved, denied, or pending to clear a prior decision. Only approved versions are returned to users who are not system administrators. The decision does not start, stop or rerun the build of the version. A version can be approved only once its build is ready; until then approved answers 409, and denied and pending are still accepted. Only system administrators may perform this action.',
+    'Record the review decision on a download version: approved, denied, revoked, or pending to clear a prior decision. Only approved versions are returned to users who are not system administrators. The decision does not start, stop or rerun the build of the version. Only these moves are accepted: approved or denied from pending; revoked from approved; pending from approved, denied or revoked. Any other move answers 409; a repeat of the stored decision succeeds and changes nothing. A version can be approved only once its build is ready, and only while its data request, if it has one, is approved; otherwise approved answers 409. Every decision answers 409 for a version of a deleted data request. Only system administrators may perform this action.',
   tags: ['admin'],
   security: [{ Bearer: [] }],
   parameters: [

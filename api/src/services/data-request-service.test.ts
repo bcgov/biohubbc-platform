@@ -23,6 +23,7 @@ import { TeamPolicyService } from './access-policy/team-policy-service';
 import { TeamService } from './access-policy/team-service';
 import { CodeService } from './code-service';
 import { DataRequestService } from './data-request-service';
+import { DownloadScheduleService } from './download/download-schedule-service';
 import { DownloadService } from './download/download-service';
 import { ExpressionTreeService } from './expression-tree-service';
 import { TagRuleEvaluationService } from './tag-rule-evaluation-service';
@@ -1175,7 +1176,9 @@ describe('DataRequestService', () => {
       // A request approved before requests were fulfilled through downloads: its policy is linked to two teams.
       getTeamsStub: sinon.stub(TeamPolicyService.prototype, 'getTeamsByPolicyId').resolves(linkedTeams),
       deleteTeamPolicyStub: sinon.stub(TeamPolicyService.prototype, 'deleteTeamPolicy').resolves(),
-      rerunStub: sinon.stub(DownloadService.prototype, 'rerunDownload').resolves(versionRecord)
+      rerunStub: sinon.stub(DownloadService.prototype, 'rerunDownload').resolves(versionRecord),
+      lockScheduleStub: sinon.stub(DownloadScheduleService.prototype, 'lockActiveSchedule').resolves(),
+      withdrawStub: sinon.stub(DownloadService.prototype, 'withdrawDownloadVersions').resolves()
     });
 
     it('reviewed -> approved sets the policy status, then stages one pending release on the request’s ticket', async () => {
@@ -1302,6 +1305,43 @@ describe('DataRequestService', () => {
       });
     }
 
+    for (const currentStatus of ['requested', 'reviewed', 'approved', 'denied'] as const) {
+      it(`${currentStatus} -> denied locks the download’s schedule, then withdraws the releases of the request’s download, after the status is set`, async () => {
+        const { lockStub, updateStatusStub, lockScheduleStub, withdrawStub } = stubStatusChange(
+          currentStatus,
+          'denied'
+        );
+        const service = new DataRequestService(getMockDBConnection());
+
+        await service.updateDataRequestStatus(mockDataRequest.data_request_id, 'denied');
+
+        expect(lockScheduleStub).to.have.been.calledOnceWithExactly(mockDataRequest.download_id);
+        expect(withdrawStub).to.have.been.calledOnceWithExactly(mockDataRequest.download_id);
+        // The schedule's lock comes before the withdrawal, so a scheduler tick in flight has committed its version.
+        sinon.assert.callOrder(lockStub, updateStatusStub, lockScheduleStub, withdrawStub);
+      });
+    }
+
+    const movesThatWithdrawNothing: [PolicyStatus, PolicyStatus][] = [
+      ['requested', 'reviewed'],
+      ['denied', 'reviewed'],
+      ['approved', 'reviewed'],
+      ['reviewed', 'approved'],
+      ['approved', 'approved']
+    ];
+
+    for (const [currentStatus, newStatus] of movesThatWithdrawNothing) {
+      it(`${currentStatus} -> ${newStatus} withdraws no release`, async () => {
+        const { lockScheduleStub, withdrawStub } = stubStatusChange(currentStatus, newStatus);
+        const service = new DataRequestService(getMockDBConnection());
+
+        await service.updateDataRequestStatus(mockDataRequest.data_request_id, newStatus);
+
+        expect(lockScheduleStub).not.to.have.been.called;
+        expect(withdrawStub).not.to.have.been.called;
+      });
+    }
+
     const movesThatStageNothing: [PolicyStatus, PolicyStatus][] = [
       ['requested', 'reviewed'],
       ['denied', 'reviewed'],
@@ -1404,35 +1444,37 @@ describe('DataRequestService', () => {
         description: null,
         status: 'approved'
       }),
-      denyStub: sinon.stub(DownloadService.prototype, 'denyDownloadVersions').resolves(),
+      withdrawStub: sinon.stub(DownloadService.prototype, 'withdrawDownloadVersions').resolves(),
+      endScheduleStub: sinon.stub(DownloadScheduleService.prototype, 'endActiveSchedule').resolves(),
       deleteRequestStub: sinon.stub(DataRequestRepository.prototype, 'deleteDataRequest').resolves(),
       deletePolicyStub: sinon.stub(PolicyService.prototype, 'deletePolicy').resolves()
     });
 
-    it('denies every version of the request’s download, soft deletes the request and deletes its policy', async () => {
-      const { getStub, denyStub, deleteRequestStub, deletePolicyStub } = stubDelete();
+    it('withdraws the releases of the request’s download, ends its schedule, soft deletes the request and deletes its policy', async () => {
+      const { getStub, withdrawStub, endScheduleStub, deleteRequestStub, deletePolicyStub } = stubDelete();
       const service = new DataRequestService(getMockDBConnection());
 
       await service.deleteDataRequest(mockDataRequest.data_request_id);
 
       expect(getStub).to.have.been.calledOnceWith(mockDataRequest.data_request_id);
-      expect(denyStub).to.have.been.calledOnceWithExactly(mockDataRequest.download_id);
+      expect(withdrawStub).to.have.been.calledOnceWithExactly(mockDataRequest.download_id);
+      expect(endScheduleStub).to.have.been.calledOnceWithExactly(mockDataRequest.download_id);
       expect(deleteRequestStub).to.have.been.calledOnceWith(mockDataRequest.data_request_id);
       expect(deletePolicyStub).to.have.been.calledOnceWith(mockDataRequest.policy_id);
     });
 
-    it('takes the policy lock before it denies or deletes anything', async () => {
-      const { policyLockStub, denyStub, deleteRequestStub, deletePolicyStub } = stubDelete();
+    it('takes the policy lock before it withdraws, ends or deletes anything', async () => {
+      const { policyLockStub, withdrawStub, endScheduleStub, deleteRequestStub, deletePolicyStub } = stubDelete();
       const service = new DataRequestService(getMockDBConnection());
 
       await service.deleteDataRequest(mockDataRequest.data_request_id);
 
       expect(policyLockStub).to.have.been.calledOnceWithExactly(mockDataRequest.policy_id);
-      sinon.assert.callOrder(policyLockStub, denyStub, deleteRequestStub, deletePolicyStub);
+      sinon.assert.callOrder(policyLockStub, endScheduleStub, withdrawStub, deleteRequestStub, deletePolicyStub);
     });
 
-    it('denies and deletes nothing when the policy lock finds no active policy', async () => {
-      const { policyLockStub, denyStub, deleteRequestStub, deletePolicyStub } = stubDelete();
+    it('withdraws, ends and deletes nothing when the policy lock finds no active policy', async () => {
+      const { policyLockStub, withdrawStub, endScheduleStub, deleteRequestStub, deletePolicyStub } = stubDelete();
       policyLockStub.rejects(new ApiNotFoundError('Policy not found'));
       const service = new DataRequestService(getMockDBConnection());
 
@@ -1443,7 +1485,8 @@ describe('DataRequestService', () => {
         expect(error).to.be.instanceOf(ApiNotFoundError);
       }
 
-      expect(denyStub).not.to.have.been.called;
+      expect(withdrawStub).not.to.have.been.called;
+      expect(endScheduleStub).not.to.have.been.called;
       expect(deleteRequestStub).not.to.have.been.called;
       expect(deletePolicyStub).not.to.have.been.called;
     });

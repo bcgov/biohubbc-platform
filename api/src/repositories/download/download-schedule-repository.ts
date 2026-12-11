@@ -140,6 +140,30 @@ export class DownloadScheduleRepository extends BaseRepository {
   }
 
   /**
+   * Lock a download's active schedule row, if it has one, until the transaction ends.
+   *
+   * A scheduler tick that has claimed the schedule holds this row until it commits, so the caller
+   * waits for that tick and then sees the version it added. While the caller holds the row, the
+   * claim's `SKIP LOCKED` passes over the schedule. `FOR NO KEY UPDATE` is enough to conflict with
+   * the claim's `FOR UPDATE`. A download with no active schedule locks nothing.
+   *
+   * @param {string} downloadId - The parent download ID.
+   * @return {Promise<void>}
+   * @memberof DownloadScheduleRepository
+   */
+  async lockActiveScheduleByDownloadId(downloadId: string): Promise<void> {
+    const sql = SQL`
+      SELECT 1
+      FROM download_schedule
+      WHERE download_id = ${downloadId}
+        AND record_end_date IS NULL
+      FOR NO KEY UPDATE;
+    `;
+
+    await this.connection.sql(sql);
+  }
+
+  /**
    * Disable a schedule by soft-deleting its active row.
    *
    * Stamping `record_end_date` is how a recurrence is turned off — the row stays

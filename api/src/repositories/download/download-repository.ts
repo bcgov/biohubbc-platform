@@ -14,6 +14,7 @@ import {
   HasTeams,
   IsAuthorized
 } from '../../models/download';
+import { PolicyStatus } from '../../models/policy';
 import { ApiPaginationOptions } from '../../zod-schema/pagination';
 import { BaseRepository } from '../base-repository';
 import { isSubmissionFeatureCurrent } from '../sql-fragments';
@@ -413,6 +414,36 @@ export class DownloadRepository extends BaseRepository {
     const response = await this.connection.sql(sql, z.object({ is_deleted: z.boolean() }));
 
     return response.rows[0]?.is_deleted ?? false;
+  }
+
+  /**
+   * Find the status of the data request that owns a download.
+   *
+   * A data request owns one download (`data_request.download_id` is unique) and its status is the
+   * status of that download's policy. Null when no active data request owns the download: a
+   * self-serve download, or one whose request is deleted.
+   *
+   * @param {string} downloadId - The download ID.
+   * @return {Promise<PolicyStatus | null>} The owning data request's status, or null when the
+   *   download has no active data request.
+   * @memberof DownloadRepository
+   */
+  async findDataRequestStatusByDownloadId(downloadId: string): Promise<PolicyStatus | null> {
+    const sql = SQL`
+      SELECT
+        p.status
+      FROM data_request dr
+      JOIN download d ON d.download_id = dr.download_id
+      JOIN policy p ON p.policy_id = d.policy_id
+      WHERE dr.download_id = ${downloadId}
+        AND dr.record_end_date IS NULL
+        AND d.record_end_date IS NULL
+        AND p.record_end_date IS NULL;
+    `;
+
+    const response = await this.connection.sql(sql, z.object({ status: PolicyStatus }));
+
+    return response.rows[0]?.status ?? null;
   }
 
   /**

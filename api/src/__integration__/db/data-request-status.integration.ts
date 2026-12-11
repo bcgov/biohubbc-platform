@@ -216,7 +216,7 @@ describe('Data request status (integration)', function () {
   }
 
   /** Set a release's decision as a system admin. */
-  async function decide(downloadId: string, downloadVersionId: string, decision: 'approved' | 'denied') {
+  async function decide(downloadId: string, downloadVersionId: string, decision: 'pending' | 'approved' | 'denied') {
     return asSystemAdmin(() =>
       new DownloadService(connection).updateDownloadVersionDecision(downloadId, downloadVersionId, decision)
     );
@@ -563,7 +563,8 @@ describe('Data request status (integration)', function () {
       expect(version.download_version_id).to.equal(releaseId);
       expect(version.decision).to.equal('approved');
 
-      // Denied.
+      // Denied: an approved release is reset to pending first.
+      await decide(downloadId, releaseId, 'pending');
       await decide(downloadId, releaseId, 'denied');
 
       expect(await memberListing(downloadId), 'listed after a denial').to.be.undefined;
@@ -639,7 +640,7 @@ describe('Data request status (integration)', function () {
   // ── AC14 ─────────────────────────────────────────────────────────────
 
   describe('AC14 — deleting a request withdraws its releases', () => {
-    it('AC14 — deleting a request withdraws its releases: the download leaves the member’s list, both versions answer 404 and both read denied', async () => {
+    it('AC14 — deleting a request withdraws its releases: the download leaves the member’s list, both versions answer 404, the approved one reads revoked and the pending one denied', async () => {
       const dataRequest = await createRequest();
       const downloadId = dataRequest.download_id;
 
@@ -657,7 +658,7 @@ describe('Data request status (integration)', function () {
       await expectHttpStatus(() => memberVersion(downloadId, approvedId), 404, 'getDownloadVersion(approved release)');
       await expectHttpStatus(() => memberVersion(downloadId, pendingId), 404, 'getDownloadVersion(pending release)');
 
-      expect((await readVersion(approvedId)).decision, 'the approved release').to.equal('denied');
+      expect((await readVersion(approvedId)).decision, 'the approved release').to.equal('revoked');
       expect((await readVersion(pendingId)).decision, 'the pending release').to.equal('denied');
     });
   });

@@ -1,4 +1,5 @@
 import { OpenAPIV3 } from 'openapi-types';
+import { DownloadVersionDecision } from '../../models/download-version';
 import { paginationResponseSchema } from './pagination';
 
 /**
@@ -217,7 +218,7 @@ export const DownloadVersionResponseSchema: OpenAPIV3.SchemaObject = {
     },
     decision: {
       type: 'string',
-      enum: ['pending', 'approved', 'denied']
+      enum: DownloadVersionDecision.options
     },
     feature_count: { type: 'integer', nullable: true },
     started_at: { type: 'string', nullable: true },

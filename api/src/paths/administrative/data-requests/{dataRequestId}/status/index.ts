@@ -27,7 +27,7 @@ export const PATCH: Operation = [
 
 PATCH.apiDoc = {
   description:
-    'Set the status of a data request: reviewed, approved or denied. Moving a request from reviewed to approved stages a data release on its ticket, with a pending decision; no other move stages one. Approving grants no search access. Only system administrators may perform this action.',
+    'Set the status of a data request: reviewed, approved or denied. Moving a request from reviewed to approved stages a data release on its ticket, with a pending decision; no other move stages one. Moving a request to denied withdraws its data releases: each approved release becomes revoked and each pending one denied. Approving grants no search access. Only system administrators may perform this action.',
   tags: ['admin'],
   security: [{ Bearer: [] }],
   parameters: [
