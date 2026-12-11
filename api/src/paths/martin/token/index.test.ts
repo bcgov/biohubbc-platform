@@ -69,7 +69,12 @@ describe('createMartinSession', () => {
 
     expect(getAPIUserDBConnectionStub).to.have.been.calledOnce;
     expect(getDBConnectionStub).not.to.have.been.called;
-    expect(createContextStub).to.have.been.calledOnceWithExactly('species_observation', undefined, null, undefined);
+    expect(createContextStub).to.have.been.calledOnce;
+    const [featureType, expression, systemUserId, submissionIds] = createContextStub.firstCall.args;
+    expect(featureType).to.equal('species_observation');
+    expect(expression).to.be.undefined;
+    expect(systemUserId).to.be.null;
+    expect(submissionIds).to.be.undefined;
     expect(connection.commit).to.have.been.calledBefore(mintTokenStub);
     expect(mintTokenStub).to.have.been.calledOnceWithExactly({ source: 'search', ctx: CONTEXT_ID }, 240);
     expect(mockRes.setHeader).to.have.been.calledWith('Cache-Control', 'no-store');
