@@ -123,16 +123,18 @@ export async function createTeamPolicy(connection: IDBConnection, teamId: string
  *
  * @param {SecurityScopeRepository} scopeRepo Repository on the test's connection.
  * @param {string} scopeId The scope to build.
- * @return {*}  {Promise<void>}
+ * @return {*}  {Promise<boolean>} Whether the scope's URN resolved, and so whether a build ran.
  */
-export async function buildScopeFeatureBitmap(scopeRepo: SecurityScopeRepository, scopeId: string): Promise<void> {
+export async function buildScopeFeatureBitmap(scopeRepo: SecurityScopeRepository, scopeId: string): Promise<boolean> {
   const urn = await scopeRepo.resolveUrnForScope(scopeId);
 
   if (!urn) {
-    return;
+    return false;
   }
 
   await buildFullScopeFeatureBitmap(new SecurityScopeService(scopeRepo.connection), scopeId, urn);
+
+  return true;
 }
 
 /**

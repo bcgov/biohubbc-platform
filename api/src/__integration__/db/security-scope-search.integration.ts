@@ -5,7 +5,7 @@
 // publish pg-boss jobs (e.g. materializePolicyStatementScopes → publishComputeScopeFeatureBitmapJob)
 // are called directly, but the publisher is stubbed in beforeEach because pg-boss is not
 // running in the make test-db environment. The bitmap job is simulated by running a full build
-// on the test's connection via rebuildBitmapViaService.
+// on the test's connection via buildScopeFeatureBitmap.
 //
 // Uses a transaction that is ROLLED BACK after each test, so no data is persisted.
 //
@@ -25,7 +25,6 @@ import { computeScopeHash } from '../../utils/scope-hash';
 import { createTestUpload } from '../helpers/test-feature-property-helpers';
 import {
   addTeamMember,
-  buildFullScopeFeatureBitmap,
   buildScopeFeatureBitmap,
   createPolicy,
   createPolicyStatement,
@@ -58,7 +57,7 @@ describe('Security scope search (integration)', function () {
 
     // pg-boss is not running in the make test-db environment; stub the publisher so
     // service methods that enqueue scope bitmap jobs can proceed. The bitmap job is simulated
-    // by running a full build directly via rebuildBitmapViaService.
+    // by running a full build directly via buildScopeFeatureBitmap.
     sinon
       .stub(SecurityScopeService.dependencies, 'publishComputeScopeFeatureBitmapJob')
       .resolves({ status: 'published', jobId: 'stub-job-id' });
@@ -451,20 +450,6 @@ describe('Security scope search (integration)', function () {
       UPDATE team_policy SET record_end_date = now()
       WHERE team_policy_id = ${teamPolicyId};
     `);
-  }
-
-  /**
-   * Simulate the pg-boss scope bitmap job (service-level): resolve the scope's URN and run a full
-   * build of its feature bitmap. A scope whose URN no longer resolves keeps the bitmap it has.
-   *
-   * @param {string} scopeId The scope to rebuild.
-   * @return {*}  {Promise<void>}
-   */
-  async function rebuildBitmapViaService(scopeId: string): Promise<void> {
-    const urn = await scopeService.resolveUrnForScope(scopeId);
-    if (urn) {
-      await buildFullScopeFeatureBitmap(scopeService, scopeId, urn);
-    }
   }
 
   /**
@@ -1484,7 +1469,7 @@ describe('Security scope search (integration)', function () {
       );
 
       await unsecureFeature(root);
-      await rebuildBitmapViaService(scopeId);
+      await buildScopeFeatureBitmap(scopeRepo, scopeId);
 
       expect(await getGrantedIds(scopeId), 'granted once the root is unsecured').to.deep.equal(
         [childA, childB].sort((a, b) => a - b)
@@ -1782,11 +1767,10 @@ describe('Security scope search (integration)', function () {
       const scopeId = await setupScopeChain(scopeRepo, stmtId, urn);
 
       const grantedIds = await getGrantedIds(scopeId);
-      // Both telemetry features are granted (cross-submission wildcard match)
-      expect(grantedIds).to.include(telem1);
-      expect(grantedIds).to.include(telem2);
-      // Survey feature excluded — wrong feature type for this scope
-      expect(grantedIds).to.not.include(survey);
+      const testFeatureIds = [telem1, telem2, survey];
+      // Both telemetry features are granted (cross-submission wildcard match), and the survey feature is not:
+      // it has the wrong feature type for this scope.
+      expect(grantedIds?.filter((id) => testFeatureIds.includes(id))).to.eql([telem1, telem2].sort((a, b) => a - b));
     });
   });
 
