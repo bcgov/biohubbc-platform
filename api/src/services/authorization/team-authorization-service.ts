@@ -24,7 +24,7 @@ export class TeamAuthorizationService extends DBService {
    * Entity semantics:
    * - `ticket`: membership in the ticket visibility team.
    * - `data_request`: membership in the data-request visibility team.
-   * - `submission_upload`: membership in the upload's dedicated access team.
+   * - `submission_upload`: membership in both the upload's team and its submission's team.
    * - `submission`: membership in the submission's team, resolved by its explicitly named ID or UUID.
    *
    * @param {number} systemUserId
