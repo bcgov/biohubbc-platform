@@ -26,6 +26,10 @@ export interface ScopeFeatureBitmapSqlOptions {
  * mirror `SecurityScopeRepository.buildScopeFeatureIdsQuery` in the api; they are kept here because the database
  * package cannot import api code, and migrations and seeds share this one copy.
  *
+ * Migration 20261203130100 runs this text, so editing it changes what that migration does on a fresh database
+ * while every deployed database keeps the bitmaps it built. Change the rule with a new migration that rebuilds the
+ * bitmaps, and keep this text in step with it.
+ *
  * Only scopes with an active allow statement of an active approved policy are written; such a scope that covers no
  * feature gets an empty bitmap. Updating `feature_ids` alone fires no trigger.
  *
