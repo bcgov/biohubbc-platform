@@ -64,10 +64,7 @@ describe('Submission upload security review (integration)', function () {
 
   before(() => initDBPool(defaultPoolConfig));
   beforeEach(async () => {
-    // Security assignment changes queue scope-anchor recomputation; no queue runs in these tests.
-    sinon
-      .stub(SecurityScopeService.dependencies, 'publishComputeScopeAnchorsJob')
-      .resolves({ status: 'published', jobId: 'stub-job-id' });
+    // Security assignment changes queue scope bitmap refreshes; no queue runs in these tests.
     publishBitmapJobStub = sinon
       .stub(SecurityScopeService.dependencies, 'publishComputeScopeFeatureBitmapJob')
       .resolves({ status: 'published', jobId: 'stub-job-id' });

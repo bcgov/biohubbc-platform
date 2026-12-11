@@ -28,9 +28,6 @@ describe('Submission team feature access (integration)', function () {
 
   beforeEach(async () => {
     sinon
-      .stub(SecurityScopeService.dependencies, 'publishComputeScopeAnchorsJob')
-      .resolves({ status: 'published', jobId: 'stub-job-id' });
-    sinon
       .stub(SecurityScopeService.dependencies, 'publishComputeScopeFeatureBitmapJob')
       .resolves({ status: 'published', jobId: 'stub-job-id' });
 

@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
  *
  * Multiple policies can reference the same access scope (e.g., `urn:*:telemetry:*`).
  * Hashing the URN produces a fixed-length key that enables deduplication via the
- * `security_scope.scope_hash` unique index — preventing duplicate anchor computation
+ * `security_scope.scope_hash` unique index — preventing duplicate feature bitmap builds
  * and storage explosion.
  *
  * @param urn - The submission_feature_urn (e.g., 'urn:10:telemetry:*')

@@ -231,11 +231,6 @@ spec:
             - name: INGESTION_MEDIA_BATCH_FILES
               value: {{ .Values.app.ingestion.mediaBatchFiles | quote }}
             {{- end }}
-            # Security scope
-            {{- if .Values.app.security.scopeAnchorBatchSize }}
-            - name: SECURITY_SCOPE_ANCHOR_BATCH_SIZE
-              value: {{ .Values.app.security.scopeAnchorBatchSize | quote }}
-            {{- end }}
             # Upload pipeline (archive ingestion)
             {{- if .Values.app.uploadIngestion.featureBatchMaxBytes }}
             - name: UPLOAD_FEATURE_BATCH_MAX_BYTES

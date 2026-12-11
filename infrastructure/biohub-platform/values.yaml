@@ -117,8 +117,6 @@ biohub-platform-queue:
   #     contributorCodeBatchSize: ""
   #     mediaBatchBytes: ""
   #     mediaBatchFiles: ""
-  #   security:
-  #     scopeAnchorBatchSize: "5000"
   #   uploadIngestion:
   #     featureBatchMaxBytes: "52428800"
   #     mediaConcurrency: ""

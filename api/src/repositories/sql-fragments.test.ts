@@ -148,7 +148,6 @@ describe('sql-fragments', () => {
         'coalesce(rb_contains((select feature_ids from caller_grants), wf.submission_feature_id), false)'
       );
       expect(sql).to.not.include('rb_or_agg');
-      expect(sql).to.not.include('security_scope_anchor');
       expect(sql).to.not.include('urn_submission_id');
       expect(sql).to.not.include('with recursive');
     });

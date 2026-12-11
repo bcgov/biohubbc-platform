@@ -4,7 +4,7 @@
 // later publish for that key until the job starts, so a burst of edits runs one recompute.
 //
 // Unlike most DB integration tests this one COMMITS: pg-boss deduplicates against committed queued jobs. The
-// jobs are sent for a random, nonexistent security scope and deleted in `after`.
+// jobs are full scope bitmap builds for two random, nonexistent security scopes, and are deleted in `after`.
 //
 // Run: make test-db
 // Requires: database container running with migrations applied.
@@ -16,7 +16,7 @@ import { z } from 'zod';
 import { defaultPoolConfig, getAPIUserDBConnection, initDBPool } from '../../database/db';
 import { JobQueues } from '../../queue/jobs';
 import { initPgBoss, stopPgBoss } from '../../queue/pg-boss-service';
-import { publishComputeScopeAnchorsJob, PublishJobResult } from '../../queue/publisher';
+import { publishComputeScopeFeatureBitmapJob, PublishJobResult } from '../../queue/publisher';
 
 const QueuedJob = z.object({ id: z.string(), singleton_key: z.string(), start_after: z.string() });
 type QueuedJob = z.infer<typeof QueuedJob>;
@@ -24,13 +24,17 @@ type QueuedJob = z.infer<typeof QueuedJob>;
 describe('Delayed recompute jobs (integration)', function () {
   this.timeout(30000);
 
-  const securityScopeId = randomUUID();
+  const firstSecurityScopeId = randomUUID();
+  const secondSecurityScopeId = randomUUID();
+  const firstSingletonKey = `scope-feature-bitmap-${firstSecurityScopeId}`;
+  const secondSingletonKey = `scope-feature-bitmap-${secondSecurityScopeId}`;
+  const singletonKeys = [firstSingletonKey, secondSingletonKey];
 
   before(async () => {
     initDBPool(defaultPoolConfig);
     const boss = await initPgBoss();
     // The worker creates this queue with the `short` policy that keeps one queued job per singleton key.
-    await boss.createQueue(JobQueues.COMPUTE_SCOPE_ANCHORS, { policy: 'short' });
+    await boss.createQueue(JobQueues.COMPUTE_SCOPE_FEATURE_BITMAP, { policy: 'short' });
   });
 
   after(async () => {
@@ -38,31 +42,31 @@ describe('Delayed recompute jobs (integration)', function () {
     await connection.open();
     await connection.sql(SQL`
       DELETE FROM pgboss.job
-      WHERE name = ${JobQueues.COMPUTE_SCOPE_ANCHORS}
-        AND singleton_key LIKE ${`scope-anchors-${securityScopeId}%`}
+      WHERE name = ${JobQueues.COMPUTE_SCOPE_FEATURE_BITMAP}
+        AND singleton_key = ANY(${singletonKeys}::text[])
     `);
     await connection.commit();
-    connection.release();
+    await connection.release();
     await stopPgBoss();
   });
 
   /**
-   * Publish an anchor recompute for the test scope in its own committed transaction.
+   * Publish a full bitmap build of a test scope in its own committed transaction.
    *
-   * @param {number} submissionId Submission the recompute is limited to.
+   * @param {string} securityScopeId The scope to build.
    * @returns {Promise<PublishJobResult>} The publish result.
    */
-  async function publishCommitted(submissionId: number): Promise<PublishJobResult> {
+  async function publishCommitted(securityScopeId: string): Promise<PublishJobResult> {
     const connection = getAPIUserDBConnection();
     await connection.open();
-    const result = await publishComputeScopeAnchorsJob(connection, { securityScopeId, submissionId });
+    const result = await publishComputeScopeFeatureBitmapJob(connection, { securityScopeId, submissionId: null });
     await connection.commit();
-    connection.release();
+    await connection.release();
     return result;
   }
 
   /**
-   * Read the queued jobs for the test scope.
+   * Read the queued jobs for the test scopes.
    *
    * @returns {Promise<QueuedJob[]>} Queued jobs, ordered by singleton key.
    */
@@ -73,23 +77,23 @@ describe('Delayed recompute jobs (integration)', function () {
       SQL`
         SELECT id::text AS id, singleton_key, start_after
         FROM pgboss.job
-        WHERE name = ${JobQueues.COMPUTE_SCOPE_ANCHORS}
-          AND singleton_key LIKE ${`scope-anchors-${securityScopeId}%`}
+        WHERE name = ${JobQueues.COMPUTE_SCOPE_FEATURE_BITMAP}
+          AND singleton_key = ANY(${singletonKeys}::text[])
           AND state = 'created'
         ORDER BY singleton_key
       `,
       QueuedJob
     );
     await connection.commit();
-    connection.release();
+    await connection.release();
     return response.rows;
   }
 
   it('queues one delayed job per key and absorbs later publishes into it', async () => {
-    const first = await publishCommitted(1);
+    const first = await publishCommitted(firstSecurityScopeId);
     const [queuedAfterFirst] = await readQueuedJobs();
 
-    const second = await publishCommitted(1);
+    const second = await publishCommitted(firstSecurityScopeId);
     const queuedAfterSecond = await readQueuedJobs();
 
     expect(first.status).to.equal('published');
@@ -100,13 +104,10 @@ describe('Delayed recompute jobs (integration)', function () {
   });
 
   it('queues a separate job for a different key', async () => {
-    const result = await publishCommitted(2);
+    const result = await publishCommitted(secondSecurityScopeId);
     const queued = await readQueuedJobs();
 
     expect(result.status).to.equal('published');
-    expect(queued.map((job) => job.singleton_key)).to.eql([
-      `scope-anchors-${securityScopeId}-submission-1`,
-      `scope-anchors-${securityScopeId}-submission-2`
-    ]);
+    expect(queued.map((job) => job.singleton_key)).to.have.members([firstSingletonKey, secondSingletonKey]);
   });
 });

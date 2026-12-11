@@ -1,6 +1,6 @@
 /**
  * Shared RBAC test helpers for integration tests that need security scopes,
- * teams, policies, and anchor computation.
+ * teams, policies, and scope feature bitmaps.
  *
  * All functions accept an IDBConnection (transaction-scoped) so they participate
  * in the test's rollback isolation.
@@ -114,34 +114,27 @@ export async function createTeamPolicy(connection: IDBConnection, teamId: string
 }
 
 /**
- * Build both grant stores of a scope: its anchors, using the split repo API (resolveUrn + batch loop),
- * then its feature bitmap (`security_scope.feature_ids`) — the order the anchor and bitmap jobs run in.
- * Map tiles read the anchors; search, counts and single-feature checks read the bitmap, so a fixture
- * needs both to grant the same features through every reader.
+ * Build a scope's feature bitmap (`security_scope.feature_ids`) from its stored URN, the way the bitmap job
+ * does: resolve the URN, then run a full build. Search, counts, single-feature checks and map tiles all read
+ * this bitmap.
  *
  * Builds nothing when the scope's URN does not resolve.
- * No commits between batches — stays in the test's wrapping transaction for rollback isolation.
+ * No commits between batches, so it stays in the test's wrapping transaction for rollback isolation.
+ *
+ * @param {SecurityScopeRepository} scopeRepo Repository on the test's connection.
+ * @param {string} scopeId The scope to build.
+ * @return {*}  {Promise<boolean>} Whether the scope's URN resolved, and so whether a build ran.
  */
-export async function computeAnchors(scopeRepo: SecurityScopeRepository, scopeId: string): Promise<void> {
+export async function buildScopeFeatureBitmap(scopeRepo: SecurityScopeRepository, scopeId: string): Promise<boolean> {
   const urn = await scopeRepo.resolveUrnForScope(scopeId);
 
   if (!urn) {
-    return;
-  }
-
-  let lastId = 0;
-
-  while (true) {
-    const batch = await scopeRepo.computeAnchorBatch(scopeId, urn, lastId, null);
-
-    if (!batch) {
-      break;
-    }
-
-    lastId = batch.pageLastId;
+    return false;
   }
 
   await buildFullScopeFeatureBitmap(new SecurityScopeService(scopeRepo.connection), scopeId, urn);
+
+  return true;
 }
 
 /**
@@ -170,8 +163,12 @@ export async function buildFullScopeFeatureBitmap(
  * Set up the full scope chain for a policy statement, bypassing pg-boss:
  * 1. Create or get security_scope (deduped by scope_hash)
  * 2. Map policy_statement → security_scope
- * 3. Compute anchors and the feature bitmap synchronously
- * Returns the security_scope_id.
+ * 3. Build the scope's feature bitmap synchronously
+ *
+ * @param {SecurityScopeRepository} scopeRepo Repository on the test's connection.
+ * @param {string} policyStatementId The statement to point at the scope.
+ * @param {string} urn The scope's URN.
+ * @return {*}  {Promise<string>} The security_scope_id.
  */
 export async function setupScopeChain(
   scopeRepo: SecurityScopeRepository,
@@ -194,7 +191,7 @@ export async function setupScopeChain(
     'UPDATE policy_statement SET security_scope_id = $1 WHERE policy_statement_id = $2',
     [scopeId, policyStatementId]
   );
-  await computeAnchors(scopeRepo, scopeId);
+  await buildScopeFeatureBitmap(scopeRepo, scopeId);
 
   return scopeId;
 }

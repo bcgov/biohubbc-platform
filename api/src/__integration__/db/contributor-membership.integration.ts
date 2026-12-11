@@ -28,11 +28,8 @@ describe('multiple contributor memberships (integration)', function () {
 
   before(() => initDBPool(defaultPoolConfig));
   beforeEach(async () => {
-    // Creating a submission grants its team an access policy, which queues anchor and feature bitmap computation; the
-    // queue is not running here, and these tests do not depend on either.
-    sinon
-      .stub(SecurityScopeService.dependencies, 'publishComputeScopeAnchorsJob')
-      .resolves({ status: 'published', jobId: 'stub-job-id' });
+    // Creating a submission grants its team an access policy, which queues a scope bitmap build; the queue is not
+    // running here, and these tests do not depend on the bitmap.
     sinon
       .stub(SecurityScopeService.dependencies, 'publishComputeScopeFeatureBitmapJob')
       .resolves({ status: 'published', jobId: 'stub-job-id' });

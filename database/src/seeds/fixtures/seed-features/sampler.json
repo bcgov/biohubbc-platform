@@ -893,7 +893,6 @@
   ],
   "artifact": [],
   "security": [],
-  "anchors": [],
   "counts": {
     "features": 14,
     "property_string": 34,
@@ -908,7 +907,6 @@
     "closure": 32,
     "feature_feature": 13,
     "artifact": 0,
-    "security": 0,
-    "anchors": 0
+    "security": 0
   }
 }

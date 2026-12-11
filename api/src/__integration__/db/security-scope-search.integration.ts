@@ -1,12 +1,11 @@
-// Integration test for security scope pipeline — verifies scope creation, anchor computation,
-// team scope grants, anchor reuse, and search access filtering against the real database.
+// Integration test for security scope pipeline — verifies scope creation, scope feature bitmap
+// builds, team scope grants, scope reuse, and search access filtering against the real database.
 //
 // Tests use repository methods directly for scope setup. Service methods that internally
-// publish pg-boss jobs (e.g. materializePolicyStatementScopes → publishComputeScopeAnchorsJob)
+// publish pg-boss jobs (e.g. materializePolicyStatementScopes → publishComputeScopeFeatureBitmapJob)
 // are called directly, but the publisher is stubbed in beforeEach because pg-boss is not
-// running in the make test-db environment. Anchor recomputation is simulated by calling
-// the phase methods (deleteStaleAnchorBatch / computeAnchorBatch) directly via
-// refreshAnchorsViaService.
+// running in the make test-db environment. The bitmap job is simulated by running a full build
+// on the test's connection via buildScopeFeatureBitmap.
 //
 // Uses a transaction that is ROLLED BACK after each test, so no data is persisted.
 //
@@ -26,8 +25,7 @@ import { computeScopeHash } from '../../utils/scope-hash';
 import { createTestUpload } from '../helpers/test-feature-property-helpers';
 import {
   addTeamMember,
-  buildFullScopeFeatureBitmap,
-  computeAnchors,
+  buildScopeFeatureBitmap,
   createPolicy,
   createPolicyStatement,
   createTeam,
@@ -36,7 +34,7 @@ import {
   setupFullAccess,
   setupScopeChain
 } from '../helpers/test-rbac-helpers';
-import { createTestFeature, createTestFeaturesInBulk, createTestSubmission } from '../helpers/test-submission-helpers';
+import { createTestFeature, createTestSubmission } from '../helpers/test-submission-helpers';
 
 describe('Security scope search (integration)', function () {
   this.timeout(15000);
@@ -58,11 +56,8 @@ describe('Security scope search (integration)', function () {
     searchRepo = new SearchFeatureRepository(connection);
 
     // pg-boss is not running in the make test-db environment; stub the publisher so
-    // service methods that enqueue anchor-computation jobs can proceed. Anchor recomputation
-    // is simulated by calling phase methods directly via refreshAnchorsViaService.
-    sinon
-      .stub(SecurityScopeService.dependencies, 'publishComputeScopeAnchorsJob')
-      .resolves({ status: 'published', jobId: 'stub-job-id' });
+    // service methods that enqueue scope bitmap jobs can proceed. The bitmap job is simulated
+    // by running a full build directly via buildScopeFeatureBitmap.
     sinon
       .stub(SecurityScopeService.dependencies, 'publishComputeScopeFeatureBitmapJob')
       .resolves({ status: 'published', jobId: 'stub-job-id' });
@@ -157,14 +152,13 @@ describe('Security scope search (integration)', function () {
   /**
    * Rebuild the closure for every upload that holds a current feature of the submission.
    *
-   * The anchor-recompute write path now reads `isEffectivelySecured`, so a feature only reads
-   * as effectively secured when its closure rows exist. `createTestFeature` / `createTestFeaturesInBulk`
-   * mint a fresh upload per call (or per bulk batch), so directly-secured features each need their own
-   * upload's self-loop rebuilt. Cross-feature ancestry is still resolved by the recompute's live
-   * `ancestor_walk` over parent pointers, so per-upload self-loops are sufficient whenever the secured
-   * feature is secured directly. Tests that depend on a feature inheriting security from an ancestor must
-   * instead co-locate the hierarchy under ONE upload (createTestUpload + insertFeatureRow) so the closure
-   * stores the ancestry edge.
+   * The scope bitmap build reads `isEffectivelySecured`, so a feature only reads as effectively secured
+   * when its closure rows exist. `createTestFeature` mints a fresh upload per call, so a submission's
+   * features can span several uploads; the closure recompute is submission-scoped, so each rebuild here
+   * covers the whole submission, its cross-upload parent ancestry included.
+   *
+   * @param {number} submissionId The submission whose closure is rebuilt.
+   * @return {*}  {Promise<void>}
    */
   async function rebuildClosureForSubmission(submissionId: number): Promise<void> {
     const uploads = await connection.sql(SQL`
@@ -178,12 +172,22 @@ describe('Security scope search (integration)', function () {
     }
   }
 
-  async function countAnchors(securityScopeId: string): Promise<number> {
+  /**
+   * Read the feature ids a scope's bitmap (`security_scope.feature_ids`) grants, ascending. A bitmap that
+   * was never built reads as null, so a test can tell it apart from a built bitmap that grants nothing.
+   *
+   * @param {string} securityScopeId The scope to read.
+   * @return {*}  {Promise<number[] | null>} The granted submission_feature_ids, or null when the bitmap
+   * was never built.
+   */
+  async function getGrantedIds(securityScopeId: string): Promise<number[] | null> {
     const result = await connection.sql(SQL`
-      SELECT count(*)::integer as count FROM security_scope_anchor
+      SELECT rb_to_array(feature_ids) AS ids
+      FROM security_scope
       WHERE security_scope_id = ${securityScopeId};
     `);
-    return result.rows[0].count;
+    const ids: number[] | null = result.rows[0].ids;
+    return ids === null ? null : [...ids].sort((a, b) => a - b);
   }
 
   /**
@@ -191,8 +195,12 @@ describe('Security scope search (integration)', function () {
    * Covers the common "one feature, one policy, one scope" setup pattern.
    *
    * The feature is seeded under a shared upload and the closure is rebuilt so both the read path
-   * (searchInSubmission) and the anchor-recompute write path resolve the feature's "directly secured"
-   * check via its closure self-loop — both now read `isEffectivelySecured`.
+   * (searchInSubmission) and the scope bitmap build resolve the feature's "directly secured"
+   * check via its closure self-loop — both read `isEffectivelySecured`.
+   *
+   * @param {string} _featureName Unused.
+   * @param {string} policyName Name of the policy that holds the scope's statement.
+   * @return {*}  {Promise<{ submissionId: number; featureId: number; scopeId: string; policyId: string; stmtId: string }>}
    */
   async function setupSecuredScope(
     _featureName: string,
@@ -365,17 +373,6 @@ describe('Security scope search (integration)', function () {
     return { submissionId, historicalParentId, historicalFeatureId, currentFeatureId };
   }
 
-  /**
-   * Query anchor feature IDs for a scope.
-   */
-  async function getAnchorIds(scopeId: string): Promise<number[]> {
-    const anchors = await connection.sql(SQL`
-      SELECT anchor_submission_feature_id FROM security_scope_anchor
-      WHERE security_scope_id = ${scopeId};
-    `);
-    return anchors.rows.map((r: { anchor_submission_feature_id: number }) => r.anchor_submission_feature_id);
-  }
-
   async function countTeamScopes(teamId: string): Promise<number> {
     const result = await connection.sql(SQL`
       SELECT count(*)::integer as count FROM team_security_scope
@@ -456,74 +453,12 @@ describe('Security scope search (integration)', function () {
   }
 
   /**
-   * Run the paginated stale-anchor-delete loop for a scope (repo-level).
-   */
-  async function deleteStaleAnchors(scopeId: string): Promise<void> {
-    let lastId = 0;
-    while (true) {
-      const batch = await scopeRepo.deleteStaleAnchorBatch(scopeId, lastId, null);
-      if (!batch) {
-        break;
-      }
-      lastId = batch.pageLastId;
-    }
-  }
-
-  /**
-   * Run the paginated stale-anchor-delete loop for a scope (service-level).
-   * pg-boss is not running in the make test-db environment, so this
-   * invokes the service phase methods directly.
-   */
-  async function deleteStaleAnchorsViaService(scopeId: string): Promise<void> {
-    let lastId = 0;
-    while (true) {
-      const batch = await scopeService.deleteStaleAnchorBatch(scopeId, lastId, null);
-      if (!batch) {
-        break;
-      }
-      lastId = batch.pageLastId;
-    }
-  }
-
-  /**
-   * Simulate the pg-boss anchor-refresh job (service-level):
-   * delete stale anchors → resolve URN → recompute new anchors → rebuild the scope's feature bitmap,
-   * as the bitmap job does after the anchor job, so both grant stores are current.
-   */
-  async function refreshAnchorsViaService(scopeId: string): Promise<void> {
-    await deleteStaleAnchorsViaService(scopeId);
-    const urn = await scopeService.resolveUrnForScope(scopeId);
-    if (urn) {
-      let lastId = 0;
-      while (true) {
-        const batch = await scopeService.computeAnchorBatch(scopeId, urn, lastId, null);
-        if (!batch) {
-          break;
-        }
-        lastId = batch.pageLastId;
-      }
-      await buildFullScopeFeatureBitmap(scopeService, scopeId, urn);
-    }
-  }
-
-  /**
-   * Secure multiple features in bulk using a single INSERT with unnest.
-   * More efficient than calling secureFeature() in a loop for large sets.
-   */
-  async function secureFeaturesInBulk(featureIds: number[]): Promise<void> {
-    if (featureIds.length === 0) {
-      return;
-    }
-    const systemUserId = connection.systemUserId();
-    await connection.query(
-      `INSERT INTO submission_feature_security (submission_feature_id, security_rule_id, create_user)
-       SELECT unnest($1::INTEGER[]), 1, $2`,
-      [featureIds, systemUserId]
-    );
-  }
-
-  /**
-   * Create a secured feature, optionally mark it as not-yet-approved, then compute anchors.
+   * Create a secured feature, optionally mark it as not-yet-approved, then build the scope's bitmap.
+   *
+   * @param {string} featureName Name stored in the feature's data.
+   * @param {string} policyName Name of the policy that holds the scope's statement.
+   * @param {{ approved: boolean }} [options] `approved: false` clears the feature's effective date.
+   * @return {*}  {Promise<string>} The security_scope_id.
    */
   async function setupApprovalTest(
     featureName: string,
@@ -626,26 +561,21 @@ describe('Security scope search (integration)', function () {
       expect(scopeCount.rows[0].count).to.equal(1);
     });
 
-    it('should compute anchors for matching secured features', async () => {
+    it('should grant matching secured features in the scope bitmap', async () => {
       const submissionId = await createTestSubmission(connection);
-      const featureId = await createTestFeature(connection, submissionId, 'survey', { name: 'Anchor Target' });
+      const featureId = await createTestFeature(connection, submissionId, 'survey', { name: 'Granted Target' });
       await secureFeature(connection, featureId);
       await rebuildClosureForSubmission(submissionId);
 
       const urn = `urn:${submissionId}:survey:*`;
-      const policyId = await createPolicy(connection, 'anchor-test');
+      const policyId = await createPolicy(connection, 'bitmap-grant-test');
       const stmtId = await createPolicyStatement(connection, policyId, urn);
       const scopeId = await setupScopeChain(scopeRepo, stmtId, urn);
 
-      // Verify the specific feature is an anchor
-      const result = await connection.sql(SQL`
-        SELECT count(*)::integer as count FROM security_scope_anchor
-        WHERE security_scope_id = ${scopeId} AND anchor_submission_feature_id = ${featureId};
-      `);
-      expect(result.rows[0].count).to.equal(1);
+      expect(await getGrantedIds(scopeId)).to.deep.equal([featureId]);
     });
 
-    it('should compute zero anchors when no matching secured features exist', async () => {
+    it('should build an empty bitmap when no matching secured features exist', async () => {
       const submissionId = await createTestSubmission(connection);
       await createTestFeature(connection, submissionId, 'survey', { name: 'Unsecured' });
       // Build the self-loop so the unsecured feature reads as effectively unsecured rather than
@@ -653,11 +583,11 @@ describe('Security scope search (integration)', function () {
       await rebuildClosureForSubmission(submissionId);
 
       const urn = `urn:${submissionId}:survey:*`;
-      const policyId = await createPolicy(connection, 'no-anchor-test');
+      const policyId = await createPolicy(connection, 'no-grant-test');
       const stmtId = await createPolicyStatement(connection, policyId, urn);
       const scopeId = await setupScopeChain(scopeRepo, stmtId, urn);
 
-      expect(await countAnchors(scopeId)).to.equal(0);
+      expect(await getGrantedIds(scopeId)).to.be.empty;
     });
   });
 
@@ -839,10 +769,10 @@ describe('Security scope search (integration)', function () {
       expect(featureIds).to.not.include(child);
     });
 
-    it('should grant authenticated user access to deep descendants via scope anchored at grandparent', async () => {
+    it('should grant authenticated user access to deep descendants via a scope matching the grandparent', async () => {
       // Hierarchy: survey(secured) → sample_site(open) → species_observation(open), all under ONE upload.
-      // Scope anchored at survey. Authenticated user should see all three because isAccessibleToUser
-      // Branch 2 finds the anchor in each feature's closure ancestry.
+      // The scope matches survey, so its bitmap holds survey and its closure descendants, and the
+      // authenticated user sees all three.
       const { submissionId, grandparent, parent, child } = await seedSecuredGrandparentHierarchy();
 
       const userId = connection.systemUserId();
@@ -851,7 +781,7 @@ describe('Security scope search (integration)', function () {
       const results = await searchInSubmission(submissionId, ['survey', 'sample_site', 'species_observation'], userId);
       const featureIds = results.map((r) => r.submission_feature_id);
 
-      // All three visible — scope anchor at grandparent covers the entire subtree
+      // All three visible — the grandparent's grant covers the entire subtree
       expect(featureIds).to.include(grandparent);
       expect(featureIds).to.include(parent);
       expect(featureIds).to.include(child);
@@ -895,8 +825,7 @@ describe('Security scope search (integration)', function () {
   // ── has_inaccessible_secured_features (hidden-secured-match signal) ───────────
   //
   // Drives the "Request Data" banner. True when the search matched secured features the caller
-  // cannot access. Wildcard-grant holders are excluded via direct URN scope matching so anchor
-  // recomputation lag does not raise a false positive.
+  // cannot access, as decided by the caller's scope bitmaps.
   describe('hasInaccessibleSecuredFeaturesByExpressionTree', () => {
     it('is FALSE for a wildcard (urn:*:*:*) caller even when secured matches exist (AC3)', async () => {
       const submissionId = await createTestSubmission(connection);
@@ -920,11 +849,11 @@ describe('Security scope search (integration)', function () {
       expect(hasHidden).to.be.false;
     });
 
-    it('is TRUE for a wildcard caller when a secured match has no anchor yet (anchor lag — banner shows transiently)', async () => {
-      // A feature secured AFTER the wildcard scope's anchors were computed has no security_scope_anchor
-      // (recompute lag), so isAccessibleToUser reports it inaccessible to everyone — the wildcard caller
-      // included. The banner probe is anchor-only (kept consistent with the visible-results access
-      // filter), so it raises the flag during this short (~10s) recompute window until anchors catch up.
+    it('is TRUE for a wildcard caller when a secured match is not in the bitmap yet (bitmap lag — banner shows transiently)', async () => {
+      // A feature secured AFTER the wildcard scope's bitmap was built is not in that bitmap until the
+      // refresh runs, so isAccessibleToUser reports it inaccessible to everyone — the wildcard caller
+      // included. The banner probe reads the same bitmaps as the visible-results access filter, so it
+      // raises the flag during this short refresh window until the bitmap catches up.
       // Accepted tradeoff: a brief false-positive banner rather than a more permissive probe that would
       // hide the banner while the rows themselves stay filtered out.
       const submissionId = await createTestSubmission(connection);
@@ -932,10 +861,10 @@ describe('Security scope search (integration)', function () {
       await rebuildClosureForSubmission(submissionId);
 
       const wildcardUser = connection.systemUserId();
-      // Grant wildcard access BEFORE the feature is secured, so the anchor computation does not cover it.
+      // Grant wildcard access BEFORE the feature is secured, so the bitmap build does not cover it.
       await setupFullAccess(connection, scopeRepo, 'urn:*:*:*', wildcardUser, 'Wildcard Team');
 
-      // Now secure it — effectively secured on the read path, but with no scope anchor.
+      // Now secure it — effectively secured on the read path, but not in the scope's bitmap.
       await secureFeature(connection, feature);
 
       const hasHidden = await searchRepo.hasInaccessibleSecuredFeaturesByExpressionTree('survey', null, {
@@ -952,7 +881,7 @@ describe('Security scope search (integration)', function () {
       await secureFeature(connection, feature);
       await rebuildClosureForSubmission(submissionId);
 
-      // Grant access to a DIFFERENT user's team — the feature now has an anchor + standing grant,
+      // Grant access to a DIFFERENT user's team — the feature is now in a held scope's bitmap,
       // so it is requestable, just not by our caller.
       const otherUser = await createOtherUser();
       await setupFullAccess(connection, scopeRepo, `urn:${submissionId}:*:*`, otherUser, 'Other Team');
@@ -1026,50 +955,6 @@ describe('Security scope search (integration)', function () {
       expect(await countTeamScopes(teamId)).to.equal(0);
     });
 
-    it('should preserve security_scope_anchor rows when last policy reference is removed', async () => {
-      const { stmtId, scopeId } = await setupSecuredScope('Orphan Anchor', 'orphan-test');
-
-      expect(await countAnchors(scopeId)).to.be.greaterThan(0);
-      const anchorsBefore = await countAnchors(scopeId);
-
-      // Soft-delete statement and rebuild team grants — scope becomes unused,
-      // but anchors remain reusable cache rows.
-      await softDeleteStatement(stmtId);
-      await scopeService.rebuildTeamSecurityScopesForTeams([]);
-
-      await refreshAnchorsViaService(scopeId);
-
-      expect(await countAnchors(scopeId)).to.equal(anchorsBefore);
-    });
-
-    it('should preserve anchors for shared scopes when one policy is deleted', async () => {
-      const submissionId = await createTestSubmission(connection);
-      const featureId = await createTestFeature(connection, submissionId, 'survey', { name: 'Shared Scope' });
-      await secureFeature(connection, featureId);
-      await rebuildClosureForSubmission(submissionId);
-
-      // Two policies with the same URN → shared scope
-      const urn = `urn:${submissionId}:*:*`;
-
-      const policyA = await createPolicy(connection, 'shared-A');
-      const stmtA = await createPolicyStatement(connection, policyA, urn);
-      const scopeId = await setupScopeChain(scopeRepo, stmtA, urn);
-
-      const policyB = await createPolicy(connection, 'shared-B');
-      const stmtB = await createPolicyStatement(connection, policyB, urn);
-      await setupScopeChain(scopeRepo, stmtB, urn); // Same scope reused
-
-      const anchorsBefore = await countAnchors(scopeId);
-      expect(anchorsBefore).to.be.greaterThan(0);
-
-      // Delete policy A's statement — scope still referenced by policy B
-      await softDeleteStatement(stmtA);
-      await scopeService.rebuildTeamSecurityScopesForTeams([]);
-
-      // Anchors preserved — scope is NOT orphaned
-      expect(await countAnchors(scopeId)).to.equal(anchorsBefore);
-    });
-
     it('should block search access after policy deletion makes scope orphaned', async () => {
       const submissionId = await createTestSubmission(connection);
       const uploadId = await createTestUpload(connection, submissionId);
@@ -1107,7 +992,7 @@ describe('Security scope search (integration)', function () {
   // ── Policy update → scope replacement ────────────────────────────────
 
   describe('Policy update → scope replacement', () => {
-    it('should replace team access while preserving reusable anchors when statements are updated', async () => {
+    it('should replace team access when statements are updated', async () => {
       // Two submissions, each with a secured feature under its own upload (closure rebuilt per upload)
       const { submissionId: sub1, featureId: feat1 } = await seedSecuredSurvey();
       const { submissionId: sub2, featureId: feat2 } = await seedSecuredSurvey();
@@ -1115,7 +1000,7 @@ describe('Security scope search (integration)', function () {
       // Policy initially targets sub1
       const policyId = await createPolicy(connection, 'update-test');
       const oldStmtId = await createPolicyStatement(connection, policyId, `urn:${sub1}:*:*`);
-      const oldScopeId = await setupScopeChain(scopeRepo, oldStmtId, `urn:${sub1}:*:*`);
+      await setupScopeChain(scopeRepo, oldStmtId, `urn:${sub1}:*:*`);
 
       const userId = connection.systemUserId();
       const teamId = await createTeam(connection, 'Update Team');
@@ -1134,12 +1019,6 @@ describe('Security scope search (integration)', function () {
       // Simulate update: soft-delete old statement, cleanup, create new for sub2
       await softDeleteStatement(oldStmtId);
       await scopeService.rebuildTeamSecurityScopesForTeams([teamId]);
-
-      const oldAnchorsBeforeRefresh = await countAnchors(oldScopeId);
-      await refreshAnchorsViaService(oldScopeId);
-
-      // Old scope's anchors are preserved for future reuse.
-      expect(await countAnchors(oldScopeId)).to.equal(oldAnchorsBeforeRefresh);
 
       // Create new statement and scope chain for sub2
       const newStmtId = await createPolicyStatement(connection, policyId, `urn:${sub2}:*:*`);
@@ -1300,48 +1179,40 @@ describe('Security scope search (integration)', function () {
     });
   });
 
-  // ── Security rule mutations → anchor updates ─────────────────────────
+  // ── Security rule mutations → bitmap updates ─────────────────────────
 
-  describe('Security rule mutations → anchor updates', () => {
-    it('should compute new anchors when security rules are applied to features matching existing scopes', async () => {
+  describe('Security rule mutations → bitmap updates', () => {
+    it('should grant a newly secured feature matching an existing scope once the scope bitmap is rebuilt', async () => {
       const submissionId = await createTestSubmission(connection);
       const feat1 = await createTestFeature(connection, submissionId, 'survey', { name: 'Already Secured' });
       await secureFeature(connection, feat1);
       await rebuildClosureForSubmission(submissionId);
 
       const urn = `urn:${submissionId}:*:*`;
-      const policyId = await createPolicy(connection, 'new-anchor-test');
+      const policyId = await createPolicy(connection, 'new-grant-test');
       const stmtId = await createPolicyStatement(connection, policyId, urn);
       const scopeId = await setupScopeChain(scopeRepo, stmtId, urn);
 
-      const anchorsBefore = await countAnchors(scopeId);
+      expect(await getGrantedIds(scopeId), 'granted before the new feature is secured').to.deep.equal([feat1]);
 
       // Secure a NEW feature in the same submission
       const feat2 = await createTestFeature(connection, submissionId, 'survey', { name: 'Newly Secured' });
       await secureFeature(connection, feat2);
       await rebuildClosureForSubmission(submissionId);
 
-      // Recompute anchors — new secured feature should become an anchor
-      await computeAnchors(scopeRepo, scopeId);
+      await buildScopeFeatureBitmap(scopeRepo, scopeId);
 
-      expect(await countAnchors(scopeId)).to.be.greaterThan(anchorsBefore);
-
-      const result = await connection.sql(SQL`
-        SELECT count(*)::integer as count FROM security_scope_anchor
-        WHERE security_scope_id = ${scopeId} AND anchor_submission_feature_id = ${feat2};
-      `);
-      expect(result.rows[0].count).to.equal(1);
+      expect(await getGrantedIds(scopeId), 'granted after the rebuild').to.deep.equal(
+        [feat1, feat2].sort((a, b) => a - b)
+      );
     });
 
-    it('should exclude secured child when unsecured middle separates it from secured grandparent', async () => {
+    it('should grant the whole subtree of a secured grandparent when an unsecured middle separates a secured child from it', async () => {
       // Hierarchy: grandparent → parent → child
       // Secured:   YES            NO        YES
       //
-      // Key regression test for multi-level ancestry in anchor pruning. A single-level parent
-      // check would see child's immediate parent (parent) is NOT secured and incorrectly make
-      // child an anchor. The recompute's live ancestor_walk reaches grandparent (secured) two
-      // levels up — whose own closure self-loop makes it read as effectively secured — and
-      // correctly prunes child.
+      // The grandparent is the topmost secured match, so the bitmap holds it and every closure
+      // descendant two levels down, the separately secured child included.
       const submissionId = await createTestSubmission(connection);
       const grandparent = await createTestFeature(connection, submissionId, 'survey', { name: 'Grandparent' });
       const parent = await createTestFeature(connection, submissionId, 'sample_site', { name: 'Parent' }, grandparent);
@@ -1357,14 +1228,10 @@ describe('Security scope search (integration)', function () {
       const stmtId = await createPolicyStatement(connection, policyId, urn);
       const scopeId = await setupScopeChain(scopeRepo, stmtId, urn);
 
-      const anchorIds = await getAnchorIds(scopeId);
-      // Grandparent is the root secured feature — it IS an anchor
-      expect(anchorIds).to.include(grandparent);
-      // Child has a secured ancestor (grandparent) — it is NOT an anchor
-      expect(anchorIds).to.not.include(child);
+      expect(await getGrantedIds(scopeId)).to.deep.equal([grandparent, parent, child].sort((a, b) => a - b));
     });
 
-    it('should anchor a secured leaf when no ancestor is secured', async () => {
+    it('should grant only a secured leaf when no ancestor is secured', async () => {
       // Hierarchy: grandparent → parent → child
       // Secured:   NO             NO       YES
       const submissionId = await createTestSubmission(connection);
@@ -1381,19 +1248,17 @@ describe('Security scope search (integration)', function () {
       const stmtId = await createPolicyStatement(connection, policyId, urn);
       const scopeId = await setupScopeChain(scopeRepo, stmtId, urn);
 
-      // Child has no secured ancestors — it IS the anchor
-      const anchorIds = await getAnchorIds(scopeId);
-      expect(anchorIds).to.include(child);
-      expect(anchorIds).to.have.lengthOf(1);
+      // Child has no secured ancestors or descendants, so it is the only feature granted
+      expect(await getGrantedIds(scopeId)).to.deep.equal([child]);
     });
 
-    it('should anchor only the mid-level feature when it alone is secured', async () => {
+    it('should grant the mid-level feature and its descendant, not its ancestor, when it alone is secured', async () => {
       // Hierarchy: grandparent → parent → child
       // Secured:   NO             YES      NO
       const submissionId = await createTestSubmission(connection);
       const grandparent = await createTestFeature(connection, submissionId, 'survey', { name: 'Grandparent' });
       const parent = await createTestFeature(connection, submissionId, 'sample_site', { name: 'Parent' }, grandparent);
-      await createTestFeature(connection, submissionId, 'species_observation', { name: 'Child' }, parent);
+      const child = await createTestFeature(connection, submissionId, 'species_observation', { name: 'Child' }, parent);
 
       // Only the middle level is secured
       await secureFeature(connection, parent);
@@ -1404,32 +1269,24 @@ describe('Security scope search (integration)', function () {
       const stmtId = await createPolicyStatement(connection, policyId, urn);
       const scopeId = await setupScopeChain(scopeRepo, stmtId, urn);
 
-      // Parent has no secured ancestors — it IS the anchor
-      const anchorIds = await getAnchorIds(scopeId);
-      expect(anchorIds).to.include(parent);
-      expect(anchorIds).to.have.lengthOf(1);
+      // Parent is the topmost secured match; the unsecured grandparent is not granted
+      expect(await getGrantedIds(scopeId)).to.deep.equal([parent, child].sort((a, b) => a - b));
     });
 
-    it('should delete anchors and make features publicly visible when security rules are removed', async () => {
+    it('should drop features from the bitmap and make them publicly visible when security rules are removed', async () => {
       const { submissionId, featureId, scopeId } = await setupSecuredScope('Going Public', 'unsecure-test');
 
-      expect(await countAnchors(scopeId)).to.be.greaterThan(0);
+      expect(await getGrantedIds(scopeId)).to.deep.equal([featureId]);
 
       // Anonymous cannot see the secured feature
       const beforeAnon = await searchInSubmission(submissionId, ['survey'], null);
       expect(beforeAnon.map((r) => r.submission_feature_id)).to.not.include(featureId);
 
-      // Remove security + recompute anchors (stale anchor gets cleaned up)
+      // Remove security + rebuild the bitmap
       await unsecureFeature(featureId);
-      await deleteStaleAnchors(scopeId);
-      await computeAnchors(scopeRepo, scopeId);
+      await buildScopeFeatureBitmap(scopeRepo, scopeId);
 
-      // Anchor deleted
-      const anchorResult = await connection.sql(SQL`
-        SELECT count(*)::integer as count FROM security_scope_anchor
-        WHERE anchor_submission_feature_id = ${featureId};
-      `);
-      expect(anchorResult.rows[0].count).to.equal(0);
+      expect(await getGrantedIds(scopeId)).to.be.empty;
 
       // Now anonymous CAN see the feature (no longer secured)
       const afterAnon = await searchInSubmission(submissionId, ['survey'], null);
@@ -1438,17 +1295,16 @@ describe('Security scope search (integration)', function () {
       expect(feature?.is_secured).to.be.false;
     });
 
-    it('should anchor child feature via inherited security from parent (type-scoped URN)', async () => {
+    it('should grant child feature via inherited security from parent (type-scoped URN)', async () => {
       const { childId, scopeId } = await setupInheritedSecurityScope('telemetry', 'inherited-security-test');
 
-      const anchorIds = await getAnchorIds(scopeId);
-      expect(anchorIds).to.include(childId);
-      expect(anchorIds).to.have.lengthOf(1);
+      // The secured survey is not of the URN's type, so only the child is granted
+      expect(await getGrantedIds(scopeId)).to.deep.equal([childId]);
     });
 
-    it('should anchor specific child feature via inherited security (feature-scoped URN)', async () => {
+    it('should grant specific child feature via inherited security (feature-scoped URN)', async () => {
       // Two telemetry children inherit security from the survey — only the one named in the URN
-      // is anchored. The hierarchy is seeded under ONE upload so the closure stores each child's
+      // is granted. The hierarchy is seeded under ONE upload so the closure stores each child's
       // ancestor edge to the secured survey (inherited security needs closure ancestry, not just
       // self-loops).
       const submissionId = await createTestSubmission(connection);
@@ -1464,7 +1320,8 @@ describe('Security scope search (integration)', function () {
         featureTypeName: 'telemetry',
         parentFeatureId: survey
       });
-      const telemetry2 = await insertFeatureRow({
+      // A second telemetry inherits security from the same survey but is not named in the URN.
+      await insertFeatureRow({
         submissionId,
         submissionUploadId: uploadId,
         featureTypeName: 'telemetry',
@@ -1478,14 +1335,11 @@ describe('Security scope search (integration)', function () {
       const stmtId = await createPolicyStatement(connection, policyId, urn);
       const scopeId = await setupScopeChain(scopeRepo, stmtId, urn);
 
-      const anchorIds = await getAnchorIds(scopeId);
-      expect(anchorIds).to.include(telemetry1);
-      expect(anchorIds).to.not.include(telemetry2);
-      expect(anchorIds).to.have.lengthOf(1);
+      expect(await getGrantedIds(scopeId)).to.deep.equal([telemetry1]);
     });
 
-    it('should not anchor child when parent is unsecured (no inherited security)', async () => {
-      // Neither feature is secured — no anchors should be created
+    it('should not grant child when parent is unsecured (no inherited security)', async () => {
+      // Neither feature is secured — the bitmap should be empty
       const submissionId = await createTestSubmission(connection);
       const survey = await createTestFeature(connection, submissionId, 'survey', { name: 'Public Survey' });
       await createTestFeature(connection, submissionId, 'telemetry', { name: 'Public Telemetry' }, survey);
@@ -1498,23 +1352,22 @@ describe('Security scope search (integration)', function () {
       const stmtId = await createPolicyStatement(connection, policyId, urn);
       const scopeId = await setupScopeChain(scopeRepo, stmtId, urn);
 
-      expect(await countAnchors(scopeId)).to.equal(0);
+      expect(await getGrantedIds(scopeId)).to.be.empty;
     });
 
-    it('should remove inherited anchor when parent is unsecured (stale cleanup)', async () => {
+    it('should drop an inherited grant when parent is unsecured and the bitmap is rebuilt', async () => {
       const { surveyId, childId, scopeId } = await setupInheritedSecurityScope('telemetry', 'stale-inherited-test');
 
-      expect(await getAnchorIds(scopeId)).to.include(childId);
+      expect(await getGrantedIds(scopeId)).to.deep.equal([childId]);
 
       // Unsecure the parent — child loses inherited security
       await unsecureFeature(surveyId);
-      await deleteStaleAnchors(scopeId);
-      await computeAnchors(scopeRepo, scopeId);
+      await buildScopeFeatureBitmap(scopeRepo, scopeId);
 
-      expect(await countAnchors(scopeId)).to.equal(0);
+      expect(await getGrantedIds(scopeId)).to.be.empty;
     });
 
-    it('should anchor deep descendant via multi-level inherited security', async () => {
+    it('should grant deep descendant via multi-level inherited security', async () => {
       // survey → sample_site → telemetry (2 levels deep), all under ONE upload so the closure
       // stores telemetry's ancestry up to the secured survey (inherited security needs closure
       // ancestry).
@@ -1545,12 +1398,10 @@ describe('Security scope search (integration)', function () {
       const stmtId = await createPolicyStatement(connection, policyId, urn);
       const scopeId = await setupScopeChain(scopeRepo, stmtId, urn);
 
-      const anchorIds = await getAnchorIds(scopeId);
-      expect(anchorIds).to.include(telemetry);
-      expect(anchorIds).to.have.lengthOf(1);
+      expect(await getGrantedIds(scopeId)).to.deep.equal([telemetry]);
     });
 
-    it('should grant search access to child feature via inherited anchor (end-to-end)', async () => {
+    it('should grant search access to child feature via inherited security (end-to-end)', async () => {
       const { submissionId, childId: telemetry } = await setupInheritedSecurityScope('telemetry', 'e2e-inherited-test');
 
       const userId = connection.systemUserId();
@@ -1565,9 +1416,9 @@ describe('Security scope search (integration)', function () {
       expect(authResults.map((r) => r.submission_feature_id)).to.include(telemetry);
     });
 
-    it('should delete anchors only for unsecured features, preserving anchors for still-secured features', async () => {
-      // 3 secured features → 3 anchors. Unsecure 2, delete their anchors.
-      // The remaining feature's anchor should be untouched.
+    it('should drop only unsecured features from the bitmap, keeping still-secured features', async () => {
+      // 3 secured features are granted. Unsecure 2 and rebuild the bitmap.
+      // The remaining feature stays granted.
       const submissionId = await createTestSubmission(connection);
       const feat1 = await createTestFeature(connection, submissionId, 'survey', { name: 'Stay Secured' });
       const feat2 = await createTestFeature(connection, submissionId, 'survey', { name: 'Going Public 1' });
@@ -1578,27 +1429,51 @@ describe('Security scope search (integration)', function () {
       await rebuildClosureForSubmission(submissionId);
 
       const urn = `urn:${submissionId}:*:*`;
-      const policyId = await createPolicy(connection, 'selective-anchor-test');
+      const policyId = await createPolicy(connection, 'selective-grant-test');
       const stmtId = await createPolicyStatement(connection, policyId, urn);
       const scopeId = await setupScopeChain(scopeRepo, stmtId, urn);
 
-      // All 3 features are anchors
-      expect(await countAnchors(scopeId)).to.equal(3);
+      // All 3 features are granted
+      expect(await getGrantedIds(scopeId)).to.deep.equal([feat1, feat2, feat3].sort((a, b) => a - b));
 
-      // Unsecure feat2 and feat3, recompute anchors (stale anchors get cleaned up)
+      // Unsecure feat2 and feat3, rebuild the bitmap
       await unsecureFeature(feat2);
       await unsecureFeature(feat3);
-      await deleteStaleAnchors(scopeId);
-      await computeAnchors(scopeRepo, scopeId);
+      await buildScopeFeatureBitmap(scopeRepo, scopeId);
 
-      // feat1's anchor remains, feat2 and feat3 are gone
-      expect(await countAnchors(scopeId)).to.equal(1);
+      // feat1 remains granted, feat2 and feat3 are gone
+      expect(await getGrantedIds(scopeId)).to.deep.equal([feat1]);
+    });
 
-      const remaining = await connection.sql(SQL`
-        SELECT anchor_submission_feature_id FROM security_scope_anchor
-        WHERE security_scope_id = ${scopeId};
-      `);
-      expect(remaining.rows[0].anchor_submission_feature_id).to.equal(feat1);
+    it('should keep granting secured children after their secured root is unsecured and the bitmap is rebuilt', async () => {
+      // Hierarchy: root → childA, root → childB, all secured. The root is the topmost secured match,
+      // so the bitmap holds it and both children. Once the root is unsecured, each child is the
+      // topmost secured match of its own subtree and stays granted.
+      const submissionId = await createTestSubmission(connection);
+      const root = await createTestFeature(connection, submissionId, 'survey', { name: 'Root' });
+      const childA = await createTestFeature(connection, submissionId, 'sample_site', { name: 'Child A' }, root);
+      const childB = await createTestFeature(connection, submissionId, 'sample_site', { name: 'Child B' }, root);
+
+      await secureFeature(connection, root);
+      await secureFeature(connection, childA);
+      await secureFeature(connection, childB);
+      await rebuildClosureForSubmission(submissionId);
+
+      const urn = `urn:${submissionId}:*:*`;
+      const policyId = await createPolicy(connection, 'child-promotion-test');
+      const stmtId = await createPolicyStatement(connection, policyId, urn);
+      const scopeId = await setupScopeChain(scopeRepo, stmtId, urn);
+
+      expect(await getGrantedIds(scopeId), 'granted while the root is secured').to.deep.equal(
+        [root, childA, childB].sort((a, b) => a - b)
+      );
+
+      await unsecureFeature(root);
+      await buildScopeFeatureBitmap(scopeRepo, scopeId);
+
+      expect(await getGrantedIds(scopeId), 'granted once the root is unsecured').to.deep.equal(
+        [childA, childB].sort((a, b) => a - b)
+      );
     });
   });
 
@@ -1782,27 +1657,27 @@ describe('Security scope search (integration)', function () {
     });
   });
 
-  describe('Upload status → anchor eligibility', () => {
-    it('should exclude features from denied uploads when computing anchors', async () => {
+  describe('Upload status → bitmap eligibility', () => {
+    it('should exclude features from denied uploads when building the bitmap', async () => {
       const scopeId = await setupApprovalTest('Denied Survey', 'denied-upload-test', { approved: false });
-      expect(await countAnchors(scopeId)).to.equal(0);
+      expect(await getGrantedIds(scopeId)).to.be.empty;
     });
 
-    it('should exclude features from unreviewed uploads when computing anchors', async () => {
+    it('should exclude features from unreviewed uploads when building the bitmap', async () => {
       const scopeId = await setupApprovalTest('Unreviewed Survey', 'unreviewed-upload-test', { approved: false });
-      expect(await countAnchors(scopeId)).to.equal(0);
+      expect(await getGrantedIds(scopeId)).to.be.empty;
     });
 
-    it('should include features from approved uploads when computing anchors', async () => {
+    it('should include features from approved uploads when building the bitmap', async () => {
       // createTestFeature defaults record_effective_date = now(), simulating an approved upload
       const scopeId = await setupApprovalTest('Approved Survey', 'approved-upload-test');
 
-      expect(await countAnchors(scopeId)).to.equal(1);
+      expect(await getGrantedIds(scopeId)).to.have.lengthOf(1);
     });
 
-    it('should exclude features with future record_effective_date when computing anchors', async () => {
-      // A feature whose upload is approved but with a future effective date should
-      // not be anchored — isEffectivelySecured requires record_effective_date <= now().
+    it('should exclude features with future record_effective_date when building the bitmap', async () => {
+      // A feature whose upload is approved but with a future effective date is not current,
+      // so the bitmap does not grant it.
       const submissionId = await createTestSubmission(connection);
       const survey = await createTestFeature(connection, submissionId, 'survey', { name: 'Future Survey' });
       await secureFeature(connection, survey);
@@ -1811,73 +1686,66 @@ describe('Security scope search (integration)', function () {
       await rebuildClosureForSubmission(submissionId);
 
       const urn = `urn:${submissionId}:*:*`;
-      const policyId = await createPolicy(connection, 'future-date-anchor-test');
+      const policyId = await createPolicy(connection, 'future-date-grant-test');
       const stmtId = await createPolicyStatement(connection, policyId, urn);
       const scopeId = await setupScopeChain(scopeRepo, stmtId, urn);
 
-      expect(await countAnchors(scopeId)).to.equal(0);
+      expect(await getGrantedIds(scopeId)).to.be.empty;
     });
 
-    it('should prune anchor when record_effective_date is set to NULL after initial computation', async () => {
-      // Compute anchors for an approved+secured feature, then de-approve it.
-      // deleteStaleAnchorBatch should remove the now-stale anchor.
-      const { featureId: survey, scopeId } = await setupSecuredScope('De-approved Survey', 'de-approve-anchor-test');
+    it('should drop a feature from the bitmap when record_effective_date is set to NULL after the first build', async () => {
+      // Build the bitmap for an approved+secured feature, then de-approve it and rebuild.
+      const { featureId: survey, scopeId } = await setupSecuredScope('De-approved Survey', 'de-approve-grant-test');
 
-      // Anchor exists for the approved+secured feature
-      expect(await countAnchors(scopeId)).to.equal(1);
+      // The approved+secured feature is granted
+      expect(await getGrantedIds(scopeId)).to.deep.equal([survey]);
 
       // De-approve: set record_effective_date to NULL
       await markFeatureUnapproved(survey);
 
-      await deleteStaleAnchors(scopeId);
+      await buildScopeFeatureBitmap(scopeRepo, scopeId);
 
-      expect(await countAnchors(scopeId)).to.equal(0);
+      expect(await getGrantedIds(scopeId)).to.be.empty;
     });
   });
 
-  describe('Narrowed URN anchor computation', () => {
-    it('should anchor a specific feature by ID even when its ancestor is secured', async () => {
+  describe('Narrowed URN bitmap builds', () => {
+    it('should grant a specific feature by ID even when its ancestor is secured', async () => {
       const { telemetry, scopeId } = await setupDeepHierarchyScope(
         ['survey', 'telemetry'],
         (ids) => `urn:${ids.submissionId}:*:${ids.telemetry}`,
         'specific-feature-urn-test'
       );
 
-      const anchorIds = await getAnchorIds(scopeId);
-      expect(anchorIds).to.include(telemetry);
-      expect(anchorIds).to.have.lengthOf(1);
+      expect(await getGrantedIds(scopeId)).to.deep.equal([telemetry]);
     });
 
-    it('should anchor type-scoped features even when a different-type ancestor is secured', async () => {
+    it('should grant type-scoped features even when a different-type ancestor is secured', async () => {
       const { telemetry, scopeId } = await setupDeepHierarchyScope(
         ['survey', 'observation', 'telemetry'],
         (ids) => `urn:${ids.submissionId}:telemetry:*`,
         'type-scoped-urn-test'
       );
 
-      const anchorIds = await getAnchorIds(scopeId);
-      expect(anchorIds).to.include(telemetry);
-      expect(anchorIds).to.have.lengthOf(1);
+      expect(await getGrantedIds(scopeId)).to.deep.equal([telemetry]);
     });
 
-    it('should anchor a specific feature by ID with wildcard submission', async () => {
+    it('should grant a specific feature by ID with wildcard submission', async () => {
       const { telemetry, scopeId } = await setupDeepHierarchyScope(
         ['survey', 'telemetry'],
         (ids) => `urn:*:*:${ids.telemetry}`,
         'wildcard-sub-specific-feature-test'
       );
 
-      const anchorIds = await getAnchorIds(scopeId);
-      expect(anchorIds).to.include(telemetry);
-      expect(anchorIds).to.have.lengthOf(1);
+      expect(await getGrantedIds(scopeId)).to.deep.equal([telemetry]);
     });
 
-    it('should anchor all matching features for wildcard-submission type-scoped URN (urn:*:telemetry:*)', async () => {
+    it('should grant all matching features for wildcard-submission type-scoped URN (urn:*:telemetry:*)', async () => {
       // Two submissions, each with a secured telemetry feature.
       // URN: urn:*:telemetry:* — wildcard submission, type = telemetry.
-      // Both telemetry features should become anchors (no nesting → no pruning).
-      // Note: seed data may contain additional secured telemetry features that also
-      // become anchors — assert on inclusion of test features, not exact count.
+      // Both telemetry features should be granted.
+      // Note: seed data may contain additional secured telemetry features that are also
+      // granted — assert on inclusion of test features, not exact count.
       const sub1 = await createTestSubmission(connection);
       const telem1 = await createTestFeature(connection, sub1, 'telemetry', { name: 'Telem 1' });
       await secureFeature(connection, telem1);
@@ -1898,90 +1766,11 @@ describe('Security scope search (integration)', function () {
       const stmtId = await createPolicyStatement(connection, policyId, urn);
       const scopeId = await setupScopeChain(scopeRepo, stmtId, urn);
 
-      const anchorIds = await getAnchorIds(scopeId);
-      // Both telemetry features are anchors (cross-submission wildcard match)
-      expect(anchorIds).to.include(telem1);
-      expect(anchorIds).to.include(telem2);
-      // Survey feature excluded — wrong feature type for this scope
-      expect(anchorIds).to.not.include(survey);
-    });
-  });
-
-  // ── URN revert → reusable scope anchors are retained ────────────────
-
-  describe('URN revert → reusable scope anchors are retained', () => {
-    it('should have anchors after changing URN away and back to the original', async () => {
-      // Reproduces: policy starts as urn:{sub}:*:*, changed to urn:{sub}:*:{id},
-      // then changed back to urn:{sub}:*:*. The revert finds the existing
-      // security_scope row (scope_hash match). Anchors should still be present
-      // because policy changes revoke access through team_security_scope, not by
-      // deleting reusable security_scope_anchor rows.
-      //
-      // Uses submission-scoped URNs to avoid collisions with seed data policies.
-      const submissionId = await createTestSubmission(connection);
-      const survey = await createTestFeature(connection, submissionId, 'survey', { name: 'Survey' });
-      const child = await createTestFeature(connection, submissionId, 'sample_site', { name: 'Child' }, survey);
-
-      await secureFeature(connection, survey);
-      await secureFeature(connection, child);
-      await rebuildClosureForSubmission(submissionId);
-
-      // ── Step 1: Policy with urn:{sub}:*:* (broad) ──
-      const broadUrn = `urn:${submissionId}:*:*`;
-      const policyId = await createPolicy(connection, 'revert-test');
-      const stmt1 = await createPolicyStatement(connection, policyId, broadUrn);
-      const broadScopeId = await setupScopeChain(scopeRepo, stmt1, broadUrn);
-
-      const userId = connection.systemUserId();
-      const teamId = await createTeam(connection, 'Revert Team');
-      await addTeamMember(connection, teamId, userId);
-      await createTeamPolicy(connection, teamId, policyId);
-      await scopeRepo.insertTeamSecurityScopesForPolicy(teamId, policyId);
-
-      // Anchors exist (survey is the root anchor)
-      expect(await countAnchors(broadScopeId)).to.be.greaterThan(0);
-
-      // ── Step 2: Change URN to urn:{sub}:*:{childId} (narrow) ──
-      await softDeleteStatement(stmt1);
-      // Cleanup: remove old direct scope grants and rebuild team scopes
-      await scopeService.rebuildTeamSecurityScopesForTeams([teamId]);
-      const broadAnchorsBeforePrune = await countAnchors(broadScopeId);
-      await deleteStaleAnchorsViaService(broadScopeId);
-
-      // Broad scope anchors remain cached while no active policy references them.
-      expect(await countAnchors(broadScopeId)).to.equal(broadAnchorsBeforePrune);
-
-      // Create new narrow statement
-      const narrowUrn = `urn:${submissionId}:*:${child}`;
-      const stmt2 = await createPolicyStatement(connection, policyId, narrowUrn);
-      const narrowScopeId = await setupScopeChain(scopeRepo, stmt2, narrowUrn);
-      await scopeRepo.deleteTeamSecurityScopes(teamId);
-      await scopeRepo.insertTeamSecurityScopesFromPolicyChain(teamId);
-
-      expect(await countAnchors(narrowScopeId)).to.be.greaterThan(0);
-
-      // ── Step 3: Revert back to urn:{sub}:*:* (broad again) ──
-      await softDeleteStatement(stmt2);
-      await scopeService.rebuildTeamSecurityScopesForTeams([teamId]);
-      await deleteStaleAnchorsViaService(narrowScopeId);
-
-      // Re-create the original broad statement
-      const stmt3 = await createPolicyStatement(connection, policyId, broadUrn);
-      // setupScopeChain mirrors the real service: insertSecurityScope returns null
-      // (scope_hash already exists from Step 1), so it reuses the existing scope
-      // and reuses the cached anchors.
-      const reusedScopeId = await setupScopeChain(scopeRepo, stmt3, broadUrn);
-      await scopeRepo.deleteTeamSecurityScopes(teamId);
-      await scopeRepo.insertTeamSecurityScopesFromPolicyChain(teamId);
-
-      // Same scope reused (same hash)
-      expect(reusedScopeId).to.equal(broadScopeId);
-
-      // Team has the scope mapped
-      expect(await countTeamScopes(teamId)).to.be.greaterThan(0);
-
-      const anchorCount = await countAnchors(reusedScopeId);
-      expect(anchorCount).to.be.greaterThan(0);
+      const grantedIds = await getGrantedIds(scopeId);
+      const testFeatureIds = [telem1, telem2, survey];
+      // Both telemetry features are granted (cross-submission wildcard match), and the survey feature is not:
+      // it has the wrong feature type for this scope.
+      expect(grantedIds?.filter((id) => testFeatureIds.includes(id))).to.eql([telem1, telem2].sort((a, b) => a - b));
     });
   });
 
@@ -2142,9 +1931,9 @@ describe('Security scope search (integration)', function () {
   // ── findScopeIdsMatchingSubmission → team_policy gate (SIMSBIOHUB-985) ──
 
   describe('findScopeIdsMatchingSubmission → team_policy gate', () => {
-    // Edge case #9 from spec.md: anchor recomputation must not fire for scopes
+    // Edge case #9 from spec.md: scope bitmap refreshes must not fire for scopes
     // outside the team-link set. The repository gates on a live team_policy so
-    // orphaned scopes (no team granted) don't drive wasted anchor-compute jobs.
+    // orphaned scopes (no team granted) don't drive wasted bitmap refresh jobs.
 
     it('should not return scopes for an approved policy with no team_policy', async () => {
       const submissionId = await createTestSubmission(connection);
@@ -2198,178 +1987,6 @@ describe('Security scope search (integration)', function () {
 
       const result = await scopeRepo.findScopeIdsMatchingSubmission(submissionId);
       expect(result.map((r) => r.security_scope_id)).to.include(scopeId);
-    });
-  });
-
-  // ── Keyset pagination → anchor computation correctness ──────────────
-
-  describe('Keyset pagination → anchor computation correctness', () => {
-    it('should promote children to anchors when root is unsecured and scope is recomputed', async () => {
-      // Hierarchy: root → childA, root → childB
-      // All secured. Root is the only anchor (children pruned by ancestor walk).
-      //
-      // This is the key scenario that the old deleteAnchorsForFeatures approach
-      // could not handle: deleting the root anchor left children orphaned because
-      // nothing promoted them. The delete-stale + recompute strategy handles it
-      // automatically — the recompute sees children as candidates with no
-      // candidate ancestor, so they become anchors.
-      const submissionId = await createTestSubmission(connection);
-      const root = await createTestFeature(connection, submissionId, 'survey', { name: 'Root' });
-      const childA = await createTestFeature(connection, submissionId, 'sample_site', { name: 'Child A' }, root);
-      const childB = await createTestFeature(connection, submissionId, 'sample_site', { name: 'Child B' }, root);
-
-      await secureFeature(connection, root);
-      await secureFeature(connection, childA);
-      await secureFeature(connection, childB);
-      await rebuildClosureForSubmission(submissionId);
-
-      const urn = `urn:${submissionId}:*:*`;
-      const policyId = await createPolicy(connection, 'child-promotion-test');
-      const stmtId = await createPolicyStatement(connection, policyId, urn);
-      const scopeId = await setupScopeChain(scopeRepo, stmtId, urn);
-
-      // Before: only root is the anchor (children pruned — root is their candidate ancestor)
-      const anchorsBefore = await connection.sql(SQL`
-        SELECT anchor_submission_feature_id FROM security_scope_anchor
-        WHERE security_scope_id = ${scopeId}
-        ORDER BY anchor_submission_feature_id;
-      `);
-      const anchorIdsBefore = anchorsBefore.rows.map(
-        (r: { anchor_submission_feature_id: number }) => r.anchor_submission_feature_id
-      );
-      expect(anchorIdsBefore).to.include(root);
-      expect(anchorIdsBefore).to.not.include(childA);
-      expect(anchorIdsBefore).to.not.include(childB);
-      expect(anchorIdsBefore).to.have.lengthOf(1);
-
-      // Unsecure the root — it no longer meets candidate criteria
-      await unsecureFeature(root);
-
-      // Service-level orchestration: deleteStaleAnchorBatch → resolveUrnForScope → computeAnchorBatch
-      await refreshAnchorsViaService(scopeId);
-
-      // After: root anchor deleted (stale — unsecured), children promoted to anchors
-      // (they are now the topmost candidates with no candidate ancestor above them)
-      const anchorsAfter = await connection.sql(SQL`
-        SELECT anchor_submission_feature_id FROM security_scope_anchor
-        WHERE security_scope_id = ${scopeId}
-        ORDER BY anchor_submission_feature_id;
-      `);
-      const anchorIdsAfter = anchorsAfter.rows.map(
-        (r: { anchor_submission_feature_id: number }) => r.anchor_submission_feature_id
-      );
-      expect(anchorIdsAfter).to.not.include(root);
-      expect(anchorIdsAfter).to.include(childA);
-      expect(anchorIdsAfter).to.include(childB);
-      expect(anchorIdsAfter).to.have.lengthOf(2);
-    });
-
-    it('should delete all stale anchors across multiple keyset batches', async function () {
-      // BATCH_SIZE in deleteStaleAnchorBatch is 5000. Creating 5001 flat features
-      // (no parent → each is its own anchor) exercises multi-batch stale deletion:
-      //
-      // Setup: 5001 secured flat features → 5001 anchors.
-      // Then unsecure all features → all 5001 anchors become stale.
-      //
-      // Batch 1 (IDs 1..5000): 5000 stale anchors identified and deleted.
-      // Batch 2 (IDs 5001..5001): 1 stale anchor identified and deleted.
-      // Batch 3: no more anchors → null → loop terminates.
-      //
-      // Final state: 0 anchors. If the keyset loop or boundary fallback is broken,
-      // stale anchors survive or the loop hangs.
-      this.timeout(120000);
-
-      const submissionId = await createTestSubmission(connection);
-
-      // Bulk-insert 5001 flat features (no parent → each becomes an anchor)
-      const featureIds = await createTestFeaturesInBulk(connection, submissionId, 'survey', 5001);
-
-      // Secure all features in bulk
-      await secureFeaturesInBulk(featureIds);
-      await rebuildClosureForSubmission(submissionId);
-
-      const urn = `urn:${submissionId}:*:*`;
-      const policyId = await createPolicy(connection, 'multi-batch-stale-delete-test');
-      const stmtId = await createPolicyStatement(connection, policyId, urn);
-      const scopeId = await setupScopeChain(scopeRepo, stmtId, urn);
-
-      // All 5001 flat features are anchors (no ancestor pruning for flat hierarchy)
-      expect(await countAnchors(scopeId)).to.equal(5001);
-
-      // Unsecure all features — every anchor becomes stale
-      await connection.query(
-        `UPDATE submission_feature_security
-         SET record_end_date = now()
-         WHERE submission_feature_id = ANY($1::INTEGER[])
-           AND record_end_date IS NULL`,
-        [featureIds]
-      );
-
-      // Run the paginated stale delete loop
-      let staleLastId = 0;
-      let batchCount = 0;
-
-      while (true) {
-        const staleBatch = await scopeRepo.deleteStaleAnchorBatch(scopeId, staleLastId, null);
-
-        if (!staleBatch) {
-          break;
-        }
-
-        staleLastId = staleBatch.pageLastId;
-        batchCount++;
-      }
-
-      // All stale anchors deleted across multiple batches
-      expect(await countAnchors(scopeId)).to.equal(0);
-
-      // Must have taken more than 1 batch (5001 anchors / 5000 batch size)
-      expect(batchCount).to.be.greaterThan(1);
-    });
-
-    it('should process all candidates across multiple keyset batches', async function () {
-      // BATCH_SIZE in computeAnchorBatch is 5000. Creating a root + 5001
-      // children exercises both the normal multi-batch path AND the boundary-query
-      // fallback:
-      //
-      // Batch 1 (IDs root..root+4999): root is an anchor (no candidate ancestor),
-      //   ~4999 children are pruned (root is their ancestor). result.rows = [root].
-      //   lastId advances to max of batch.
-      //
-      // Batch 2 (IDs root+5000..root+5001): remaining ~2 children, all pruned
-      //   (root is their ancestor). result.rows is EMPTY → triggers the boundary-
-      //   query fallback to advance lastId without producing anchors.
-      //
-      // Final state: exactly 1 anchor (the root). If the keyset loop or fallback
-      // is broken, candidates are lost or the loop hangs.
-      this.timeout(120000);
-
-      const submissionId = await createTestSubmission(connection);
-      const root = await createTestFeature(connection, submissionId, 'survey', { name: 'Root' });
-
-      // Bulk-insert 5001 children under root — enough to span two keyset batches
-      const childIds = await createTestFeaturesInBulk(connection, submissionId, 'sample_site', 5001, root);
-
-      // Secure root + all children in bulk
-      await secureFeaturesInBulk([root, ...childIds]);
-      await rebuildClosureForSubmission(submissionId);
-
-      const urn = `urn:${submissionId}:*:*`;
-      const policyId = await createPolicy(connection, 'multi-batch-test');
-      const stmtId = await createPolicyStatement(connection, policyId, urn);
-      const scopeId = await setupScopeChain(scopeRepo, stmtId, urn);
-
-      // Exactly 1 anchor: the root. All 5001 children are pruned because root
-      // is their candidate ancestor. This proves the keyset loop processed all
-      // candidates across both batches and the boundary-query fallback advanced
-      // the cursor correctly for the all-pruned second batch.
-      expect(await countAnchors(scopeId)).to.equal(1);
-
-      const anchors = await connection.sql(SQL`
-        SELECT anchor_submission_feature_id FROM security_scope_anchor
-        WHERE security_scope_id = ${scopeId};
-      `);
-      expect(anchors.rows[0].anchor_submission_feature_id).to.equal(root);
     });
   });
 

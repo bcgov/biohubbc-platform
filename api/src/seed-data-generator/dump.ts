@@ -131,17 +131,6 @@ export interface SnapshotSecurity {
 }
 
 /**
- * A security-scope anchor row.
- *
- * `scope_hash` (sha256 of the scope URN) is the scope's stable natural key; the global security_scope_id
- * is regenerated each replay, so the anchor is re-bound to the live scope via the hash.
- */
-export interface SnapshotAnchor {
-  feature_uuid: string;
-  scope_hash: string;
-}
-
-/**
  * Per-Group-A-table row counts recorded at generation time.
  *
  * This block is the replay seed's source of truth: after replay rebuilds the submission, it asserts
@@ -163,7 +152,6 @@ export interface SnapshotCounts {
   feature_feature: number;
   artifact: number;
   security: number;
-  anchors: number;
 }
 
 /** The full uuid-keyed fixture for one snapshot submission. */
@@ -183,7 +171,6 @@ export interface SnapshotFixture {
   feature_feature: SnapshotFeatureFeatureEdge[];
   artifact: SnapshotArtifact[];
   security: SnapshotSecurity[];
-  anchors: SnapshotAnchor[];
   counts: SnapshotCounts;
 }
 
@@ -221,7 +208,6 @@ export async function dumpSubmission(connection: IDBConnection, submissionId: nu
   const featureFeature = await dumpFeatureFeature(connection, submissionId);
   const artifact = await dumpArtifact(connection, submissionId);
   const security = await dumpSecurity(connection, submissionId);
-  const anchors = await dumpAnchors(connection, submissionId);
 
   const counts: SnapshotCounts = {
     features: features.length,
@@ -237,8 +223,7 @@ export async function dumpSubmission(connection: IDBConnection, submissionId: nu
     closure: closure.length,
     feature_feature: featureFeature.length,
     artifact: artifact.length,
-    security: security.length,
-    anchors: anchors.length
+    security: security.length
   };
 
   defaultLog.info({ label: 'dumpSubmission', message: 'dumped submission', submissionId, counts });
@@ -259,7 +244,6 @@ export async function dumpSubmission(connection: IDBConnection, submissionId: nu
     feature_feature: featureFeature,
     artifact,
     security,
-    anchors,
     counts
   };
 }
@@ -535,30 +519,6 @@ async function dumpSecurity(connection: IDBConnection, submissionId: number): Pr
     JOIN security_rule sr ON sr.security_rule_id = sfs.security_rule_id
     WHERE sf.submission_id = ${submissionId}
       AND sfs.record_end_date IS NULL;
-  `);
-
-  return response.rows;
-}
-
-/**
- * Read the security-scope anchors for the submission's features, recording each scope's hash.
- *
- * Anchors reference the global security_scope by id (regenerated each replay); scope_hash is the
- * scope's stable natural key the replay rebinds against, so it is joined in here.
- *
- * @param {IDBConnection} connection Transaction-scoped connection.
- * @param {number} submissionId The submission scope.
- * @returns {Promise<SnapshotAnchor[]>} One row per anchor.
- */
-async function dumpAnchors(connection: IDBConnection, submissionId: number): Promise<SnapshotAnchor[]> {
-  const response = await connection.sql<SnapshotAnchor>(SQL`
-    SELECT
-      sf.uuid AS feature_uuid,
-      ss.scope_hash
-    FROM security_scope_anchor anchor
-    JOIN submission_feature sf ON sf.submission_feature_id = anchor.anchor_submission_feature_id
-    JOIN security_scope ss ON ss.security_scope_id = anchor.security_scope_id
-    WHERE sf.submission_id = ${submissionId};
   `);
 
   return response.rows;

@@ -229,7 +229,6 @@ describe('TeamAuthorizationRepository', () => {
           expect(sql).to.include('rb_contains');
           expect(sql).to.match(/^with "caller_grants" as materialized \(/);
           expect(sql.match(/rb_or_agg/g) || []).to.have.lengthOf(1);
-          expect(sql).to.not.include('security_scope_anchor');
           expect(sql).to.include('with recursive historical_ancestry');
           expect(sql).to.include('and not (sf.record_effective_date <= now()');
           expect(sql).to.include('parent.submission_id = child.submission_id');
@@ -260,7 +259,6 @@ describe('TeamAuthorizationRepository', () => {
           expect(sql).to.include('with recursive successor_chain');
           expect(sql).to.include('with recursive historical_ancestry');
           expect(sql).to.include('submission_feature_closure');
-          expect(sql).to.not.include('security_scope_anchor');
           expect(sql).to.not.include('team_security_scope');
           expect(sql).to.not.match(/"?sf"?\."?record_end_date"? is not null/);
           expect(compiled.bindings).to.include.members([100]);
