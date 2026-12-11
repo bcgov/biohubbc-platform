@@ -182,21 +182,21 @@ resources, TLS mode, and the database role source) are explicit in `.env` and th
 
 ## BC Notify (email)
 
-The api sends email through [BC Notify](https://github.com/bcgov/common-notify), and the queue is
-configured and validated for it at startup with the same settings. The gateway URL and request
-timeout are values (`bcNotify.apiUrl` and `bcNotify.requestTimeoutMs` under both
+The api and the queue send email through [BC Notify](https://github.com/bcgov/common-notify): the api
+for secure document access requests, the queue to tell administrators about each new ticket. The
+gateway URL and request timeout are values (`bcNotify.apiUrl` and `bcNotify.requestTimeoutMs` under both
 `biohub-platform-api.app` and `biohub-platform-queue.app` in each `values-<env>.yaml`). The API key and
 the administrators' addresses are secrets, created manually in each namespace:
 
 | Secret | Key | Read by | Holds |
 | --- | --- | --- | --- |
 | `bc-notify-api-key` | `key` | api, queue | The API key issued by the Notify tenant that serves `bcNotify.apiUrl` |
-| `bc-notify-admin-recipients` | `recipients` | api | Comma-separated administrator addresses (at most 100) |
+| `bc-notify-admin-recipients` | `recipients` | api, queue | Comma-separated administrator addresses (at most 100) |
 
 Both secrets are referenced as optional, so pods start without them; a send then fails with an error
 naming the missing variable. PR previews run in `a0ec71-dev` and read its `bc-notify-api-key`, but
-`values-pr.yaml` clears the recipients secret name, so previews email no administrator and reject
-secure document access requests.
+`values-pr.yaml` clears the recipients secret name for both the api and the queue, so previews send no
+new-ticket email and reject secure document access requests.
 
 Create or update the secrets in `a0ec71-dev`, `a0ec71-test` and `a0ec71-prod`. Reading the values
 with `read -rs` keeps them out of the shell history:
@@ -219,3 +219,38 @@ oc rollout restart deployment/<api-deployment> deployment/<queue-deployment> -n 
 
 Outside production a Notify tenant delivers only to addresses on its safelist, so a tenant's
 non-production recipients must be safelisted in the Notify UI first.
+
+### New ticket email
+
+With administrator recipients configured, creating a ticket queues a `ticket-created-notification` job
+in the same transaction, and the queue worker emails the recipients a link to the ticket. The worker
+builds the email in code (`api/src/queue/jobs/ticket-created-notification-message.ts`) and sends it
+inline; it uses no stored Notify template. The worker links to `APP_HOST`, which the queue chart sets
+from `biohub-platform-queue.app.appHost`.
+
+To keep the same email as a template in a Notify tenant, for previews or reuse, create one with these
+values:
+
+| Field | Value |
+| --- | --- |
+| Template title | `BioHub: New ticket notification` |
+| Template type | Email |
+| Subject line of the email | `BioHub: new ticket {{ticketSlug}}` |
+| Syntax type | Handlebars |
+
+Template body:
+
+```text
+A new ticket was created in BioHub.
+
+Subject: {{ticketSubject}}
+
+Created: {{createdAt}}
+
+Link: [{{ticketUrl}}]({{ticketUrl}})
+```
+
+A stored template's body is rendered as Markdown, so each line is its own paragraph and the link is
+written out. Preview values: `ticketSlug` `04900001`, `ticketSubject` `New Submission`, `createdAt`
+`2026-12-06 10:15 Pacific Time`, `ticketUrl`
+`https://biohub-platform.apps.silver.devops.gov.bc.ca/admin/tickets/00000000-0000-0000-0000-000000000000`.

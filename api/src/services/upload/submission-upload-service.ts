@@ -453,7 +453,7 @@ export class SubmissionUploadService extends DBService {
    *
    * @param {CreateSubmissionUpload} submissionUpload The artifact data to insert
    * @param {number} requestorSystemUserId Authenticated user who initiated the upload
-   * @param {number[]} [submitterSystemUserIds] Additional users who may access the upload
+   * @param {number[]} [submitterSystemUserIds] Additional members of the upload's team
    * @returns {Promise<{ submission_upload_id: string }>} Newly created submission upload ID.
    * @memberof SubmissionUploadService
    */
@@ -462,7 +462,7 @@ export class SubmissionUploadService extends DBService {
     requestorSystemUserId: number,
     submitterSystemUserIds: number[] = []
   ): Promise<{ submission_upload_id: string }> {
-    // This team scopes deletion of this upload independently of submission-wide history access.
+    // Members can manage this upload while they also belong to the submission's team, which grants read access.
     const team = await this.teamService.createTeam({
       name: `Submission Upload Team ${submissionUpload.upload_id}`,
       description: `Auto-generated access team for submission upload ${submissionUpload.upload_id}.`,
@@ -1155,7 +1155,8 @@ export class SubmissionUploadService extends DBService {
   /**
    * Delete an unreviewed submission upload and retire its dedicated access team.
    *
-   * Requires owning-contributor membership or system-administrator access; middleware checks the upload team.
+   * Requires owning-contributor membership or system-administrator access; middleware checks the upload and
+   * submission teams.
    * Verifies that the upload belongs to the submission, locks the upload, requires the locked row's
    * decision to still be `pending` (so a concurrent approval cannot slip past the check), soft-deletes
    * the upload and soft-deletes its team. Deletion is expressed by the upload's

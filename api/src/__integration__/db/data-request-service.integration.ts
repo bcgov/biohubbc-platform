@@ -73,6 +73,9 @@ describe('DataRequestService (integration)', function () {
   });
 
   beforeEach(async () => {
+    // Ticket notifications are covered by ticket-created-notification.integration.ts; here no recipients are
+    // configured whatever the environment holds, so creating a ticket queues nothing.
+    sinon.stub(TicketService.dependencies, 'getBcNotifyAdminRecipients').returns([]);
     // pg-boss is not running in the `make test-db` environment; tag rule evaluation is queued, not run, here.
     sinon
       .stub(TagRuleEvaluationService.dependencies, 'publishEvaluateTicketTagRulesJob')

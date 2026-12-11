@@ -77,9 +77,9 @@ export class UploadIngestionService extends DBService {
   }
 
   /**
-   * Resolve additional team members once per identity GUID.
+   * Resolve the additional team members of a new submission or upload once per identity GUID.
    * @param {SubmissionUploadSubmitter[]} submitters - Requested additional submitters.
-   * @return {Promise<number[]>} System user identifiers for submission and upload teams.
+   * @return {Promise<number[]>} System user identifiers of the submitters.
    * @memberof UploadIngestionService
    */
   private async resolveSubmissionUploadSubmitters(submitters: SubmissionUploadSubmitter[]): Promise<number[]> {
@@ -160,8 +160,10 @@ export class UploadIngestionService extends DBService {
    * Does not create a new submission record. Identifies submission by UUID.
    *
    * Requires prior middleware authorization for submission-team access or administrator access.
-   * Validates owning-contributor membership before changing the submission.
-   * Resolves additional submitters and adds them to both teams.
+   * Validates owning-contributor membership before creating the upload.
+   * The caller and the resolved submitters form the upload's team. The submission's team does not change, so a
+   * submitter who does not belong to it has no access until they do. Neither the caller nor the submitters join the
+   * team of the upload's ticket.
    * The Blueprint defaults to the submission's default Blueprint when omitted.
    *
    * @param {CreateExistingSubmissionArchiveUploadInput} input - Submission UUID, archive size, optional
@@ -178,10 +180,11 @@ export class UploadIngestionService extends DBService {
     const byUuid = await this.submissionService.getSubmissionIdByUUID(submissionUuid);
     const submissionRecord = await this.submissionService.getSubmissionRecordBySubmissionId(byUuid.submission_id);
 
-    const authenticatedSystemUserId = this.connection.systemUserId();
+    // Submitters intentionally join only this upload's team, not the submission's team: appending must not widen
+    // access to the whole submission. If a submitter later joins the submission's team, that membership gives them
+    // access to all of its uploads. Their upload team memberships still identify the uploads they were involved
+    // with, and let them delete those uploads.
     const submitterSystemUserIds = await this.resolveSubmissionUploadSubmitters(input.submitters ?? []);
-    const submissionTeamSystemUserIds = [authenticatedSystemUserId, ...submitterSystemUserIds];
-    await this.submissionService.addSubmissionTeamMembers(submissionRecord.team_id, submissionTeamSystemUserIds);
 
     return this._startArchiveUploadForSubmission({
       bytes,

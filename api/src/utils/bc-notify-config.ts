@@ -4,6 +4,14 @@ import { getUnique } from './unique';
 /** Default longest wait for one BC Notify response, milliseconds. */
 const DEFAULT_REQUEST_TIMEOUT_MS = 30000;
 
+/**
+ * Longest allowed wait for one BC Notify response, milliseconds.
+ *
+ * A queued notification job expires, and is retried, after `TICKET_CREATED_NOTIFICATION_EXPIRE_SECONDS`
+ * whether or not its send has finished, so one send must always end well inside that expiry.
+ */
+export const BC_NOTIFY_MAX_REQUEST_TIMEOUT_MS = 60000;
+
 /** Most `to` recipients BC Notify accepts on one email. */
 export const BC_NOTIFY_MAX_RECIPIENTS = 100;
 
@@ -56,6 +64,24 @@ const parseApiUrl = (raw: string): string => {
 };
 
 /**
+ * Read the request timeout, capped at `BC_NOTIFY_MAX_REQUEST_TIMEOUT_MS`.
+ *
+ * @throws {Error} If the value is not a positive whole number or exceeds the cap.
+ * @return {*}  {number} Milliseconds.
+ */
+const readRequestTimeoutMs = (): number => {
+  const timeoutMs = getPositiveWholeNumberEnv('BC_NOTIFY_REQUEST_TIMEOUT_MS', DEFAULT_REQUEST_TIMEOUT_MS);
+
+  if (timeoutMs > BC_NOTIFY_MAX_REQUEST_TIMEOUT_MS) {
+    throw new Error(
+      `BC_NOTIFY_REQUEST_TIMEOUT_MS must be at most ${BC_NOTIFY_MAX_REQUEST_TIMEOUT_MS}, received: ${timeoutMs}`
+    );
+  }
+
+  return timeoutMs;
+};
+
+/**
  * Whether a value has the shape of an email address: one `@` between a non-empty local part and a
  * dotted domain, with no whitespace. BC Notify validates addresses fully; this only catches a
  * configuration typo before it reaches every send.
@@ -103,7 +129,7 @@ export const getBcNotifyConfig = (): BcNotifyConfig => {
   return {
     apiUrl: parseApiUrl(rawUrl),
     apiKey,
-    requestTimeoutMs: getPositiveWholeNumberEnv('BC_NOTIFY_REQUEST_TIMEOUT_MS', DEFAULT_REQUEST_TIMEOUT_MS)
+    requestTimeoutMs: readRequestTimeoutMs()
   };
 };
 
@@ -163,6 +189,6 @@ export const validateBcNotifyConfig = (): void => {
     parseApiUrl(rawUrl);
   }
 
-  getPositiveWholeNumberEnv('BC_NOTIFY_REQUEST_TIMEOUT_MS', DEFAULT_REQUEST_TIMEOUT_MS);
+  readRequestTimeoutMs();
   getBcNotifyAdminRecipients();
 };
