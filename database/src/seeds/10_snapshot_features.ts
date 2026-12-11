@@ -177,11 +177,16 @@ export async function seed(knex: Knex): Promise<void> {
       await insertClosureAndEdges(trx, fixture, idMap);
       await insertArtifactLinks(trx, fixture, idMap, chain, context);
       await insertSecurity(trx, fixture, idMap, context);
-      await buildScopeFeatureBitmaps(trx);
 
       await assertReplayedCounts(trx, fixture, chain.submissionId);
     });
   }
+
+  // A wildcard scope covers every fixture, so its bitmap is built once every fixture is in place.
+  await knex.transaction(async (trx) => {
+    await trx.raw(`SET SCHEMA 'biohub'; SET SEARCH_PATH = 'biohub','public';`);
+    await buildScopeFeatureBitmaps(trx);
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -745,7 +750,8 @@ async function insertSecurity(
  * topmost current, effectively secured features that match the scope's URN and their available closure
  * descendants. Only a scope with an active allow statement of an active approved policy is written; one
  * that grants nothing gets an empty bitmap and every other scope stays NULL. A scope that already holds a
- * bitmap is left alone: the api's compute-scope-feature-bitmap jobs own it from then on.
+ * bitmap is left alone: the api's compute-scope-feature-bitmap jobs own it from then on. It runs once, after
+ * every fixture is replayed, so a scope covering more than one fixture is built from all of them.
  *
  * @param {Knex} knex The seed transaction.
  * @return {*}  {Promise<void>}
