@@ -1,10 +1,18 @@
 import { expect } from 'chai';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { MARTIN_FEATURE_IDS_MIN_REMAINING_SECONDS } from './martin';
 
 /** Repository root, from `api/src/constants`. */
 const REPOSITORY_ROOT = resolve(__dirname, '../../..');
+
+/**
+ * Whether the API is running inside a full repository checkout. An image or mount that holds only `api/` (the compose
+ * api container) has no sibling packages to read; a checkout has them, so a file missing from one still fails.
+ */
+const IN_REPOSITORY_CHECKOUT = ['app', 'database', 'infrastructure'].every((directory) =>
+  existsSync(resolve(REPOSITORY_ROOT, directory))
+);
 
 /** Seconds in each unit a Martin duration can be written in. */
 const DURATION_UNIT_SECONDS: Record<string, number> = { s: 1, m: 60, h: 3600 };
@@ -46,13 +54,21 @@ describe('martin constants', () => {
   describe('feature set age limit', () => {
     // A tile from a feature set is cached for the cache expiry after it was rendered, so the set's age limit must
     // equal that expiry for the documented exposure window (about twice the expiry) to hold.
-    const maxAgeSeconds = Number(
-      matchOnce(
-        readRepositoryFile('database/src/procedures/03_martin_search.ts'),
-        /export const MARTIN_FEATURE_IDS_MAX_AGE_SECONDS = (\d+);/,
-        'MARTIN_FEATURE_IDS_MAX_AGE_SECONDS'
-      )[1]
-    );
+    let maxAgeSeconds: number;
+
+    before(function () {
+      if (!IN_REPOSITORY_CHECKOUT) {
+        this.skip();
+      }
+
+      maxAgeSeconds = Number(
+        matchOnce(
+          readRepositoryFile('database/src/procedures/03_martin_search.ts'),
+          /export const MARTIN_FEATURE_IDS_MAX_AGE_SECONDS = (\d+);/,
+          'MARTIN_FEATURE_IDS_MAX_AGE_SECONDS'
+        )[1]
+      );
+    });
 
     it('equals the tile cache expiry in the Helm values', () => {
       const cacheExpiry = matchOnce(
