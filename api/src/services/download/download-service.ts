@@ -1,5 +1,6 @@
 import { DOWNLOAD_NAME_MAX_LENGTH, SIGNED_URL_EXPIRY_PARQUET_DOWNLOAD } from '../../constants/download';
 import { IDBConnection } from '../../database/db';
+import { ApiConflictError } from '../../errors/api-error';
 import { HTTP403, HTTP404, HTTP409 } from '../../errors/http-error';
 import {
   CreateDownload,
@@ -103,18 +104,15 @@ export class DownloadService extends DBService {
   }
 
   /**
-   * Create a new download request.
+   * Create a download record. No version is created and nothing is queued.
    *
-   * The returned download row is in `pending` status; the worker picks it up
-   * via pg-boss (enqueued by the route handler) and writes one Parquet file
-   * per feature type to S3, inserting one `artifact` + one `download_artifact`
-   * row per file with real byte_size + checksum at the moment the file lands.
+   * A self-serve download gets its first version from the caller straight after
+   * (`createDownloadRequest` calls `rerunDownload`), which is what queues the build. A data
+   * request's draft download has no version until its request is approved, and until then it is
+   * absent from the download reads, which inner-join a download's newest version.
    *
-   * Stub "pending" artifact rows are intentionally NOT created here — creating
-   * them at request time presented a false "this download has a file" signal
-   * before any bytes were written, and forced a second UPDATE once the worker
-   * filled in byte_size/checksum. The worker is now the single owner of
-   * artifact writes.
+   * No artifact row is created here: the worker is the single owner of artifact writes, and writes
+   * each one, with its real byte size and checksum, when the file lands.
    *
    * @param {CreateDownload} payload - The download record to create.
    * @return {Promise<DownloadId>} The created record ID.
@@ -408,6 +406,14 @@ export class DownloadService extends DBService {
    * who the version is returned to: it starts no build and writes no other column, and it applies
    * to any version, with or without a ticket.
    *
+   * A version of a deleted data request's download stays denied: deleting the request withdrew its
+   * releases, so only `denied` is accepted for it.
+   *
+   * A version is approved only once its build is `ready` (or `downloaded`), so the decision is made
+   * on a stored feature set whose counts the admin can see. Until then its contents are not fixed:
+   * a release is built from its policy as it reads when the job runs. `denied` and `pending` are
+   * accepted at any build status.
+   *
    * Does not enforce authorization — the route admits system administrators only.
    *
    * @param {string} downloadId - The parent download ID.
@@ -416,6 +422,8 @@ export class DownloadService extends DBService {
    * @return {Promise<DownloadVersionDecisionResult>} The version id and its stored decision.
    * @throws {ApiNotFoundError} When the download version does not exist.
    * @throws {HTTP404} When the download version does not belong to the parent download.
+   * @throws {ApiConflictError} When the decision is not `denied` and the download belongs to a deleted data request,
+   *   or when the decision is `approved` and the version's build is not ready.
    * @memberof DownloadService
    */
   async updateDownloadVersionDecision(
@@ -429,11 +437,41 @@ export class DownloadService extends DBService {
       throw new HTTP404('Download version not found');
     }
 
+    // Read after the version lock: a decision that waited behind a request's delete sees the deleted request.
+    if (decision !== 'denied' && (await this.downloadRepository.isDownloadOfDeletedDataRequest(downloadId))) {
+      throw new ApiConflictError('This release belongs to a deleted data request. Its decision cannot be changed.', [
+        'DownloadService->updateDownloadVersionDecision',
+        { downloadId, downloadVersionId }
+      ]);
+    }
+
     if (version.decision === decision) {
       return { download_version_id: version.download_version_id, decision: version.decision };
     }
 
+    if (decision === 'approved' && version.status !== 'ready' && version.status !== 'downloaded') {
+      throw new ApiConflictError('This release is not built yet. Approve it once its build is ready.', [
+        'DownloadService->updateDownloadVersionDecision',
+        { downloadId, downloadVersionId, status: version.status }
+      ]);
+    }
+
     return this.downloadVersionRepository.updateDownloadVersionDecision(downloadVersionId, decision);
+  }
+
+  /**
+   * Set every active version of a download to denied, already denied ones included, so nothing of
+   * it is returned to anyone but a system admin and the write waits on any decision in flight on
+   * any version.
+   *
+   * Does not enforce authorization.
+   *
+   * @param {string} downloadId - The parent download ID.
+   * @return {Promise<void>}
+   * @memberof DownloadService
+   */
+  async denyDownloadVersions(downloadId: string): Promise<void> {
+    return this.downloadVersionRepository.denyDownloadVersions(downloadId);
   }
 
   /**

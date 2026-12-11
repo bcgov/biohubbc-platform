@@ -30,6 +30,9 @@ describe('Submission team feature access (integration)', function () {
     sinon
       .stub(SecurityScopeService.dependencies, 'publishComputeScopeAnchorsJob')
       .resolves({ status: 'published', jobId: 'stub-job-id' });
+    sinon
+      .stub(SecurityScopeService.dependencies, 'publishComputeScopeFeatureBitmapJob')
+      .resolves({ status: 'published', jobId: 'stub-job-id' });
 
     connection = getAPIUserDBConnection();
     await connection.open();
@@ -130,7 +133,7 @@ describe('Submission team feature access (integration)', function () {
 
   it('filters each list and its count by feature type, and lists the types each list holds', async () => {
     const survey = await createFeature('survey');
-    const observation = await createFeature('observation');
+    const observation = await createFeature('species_observation');
     const unreviewed = await createFeature('animal');
 
     // Secured and without a policy grant: neither may hide a type from the team's lists.
@@ -148,7 +151,7 @@ describe('Submission team feature access (integration)', function () {
 
     const repository = new SubmissionFeatureRepository(connection);
     const ids = (rows: { submission_feature_id: number }[]) => rows.map((row) => row.submission_feature_id);
-    const observations = { lifecycle: 'current' as const, featureTypeName: 'observation' };
+    const observations = { lifecycle: 'current' as const, featureTypeName: 'species_observation' };
 
     expect(ids(await repository.getSubmissionFeatures(submissionId, observations))).to.eql([
       observation.submissionFeatureId
@@ -161,7 +164,7 @@ describe('Submission team feature access (integration)', function () {
 
     // Published and current only: the unreviewed animal is not a type of the submission's list.
     expect(await repository.getSubmissionFeatureTypes(submissionId, { lifecycle: 'current' })).to.eql([
-      { feature_type_name: 'observation' },
+      { feature_type_name: 'species_observation' },
       { feature_type_name: 'survey' }
     ]);
 
@@ -169,7 +172,7 @@ describe('Submission team feature access (integration)', function () {
     const uploadId = observation.submissionUploadId;
     expect(await repository.getSubmissionUploadFeatureTypes(submissionId, uploadId)).to.eql([
       { feature_type_name: 'animal' },
-      { feature_type_name: 'observation' }
+      { feature_type_name: 'species_observation' }
     ]);
     expect(
       ids(await repository.getSubmissionUploadFeatures(submissionId, uploadId, { featureTypeName: 'animal' }))

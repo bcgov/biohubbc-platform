@@ -3,24 +3,27 @@ import { describe } from 'mocha';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import { getMockDBConnection } from '../__mocks__/db';
+import { ApiConflictError, ApiNotFoundError } from '../errors/api-error';
 import { HTTP400 } from '../errors/http-error';
 import { CreateDataRequestPayload, DataRequest, UpdateDataRequest } from '../models/data-request';
 import { ExpressionTree } from '../models/expression-tree';
-import { PolicyEffect } from '../models/policy-statement';
+import { Policy, PolicyStatus } from '../models/policy';
+import { PolicyEffect, PolicyStatement } from '../models/policy-statement';
 import { TeamMemberWithUser } from '../models/team-member';
-import { TeamPolicy } from '../models/team-policy';
+import { TeamPolicyDetails } from '../models/team-policy';
 import { Ticket } from '../models/ticket';
 import { DataRequestRepository } from '../repositories/data-request-repository';
 import { FeatureIngestionRepository } from '../repositories/ingestion/feature-ingestion-repository';
 import { PolicyExpressionService } from './access-policy/policy-expression-service';
 import { PolicyService } from './access-policy/policy-service';
-import { PolicyWithStatements } from './access-policy/policy-service.interface';
+import { PolicyDetail, PolicyWithStatements } from './access-policy/policy-service.interface';
 import { PolicyStatementService } from './access-policy/policy-statement-service';
 import { TeamMemberService } from './access-policy/team-member-service';
 import { TeamPolicyService } from './access-policy/team-policy-service';
 import { TeamService } from './access-policy/team-service';
 import { CodeService } from './code-service';
 import { DataRequestService } from './data-request-service';
+import { DownloadService } from './download/download-service';
 import { ExpressionTreeService } from './expression-tree-service';
 import { TagRuleEvaluationService } from './tag-rule-evaluation-service';
 import { TicketService } from './ticket-service';
@@ -44,6 +47,7 @@ describe('DataRequestService', () => {
     team_id: 'b2c3d4e5-f6a7-8901-bcde-f12345678901',
     requested_by: 1,
     ticket_id: 'd4e5f6a7-b8c9-0123-def0-234567890123',
+    download_id: 'e5f6a7b8-c9d0-1234-efab-345678901234',
     policy_id: 'f5f6a7b8-c9d0-1234-efab-345678901234',
     status: 'requested',
     create_date: '2026-04-17T00:00:00.000Z'
@@ -87,6 +91,12 @@ describe('DataRequestService', () => {
     }))
   });
 
+  // The draft download a request creates. The id is what the request row and the team link carry.
+  const stubDraftDownload = () => ({
+    createDownloadStub: sinon.stub(DownloadService.prototype, 'createDownload').resolves({ download_id: 'download-1' }),
+    createDownloadTeamStub: sinon.stub(DownloadService.prototype, 'createDownloadTeam').resolves()
+  });
+
   // Minimal valid ExpressionTree used to drive the expression-write branch.
   const buildMockExpression = (): ExpressionTree => ({
     type: 'expression',
@@ -112,7 +122,9 @@ describe('DataRequestService', () => {
         requested_by: 1,
         requested_by_name: 'Test User',
         ticket_id: mockDataRequest.ticket_id,
-        policy_id: mockDataRequest.policy_id
+        download_id: mockDataRequest.download_id,
+        policy_id: mockDataRequest.policy_id,
+        latest_download_version_id: null
       }
     ];
     const filters = { keyword: 'research' };
@@ -130,7 +142,7 @@ describe('DataRequestService', () => {
   });
 
   describe('getDataRequestRecipients', () => {
-    it("returns the members of every team the request's policy is assigned to, each user once, ordered by name", async () => {
+    it("returns the members of the requesting team and of every team the request's policy is assigned to, each user once, ordered by name", async () => {
       const robin = {
         team_member_id: 'tm-1',
         system_user_id: 1,
@@ -154,30 +166,63 @@ describe('DataRequestService', () => {
         .stub(TeamPolicyService.prototype, 'getTeamsByPolicyId')
         .resolves([{ team_id: 'team-1' }, { team_id: 'team-2' }] as any);
       const getMembersStub = sinon.stub(TeamMemberService.prototype, 'getTeamMembersWithUsers');
-      getMembersStub.withArgs('team-1').resolves([robin]);
-      getMembersStub.withArgs('team-2').resolves([robinInSecondTeam, alex]);
+      getMembersStub.withArgs(mockDataRequest.team_id).resolves([robin]);
+      getMembersStub.withArgs('team-1').resolves([robinInSecondTeam]);
+      getMembersStub.withArgs('team-2').resolves([alex]);
 
       const service = new DataRequestService(getMockDBConnection());
       const result = await service.getDataRequestRecipients(mockDataRequest.data_request_id);
 
       expect(getDataRequestStub).to.have.been.calledOnceWith(mockDataRequest.data_request_id);
       expect(getTeamsStub).to.have.been.calledOnceWith(mockDataRequest.policy_id);
+      expect(getMembersStub).to.have.been.calledThrice;
       expect(result).to.eql([
         { system_user_id: 2, user_identifier: 'auser', display_name: null, email: 'alex@example.com' },
         { system_user_id: 1, user_identifier: 'ruser', display_name: 'User, Robin', email: null }
       ]);
     });
 
-    it('returns no recipients when the policy is assigned to no team', async () => {
+    it("returns the requesting team's members when the policy is assigned to no team", async () => {
       sinon.stub(DataRequestRepository.prototype, 'getDataRequestById').resolves(mockDataRequest);
       sinon.stub(TeamPolicyService.prototype, 'getTeamsByPolicyId').resolves([]);
-      const getMembersStub = sinon.stub(TeamMemberService.prototype, 'getTeamMembersWithUsers');
+      const getMembersStub = sinon
+        .stub(TeamMemberService.prototype, 'getTeamMembersWithUsers')
+        .resolves([mockTeamMember]);
 
       const service = new DataRequestService(getMockDBConnection());
       const result = await service.getDataRequestRecipients(mockDataRequest.data_request_id);
 
-      expect(result).to.eql([]);
-      expect(getMembersStub).not.to.have.been.called;
+      expect(getMembersStub).to.have.been.calledOnceWith(mockDataRequest.team_id);
+      expect(result).to.eql([
+        {
+          system_user_id: mockTeamMember.system_user_id,
+          user_identifier: mockTeamMember.user_identifier,
+          display_name: mockTeamMember.display_name,
+          email: mockTeamMember.email
+        }
+      ]);
+    });
+
+    it('reads the requesting team once when the policy is also assigned to it', async () => {
+      sinon.stub(DataRequestRepository.prototype, 'getDataRequestById').resolves(mockDataRequest);
+      sinon.stub(TeamPolicyService.prototype, 'getTeamsByPolicyId').resolves([
+        {
+          team_policy_id: 'a7b8c9d0-e1f2-3456-abcd-567890123456',
+          team_id: mockDataRequest.team_id,
+          policy_id: mockDataRequest.policy_id,
+          record_end_date: null,
+          team_name: 'Requesting team',
+          policy_name: 'Data request policy'
+        }
+      ]);
+      const getMembersStub = sinon
+        .stub(TeamMemberService.prototype, 'getTeamMembersWithUsers')
+        .resolves([mockTeamMember]);
+
+      const service = new DataRequestService(getMockDBConnection());
+      await service.getDataRequestRecipients(mockDataRequest.data_request_id);
+
+      expect(getMembersStub).to.have.been.calledOnceWith(mockDataRequest.team_id);
     });
 
     it('does not read recipients when the data request does not exist', async () => {
@@ -197,7 +242,7 @@ describe('DataRequestService', () => {
   });
 
   describe('deleteDataRequestRecipient', () => {
-    it("ends the user's membership of every team the request's policy is assigned to", async () => {
+    it("ends the user's membership of the requesting team and of every team the request's policy is assigned to", async () => {
       sinon.stub(DataRequestRepository.prototype, 'getDataRequestById').resolves(mockDataRequest);
       const getTeamsStub = sinon
         .stub(TeamPolicyService.prototype, 'getTeamsByPolicyId')
@@ -208,12 +253,16 @@ describe('DataRequestService', () => {
       await service.deleteDataRequestRecipient(mockDataRequest.data_request_id, 42);
 
       expect(getTeamsStub).to.have.been.calledOnceWith(mockDataRequest.policy_id);
-      expect(deleteMemberStub).to.have.been.calledTwice;
-      expect(deleteMemberStub.firstCall).to.have.been.calledWith({ team_id: 'team-1', system_user_id: 42 });
-      expect(deleteMemberStub.secondCall).to.have.been.calledWith({ team_id: 'team-2', system_user_id: 42 });
+      expect(deleteMemberStub).to.have.been.calledThrice;
+      expect(deleteMemberStub.firstCall).to.have.been.calledWith({
+        team_id: mockDataRequest.team_id,
+        system_user_id: 42
+      });
+      expect(deleteMemberStub.secondCall).to.have.been.calledWith({ team_id: 'team-1', system_user_id: 42 });
+      expect(deleteMemberStub.thirdCall).to.have.been.calledWith({ team_id: 'team-2', system_user_id: 42 });
     });
 
-    it('removes nobody when the policy is assigned to no team', async () => {
+    it("ends only the user's membership of the requesting team when the policy is assigned to no team", async () => {
       sinon.stub(DataRequestRepository.prototype, 'getDataRequestById').resolves(mockDataRequest);
       sinon.stub(TeamPolicyService.prototype, 'getTeamsByPolicyId').resolves([]);
       const deleteMemberStub = sinon.stub(TeamMemberService.prototype, 'deleteTeamMemberByUser').resolves();
@@ -221,7 +270,7 @@ describe('DataRequestService', () => {
       const service = new DataRequestService(getMockDBConnection());
       await service.deleteDataRequestRecipient(mockDataRequest.data_request_id, 42);
 
-      expect(deleteMemberStub).not.to.have.been.called;
+      expect(deleteMemberStub).to.have.been.calledOnceWith({ team_id: mockDataRequest.team_id, system_user_id: 42 });
     });
 
     it('removes nobody when the data request does not exist', async () => {
@@ -263,7 +312,7 @@ describe('DataRequestService', () => {
           buildStatement({ submission_feature_urn: 'urn:*:telemetry:*' })
         ],
         expressions: [{ policy_expression_id: 'policy-expression-1', expression }]
-      } as unknown as PolicyWithStatements;
+      } as unknown as PolicyDetail;
 
       const getDataRequestStub = sinon
         .stub(DataRequestRepository.prototype, 'getDataRequestById')
@@ -290,7 +339,7 @@ describe('DataRequestService', () => {
           buildStatement({ submission_feature_urn: 'not-a-urn' })
         ],
         expressions: []
-      } as unknown as PolicyWithStatements;
+      } as unknown as PolicyDetail;
 
       sinon.stub(DataRequestRepository.prototype, 'getDataRequestById').resolves(mockDataRequest);
       sinon.stub(PolicyService.prototype, 'getPolicyWithStatements').resolves(policy);
@@ -311,7 +360,7 @@ describe('DataRequestService', () => {
           buildStatement({ submission_feature_urn: 'urn:*:*:*', policy_expression_id: 'policy-expression-1' })
         ],
         expressions: [{ policy_expression_id: 'policy-expression-1', expression }]
-      } as unknown as PolicyWithStatements;
+      } as unknown as PolicyDetail;
 
       sinon.stub(DataRequestRepository.prototype, 'getDataRequestById').resolves(mockDataRequest);
       sinon.stub(PolicyService.prototype, 'getPolicyWithStatements').resolves(policy);
@@ -338,7 +387,7 @@ describe('DataRequestService', () => {
           buildStatement({ submission_feature_urn: 'urn:*:*:*' })
         ],
         expressions: [{ policy_expression_id: 'policy-expression-1', expression }]
-      } as unknown as PolicyWithStatements;
+      } as unknown as PolicyDetail;
 
       sinon.stub(DataRequestRepository.prototype, 'getDataRequestById').resolves(mockDataRequest);
       sinon.stub(PolicyService.prototype, 'getPolicyWithStatements').resolves(policy);
@@ -536,7 +585,7 @@ describe('DataRequestService', () => {
     );
   });
 
-  it('createDataRequestForTicket inserts every system_user_ids entry into both teams without unioning the requester', async () => {
+  it('createDataRequestForTicket inserts every system_user_ids entry into the requesting team without unioning the requester', async () => {
     // Verifies: the service treats `system_user_ids` as the canonical access list and does NOT add the
     // requester back in. Union-with-requester semantics belong to the user-facing route, not the service.
     const mockDB = getMockDBConnection();
@@ -544,17 +593,10 @@ describe('DataRequestService', () => {
 
     sinon
       .stub(TeamService.prototype, 'createTeam')
-      .onFirstCall()
-      .resolves({ team_id: 'dr-team', name: 'dr', description: null, member_count: 0 })
-      .onSecondCall()
-      .resolves({ team_id: 'policy-team', name: 'policy', description: null, member_count: 0 });
+      .resolves({ team_id: 'dr-team', name: 'dr', description: null, member_count: 0 });
     const createTeamMemberStub = sinon.stub(TeamMemberService.prototype, 'createTeamMember').resolves(mockTeamMember);
     sinon.stub(PolicyService.prototype, 'createPolicyWithStatements').resolves(buildMockPolicy());
-    sinon.stub(TeamPolicyService.prototype, 'createTeamPolicy').resolves({
-      team_policy_id: 'tp-1',
-      team_id: 'policy-team',
-      policy_id: 'f6a7b8c9-d0e1-2345-fabc-456789012345'
-    } as TeamPolicy);
+    stubDraftDownload();
     sinon.stub(DataRequestRepository.prototype, 'createDataRequest').resolves(mockDataRequest);
     sinon.stub(DataRequestService.prototype, 'getDataRequestById').resolves(mockDataRequest);
 
@@ -565,8 +607,8 @@ describe('DataRequestService', () => {
       system_user_ids: [42, 99]
     });
 
-    // 2 members × 2 teams = 4 inserts. The requester (7) is absent — caller owns that decision.
-    expect(createTeamMemberStub).to.have.callCount(4);
+    // 2 members × 1 team = 2 inserts. The requester (7) is absent — caller owns that decision.
+    expect(createTeamMemberStub).to.have.callCount(2);
     const seen = new Set(createTeamMemberStub.getCalls().map((call) => call.args[0].system_user_id));
     expect(seen).to.deep.equal(new Set([42, 99]));
   });
@@ -579,17 +621,10 @@ describe('DataRequestService', () => {
 
     sinon
       .stub(TeamService.prototype, 'createTeam')
-      .onFirstCall()
-      .resolves({ team_id: 'dr-team', name: 'dr', description: null, member_count: 0 })
-      .onSecondCall()
-      .resolves({ team_id: 'policy-team', name: 'policy', description: null, member_count: 0 });
+      .resolves({ team_id: 'dr-team', name: 'dr', description: null, member_count: 0 });
     const createTeamMemberStub = sinon.stub(TeamMemberService.prototype, 'createTeamMember').resolves(mockTeamMember);
     sinon.stub(PolicyService.prototype, 'createPolicyWithStatements').resolves(buildMockPolicy());
-    sinon.stub(TeamPolicyService.prototype, 'createTeamPolicy').resolves({
-      team_policy_id: 'tp-1',
-      team_id: 'policy-team',
-      policy_id: 'f6a7b8c9-d0e1-2345-fabc-456789012345'
-    } as TeamPolicy);
+    stubDraftDownload();
     sinon.stub(DataRequestRepository.prototype, 'createDataRequest').resolves(mockDataRequest);
     sinon.stub(DataRequestService.prototype, 'getDataRequestById').resolves(mockDataRequest);
 
@@ -599,8 +634,8 @@ describe('DataRequestService', () => {
       system_user_ids: [42, 42, 99]
     });
 
-    // 2 unique members × 2 teams = 4 inserts; values across calls are {42, 99}.
-    expect(createTeamMemberStub).to.have.callCount(4);
+    // 2 unique members × 1 team = 2 inserts; values across calls are {42, 99}.
+    expect(createTeamMemberStub).to.have.callCount(2);
     const seen = new Set(createTeamMemberStub.getCalls().map((call) => call.args[0].system_user_id));
     expect(seen).to.deep.equal(new Set([42, 99]));
   });
@@ -612,17 +647,10 @@ describe('DataRequestService', () => {
 
     sinon
       .stub(TeamService.prototype, 'createTeam')
-      .onFirstCall()
-      .resolves({ team_id: 'dr-team', name: 'dr', description: null, member_count: 0 })
-      .onSecondCall()
-      .resolves({ team_id: 'policy-team', name: 'policy', description: null, member_count: 0 });
+      .resolves({ team_id: 'dr-team', name: 'dr', description: null, member_count: 0 });
     const createTeamMemberStub = sinon.stub(TeamMemberService.prototype, 'createTeamMember').resolves(mockTeamMember);
     sinon.stub(PolicyService.prototype, 'createPolicyWithStatements').resolves(buildMockPolicy());
-    sinon.stub(TeamPolicyService.prototype, 'createTeamPolicy').resolves({
-      team_policy_id: 'tp-1',
-      team_id: 'policy-team',
-      policy_id: 'f6a7b8c9-d0e1-2345-fabc-456789012345'
-    } as TeamPolicy);
+    stubDraftDownload();
     sinon.stub(DataRequestRepository.prototype, 'createDataRequest').resolves(mockDataRequest);
     sinon.stub(DataRequestService.prototype, 'getDataRequestById').resolves(mockDataRequest);
 
@@ -642,18 +670,11 @@ describe('DataRequestService', () => {
       .resolves([{ feature_type_id: 2, name: 'telemetry', display_name: 'Telemetry', description: null }]);
     sinon
       .stub(TeamService.prototype, 'createTeam')
-      .onFirstCall()
-      .resolves({ team_id: 'dr-team', name: 'dr', description: null, member_count: 0 })
-      .onSecondCall()
-      .resolves({ team_id: 'policy-team', name: 'policy', description: null, member_count: 0 });
+      .resolves({ team_id: 'dr-team', name: 'dr', description: null, member_count: 0 });
     const createPolicyStub = sinon
       .stub(PolicyService.prototype, 'createPolicyWithStatements')
       .resolves(buildMockPolicy(['st-1']));
-    sinon.stub(TeamPolicyService.prototype, 'createTeamPolicy').resolves({
-      team_policy_id: 'tp-1',
-      team_id: 'policy-team',
-      policy_id: 'f6a7b8c9-d0e1-2345-fabc-456789012345'
-    } as TeamPolicy);
+    stubDraftDownload();
     sinon.stub(DataRequestRepository.prototype, 'createDataRequest').resolves(mockDataRequest);
     sinon.stub(DataRequestService.prototype, 'getDataRequestById').resolves(mockDataRequest);
 
@@ -686,10 +707,7 @@ describe('DataRequestService', () => {
 
     sinon
       .stub(TeamService.prototype, 'createTeam')
-      .onFirstCall()
-      .resolves({ team_id: 'dr-team', name: 'dr', description: null, member_count: 0 })
-      .onSecondCall()
-      .resolves({ team_id: 'policy-team', name: 'policy', description: null, member_count: 0 });
+      .resolves({ team_id: 'dr-team', name: 'dr', description: null, member_count: 0 });
     sinon.stub(TeamMemberService.prototype, 'createTeamMember').resolves(mockTeamMember);
 
     const createPolicyStub = sinon
@@ -703,11 +721,7 @@ describe('DataRequestService', () => {
       description: null
     });
     sinon.stub(PolicyStatementService.prototype, 'updatePolicyStatement').resolves({} as any);
-    sinon.stub(TeamPolicyService.prototype, 'createTeamPolicy').resolves({
-      team_policy_id: 'tp-1',
-      team_id: 'policy-team',
-      policy_id: 'f6a7b8c9-d0e1-2345-fabc-456789012345'
-    } as TeamPolicy);
+    stubDraftDownload();
     sinon.stub(DataRequestRepository.prototype, 'createDataRequest').resolves(mockDataRequest);
     sinon.stub(DataRequestService.prototype, 'getDataRequestById').resolves(mockDataRequest);
 
@@ -720,10 +734,12 @@ describe('DataRequestService', () => {
       expression: buildMockExpression()
     });
 
-    // Step 4: createPolicyWithStatements is called once; policy data carries status:'requested'
-    // and a non-empty description (the description is human-readable context, not load-bearing).
+    // Step 4: createPolicyWithStatements is called once; policy data carries status:'requested', the
+    // name the requester sees on the request's download (read like the ticket subject), and a non-empty
+    // description (the description is human-readable context, not load-bearing).
     expect(createPolicyStub).to.have.been.calledOnce;
     expect(createPolicyStub.firstCall.args[0].status).to.equal('requested');
+    expect(createPolicyStub.firstCall.args[0].name).to.equal('Data Request: observation, telemetry — r');
     expect(createPolicyStub.firstCall.args[0].description).to.be.a('string').and.not.empty;
 
     // Step 5: statements array deeply equals the per-feature-type ALLOW URNs in order.
@@ -749,10 +765,7 @@ describe('DataRequestService', () => {
       .resolves({ expression_id: 'expr-1' });
     sinon
       .stub(TeamService.prototype, 'createTeam')
-      .onFirstCall()
-      .resolves({ team_id: 'dr-team', name: 'dr', description: null, member_count: 0 })
-      .onSecondCall()
-      .resolves({ team_id: 'policy-team', name: 'policy', description: null, member_count: 0 });
+      .resolves({ team_id: 'dr-team', name: 'dr', description: null, member_count: 0 });
     sinon.stub(TeamMemberService.prototype, 'createTeamMember').resolves(mockTeamMember);
     sinon.stub(PolicyService.prototype, 'createPolicyWithStatements').resolves(buildMockPolicy(['st-1', 'st-2']));
     sinon.stub(PolicyExpressionService.prototype, 'ensurePolicyExpression').resolves({
@@ -763,11 +776,7 @@ describe('DataRequestService', () => {
       description: null
     });
     sinon.stub(PolicyStatementService.prototype, 'updatePolicyStatement').resolves({} as any);
-    sinon.stub(TeamPolicyService.prototype, 'createTeamPolicy').resolves({
-      team_policy_id: 'tp-1',
-      team_id: 'policy-team',
-      policy_id: 'f6a7b8c9-d0e1-2345-fabc-456789012345'
-    } as TeamPolicy);
+    stubDraftDownload();
     sinon.stub(DataRequestRepository.prototype, 'createDataRequest').resolves(mockDataRequest);
     sinon.stub(DataRequestService.prototype, 'getDataRequestById').resolves(mockDataRequest);
 
@@ -799,10 +808,7 @@ describe('DataRequestService', () => {
     sinon.stub(ExpressionTreeService.prototype, 'writeExpressionTree').resolves({ expression_id: 'expr-1' });
     sinon
       .stub(TeamService.prototype, 'createTeam')
-      .onFirstCall()
-      .resolves({ team_id: 'dr-team', name: 'dr', description: null, member_count: 0 })
-      .onSecondCall()
-      .resolves({ team_id: 'policy-team', name: 'policy', description: null, member_count: 0 });
+      .resolves({ team_id: 'dr-team', name: 'dr', description: null, member_count: 0 });
     sinon.stub(TeamMemberService.prototype, 'createTeamMember').resolves(mockTeamMember);
     // Step 2: policy creation returns two statements whose ids drive the link calls.
     sinon.stub(PolicyService.prototype, 'createPolicyWithStatements').resolves(buildMockPolicy(['st-1', 'st-2']));
@@ -816,11 +822,7 @@ describe('DataRequestService', () => {
         description: null
       });
     const updateStatementStub = sinon.stub(PolicyStatementService.prototype, 'updatePolicyStatement').resolves();
-    sinon.stub(TeamPolicyService.prototype, 'createTeamPolicy').resolves({
-      team_policy_id: 'tp-1',
-      team_id: 'policy-team',
-      policy_id: 'f6a7b8c9-d0e1-2345-fabc-456789012345'
-    } as TeamPolicy);
+    stubDraftDownload();
     sinon.stub(DataRequestRepository.prototype, 'createDataRequest').resolves(mockDataRequest);
     sinon.stub(DataRequestService.prototype, 'getDataRequestById').resolves(mockDataRequest);
 
@@ -858,19 +860,12 @@ describe('DataRequestService', () => {
 
     sinon
       .stub(TeamService.prototype, 'createTeam')
-      .onFirstCall()
-      .resolves({ team_id: 'dr-team', name: 'dr', description: null, member_count: 0 })
-      .onSecondCall()
-      .resolves({ team_id: 'policy-team', name: 'policy', description: null, member_count: 0 });
+      .resolves({ team_id: 'dr-team', name: 'dr', description: null, member_count: 0 });
     sinon.stub(TeamMemberService.prototype, 'createTeamMember').resolves(mockTeamMember);
     const createPolicyStub = sinon
       .stub(PolicyService.prototype, 'createPolicyWithStatements')
       .resolves(buildMockPolicy(['st-1']));
-    sinon.stub(TeamPolicyService.prototype, 'createTeamPolicy').resolves({
-      team_policy_id: 'tp-1',
-      team_id: 'policy-team',
-      policy_id: 'f6a7b8c9-d0e1-2345-fabc-456789012345'
-    } as TeamPolicy);
+    stubDraftDownload();
     sinon.stub(DataRequestRepository.prototype, 'createDataRequest').resolves(mockDataRequest);
     sinon.stub(DataRequestService.prototype, 'getDataRequestById').resolves(mockDataRequest);
 
@@ -906,10 +901,7 @@ describe('DataRequestService', () => {
 
     sinon
       .stub(TeamService.prototype, 'createTeam')
-      .onFirstCall()
-      .resolves({ team_id: 'dr-team', name: 'dr', description: null, member_count: 0 })
-      .onSecondCall()
-      .resolves({ team_id: 'policy-team', name: 'policy', description: null, member_count: 0 });
+      .resolves({ team_id: 'dr-team', name: 'dr', description: null, member_count: 0 });
 
     sinon.stub(TeamMemberService.prototype, 'createTeamMember').resolves(mockTeamMember);
 
@@ -917,11 +909,7 @@ describe('DataRequestService', () => {
       .stub(PolicyService.prototype, 'createPolicyWithStatements')
       .resolves(buildMockPolicy());
 
-    sinon.stub(TeamPolicyService.prototype, 'createTeamPolicy').resolves({
-      team_policy_id: 'tp-1',
-      team_id: 'policy-team',
-      policy_id: 'f6a7b8c9-d0e1-2345-fabc-456789012345'
-    } as TeamPolicy);
+    stubDraftDownload();
 
     sinon.stub(DataRequestRepository.prototype, 'createDataRequest').resolves(mockDataRequest);
     sinon.stub(DataRequestService.prototype, 'getDataRequestById').resolves(mockDataRequest);
@@ -940,9 +928,9 @@ describe('DataRequestService', () => {
     expect(createPolicyStub.firstCall.args[1]).to.deep.equal([]);
   });
 
-  it('createDataRequestForTicket throws HTTP400 and skips policy/team-policy/repo writes when an unknown featureType is supplied', async () => {
+  it('createDataRequestForTicket throws HTTP400 and skips policy/download/repo writes when an unknown featureType is supplied', async () => {
     // Verifies: typos or stale frontend identifiers fail fast at the precheck instead of producing
-    // half-built request artifacts (no policy/team-policy/data-request rows are written).
+    // half-built request artifacts (no policy/download/data-request rows are written).
     const mockDB = getMockDBConnection();
     const service = new DataRequestService(mockDB);
 
@@ -952,16 +940,13 @@ describe('DataRequestService', () => {
       .resolves([{ feature_type_id: 1, name: 'observation', display_name: 'Observation', description: null }]);
     const writeExpressionStub = sinon.stub(ExpressionTreeService.prototype, 'writeExpressionTree');
     const createPolicyStub = sinon.stub(PolicyService.prototype, 'createPolicyWithStatements');
-    const createTeamPolicyStub = sinon.stub(TeamPolicyService.prototype, 'createTeamPolicy');
+    const createDownloadStub = sinon.stub(DownloadService.prototype, 'createDownload');
     const createRequestStub = sinon.stub(DataRequestRepository.prototype, 'createDataRequest');
 
     // Step 2: team creation must still be stubbed since it runs before the precheck.
     sinon
       .stub(TeamService.prototype, 'createTeam')
-      .onFirstCall()
-      .resolves({ team_id: 'dr-team', name: 'dr', description: null, member_count: 0 })
-      .onSecondCall()
-      .resolves({ team_id: 'policy-team', name: 'policy', description: null, member_count: 0 });
+      .resolves({ team_id: 'dr-team', name: 'dr', description: null, member_count: 0 });
     sinon.stub(TeamMemberService.prototype, 'createTeamMember').resolves(mockTeamMember);
 
     // Step 3: act and capture the rejection.
@@ -986,7 +971,7 @@ describe('DataRequestService', () => {
     // Step 5: downstream writes were NOT invoked.
     expect(writeExpressionStub).to.not.have.been.called;
     expect(createPolicyStub).to.not.have.been.called;
-    expect(createTeamPolicyStub).to.not.have.been.called;
+    expect(createDownloadStub).to.not.have.been.called;
     expect(createRequestStub).to.not.have.been.called;
   });
 
@@ -1006,10 +991,7 @@ describe('DataRequestService', () => {
 
     sinon
       .stub(TeamService.prototype, 'createTeam')
-      .onFirstCall()
-      .resolves({ team_id: 'dr-team', name: 'dr', description: null, member_count: 0 })
-      .onSecondCall()
-      .resolves({ team_id: 'policy-team', name: 'policy', description: null, member_count: 0 });
+      .resolves({ team_id: 'dr-team', name: 'dr', description: null, member_count: 0 });
     sinon.stub(TeamMemberService.prototype, 'createTeamMember').resolves(mockTeamMember);
     const createPolicyStub = sinon
       .stub(PolicyService.prototype, 'createPolicyWithStatements')
@@ -1022,11 +1004,7 @@ describe('DataRequestService', () => {
       name: null,
       description: null
     });
-    sinon.stub(TeamPolicyService.prototype, 'createTeamPolicy').resolves({
-      team_policy_id: 'tp-1',
-      team_id: 'policy-team',
-      policy_id: 'f6a7b8c9-d0e1-2345-fabc-456789012345'
-    } as TeamPolicy);
+    stubDraftDownload();
     sinon.stub(DataRequestRepository.prototype, 'createDataRequest').resolves(mockDataRequest);
     sinon.stub(DataRequestService.prototype, 'getDataRequestById').resolves(mockDataRequest);
 
@@ -1050,26 +1028,22 @@ describe('DataRequestService', () => {
     expect(updateStatementStub).to.have.callCount(2);
   });
 
-  it('createDataRequestForTicket links team_policy to the policy team (not the data-request team)', async () => {
-    // Verifies: team-policy linkage targets the POLICY team (the second createTeam call), not the
-    // data-request team. Mixing these up would grant policy administration to the wrong audience.
+  it('createDataRequestForTicket creates a draft download that owns the policy and links it to the one requesting team', async () => {
+    // Verifies: the request is fulfilled through a download. One team is created, the download owns the
+    // request's policy and is built for the requester, the team is linked to the download, and nothing
+    // links the policy to a team or creates a version.
     const mockDB = getMockDBConnection();
     const service = new DataRequestService(mockDB);
 
-    // Step 1: order matters — first createTeam call is the data-request team, second is the policy team.
-    sinon
+    // Step 1: one team is created; the policy id drives the download assertion.
+    const createTeamStub = sinon
       .stub(TeamService.prototype, 'createTeam')
-      .onFirstCall()
-      .resolves({ team_id: 'dr-team', name: 'dr', description: null, member_count: 0 })
-      .onSecondCall()
-      .resolves({ team_id: 'policy-team', name: 'policy', description: null, member_count: 0 });
+      .resolves({ team_id: 'dr-team', name: 'dr', description: null, member_count: 0 });
     sinon.stub(TeamMemberService.prototype, 'createTeamMember').resolves(mockTeamMember);
     sinon.stub(PolicyService.prototype, 'createPolicyWithStatements').resolves(buildMockPolicy());
-    const createTeamPolicyStub = sinon.stub(TeamPolicyService.prototype, 'createTeamPolicy').resolves({
-      team_policy_id: 'tp-1',
-      team_id: 'policy-team',
-      policy_id: 'f6a7b8c9-d0e1-2345-fabc-456789012345'
-    } as TeamPolicy);
+    const { createDownloadStub, createDownloadTeamStub } = stubDraftDownload();
+    const createTeamPolicyStub = sinon.stub(TeamPolicyService.prototype, 'createTeamPolicy');
+    const rerunDownloadStub = sinon.stub(DownloadService.prototype, 'rerunDownload');
     sinon.stub(DataRequestRepository.prototype, 'createDataRequest').resolves(mockDataRequest);
     sinon.stub(DataRequestService.prototype, 'getDataRequestById').resolves(mockDataRequest);
 
@@ -1080,34 +1054,34 @@ describe('DataRequestService', () => {
       system_user_ids: []
     });
 
-    // Step 3: team_policy linkage is against the POLICY team, not the data-request team.
-    expect(createTeamPolicyStub).to.have.been.calledOnceWith({
-      team_id: 'policy-team',
-      policy_id: 'f6a7b8c9-d0e1-2345-fabc-456789012345'
+    // Step 3: one team, a parquet download that owns the policy, and the team linked to it.
+    expect(createTeamStub).to.have.been.calledOnce;
+    expect(createDownloadStub).to.have.been.calledOnceWith({
+      policyId: 'f6a7b8c9-d0e1-2345-fabc-456789012345',
+      format: 'parquet',
+      requestedBy: 1
     });
+    expect(createDownloadTeamStub).to.have.been.calledOnceWith('download-1', 'dr-team');
+
+    // Step 4: no search grant and no version.
+    expect(createTeamPolicyStub).to.not.have.been.called;
+    expect(rerunDownloadStub).to.not.have.been.called;
   });
 
   it('createDataRequestForTicket persists composite ids and re-fetches via getDataRequestById for derived status', async () => {
     // Verifies: the data-request row is persisted with the composed { requested_by, reason, team_id,
-    // ticket_id, policy_id } shape, AND the method returns the re-fetched value (status is joined from
+    // ticket_id, download_id } shape, AND the method returns the re-fetched value (status is joined from
     // the policy, not whatever the insert path returned).
     const mockDB = getMockDBConnection();
     const service = new DataRequestService(mockDB);
 
-    // Step 1: order-determined team ids drive the assertion.
+    // Step 1: the team and download ids drive the assertion.
     sinon
       .stub(TeamService.prototype, 'createTeam')
-      .onFirstCall()
-      .resolves({ team_id: 'dr-team', name: 'dr', description: null, member_count: 0 })
-      .onSecondCall()
-      .resolves({ team_id: 'policy-team', name: 'policy', description: null, member_count: 0 });
+      .resolves({ team_id: 'dr-team', name: 'dr', description: null, member_count: 0 });
     sinon.stub(TeamMemberService.prototype, 'createTeamMember').resolves(mockTeamMember);
     sinon.stub(PolicyService.prototype, 'createPolicyWithStatements').resolves(buildMockPolicy());
-    sinon.stub(TeamPolicyService.prototype, 'createTeamPolicy').resolves({
-      team_policy_id: 'tp-1',
-      team_id: 'policy-team',
-      policy_id: 'f6a7b8c9-d0e1-2345-fabc-456789012345'
-    } as TeamPolicy);
+    stubDraftDownload();
 
     // Step 2: repository insert returns a stale status ('pending'-shaped placeholder); getDataRequestById
     // resolves the canonical (joined) status. The method MUST return the re-fetched value.
@@ -1132,7 +1106,7 @@ describe('DataRequestService', () => {
       reason: 'r',
       team_id: 'dr-team',
       ticket_id: mockDataRequest.ticket_id,
-      policy_id: 'f6a7b8c9-d0e1-2345-fabc-456789012345'
+      download_id: 'download-1'
     });
 
     // Step 5: getDataRequestById is called with the inserted id and its result is returned.
@@ -1153,18 +1127,325 @@ describe('DataRequestService', () => {
     expect(result).to.be.undefined;
   });
 
-  it('deleteDataRequest soft deletes the request and deletes the linked policy to revoke access', async () => {
-    const mockDB = getMockDBConnection();
-    const service = new DataRequestService(mockDB);
+  describe('updateDataRequestStatus', () => {
+    const versionRecord = {
+      download_version_id: '99999999-9999-9999-9999-999999999999',
+      download_id: mockDataRequest.download_id
+    };
 
-    const getStub = sinon.stub(DataRequestRepository.prototype, 'getDataRequestById').resolves(mockDataRequest);
-    const deleteRequestStub = sinon.stub(DataRequestRepository.prototype, 'deleteDataRequest').resolves();
-    const deletePolicyStub = sinon.stub(PolicyService.prototype, 'deletePolicy').resolves();
+    // The request's policy as the lock read returns it, at the given current status.
+    const lockedPolicy = (status: PolicyStatus): Policy => ({
+      policy_id: mockDataRequest.policy_id,
+      name: 'Data request policy',
+      description: null,
+      status
+    });
 
-    await service.deleteDataRequest(mockDataRequest.data_request_id);
+    const policyStatement = (effect: PolicyEffect): PolicyStatement => ({
+      policy_statement_id: `cccccccc-0000-0000-0000-00000000000${effect === PolicyEffect.DENY ? '2' : '1'}`,
+      policy_id: mockDataRequest.policy_id,
+      effect,
+      submission_feature_urn: 'urn:*:survey:*',
+      security_scope_id: '55555555-5555-5555-5555-555555555555',
+      policy_expression_id: null
+    });
 
-    expect(getStub).to.have.been.calledOnceWith(mockDataRequest.data_request_id);
-    expect(deleteRequestStub).to.have.been.calledOnceWith(mockDataRequest.data_request_id);
-    expect(deletePolicyStub).to.have.been.calledOnceWith(mockDataRequest.policy_id);
+    const linkedTeams: TeamPolicyDetails[] = ['1', '2'].map((suffix) => ({
+      team_policy_id: `aaaaaaaa-0000-0000-0000-00000000000${suffix}`,
+      team_id: `bbbbbbbb-0000-0000-0000-00000000000${suffix}`,
+      policy_id: mockDataRequest.policy_id,
+      team_name: `Team ${suffix}`,
+      policy_name: 'Data request policy',
+      record_end_date: null
+    }));
+
+    const stubStatusChange = (currentStatus: PolicyStatus, newStatus: PolicyStatus) => ({
+      getStub: sinon
+        .stub(DataRequestRepository.prototype, 'getDataRequestById')
+        .onFirstCall()
+        .resolves({ ...mockDataRequest, status: currentStatus })
+        .onSecondCall()
+        .resolves({ ...mockDataRequest, status: newStatus }),
+      lockStub: sinon.stub(PolicyService.prototype, 'getPolicyWithLock').resolves(lockedPolicy(currentStatus)),
+      // The policy's active statements: one allow statement unless a test says otherwise.
+      getStatementsStub: sinon
+        .stub(PolicyStatementService.prototype, 'getPolicyStatements')
+        .resolves([policyStatement(PolicyEffect.ALLOW)]),
+      updateStatusStub: sinon.stub(PolicyService.prototype, 'updatePolicyStatus').resolves(lockedPolicy(newStatus)),
+      // A request approved before requests were fulfilled through downloads: its policy is linked to two teams.
+      getTeamsStub: sinon.stub(TeamPolicyService.prototype, 'getTeamsByPolicyId').resolves(linkedTeams),
+      deleteTeamPolicyStub: sinon.stub(TeamPolicyService.prototype, 'deleteTeamPolicy').resolves(),
+      rerunStub: sinon.stub(DownloadService.prototype, 'rerunDownload').resolves(versionRecord)
+    });
+
+    it('reviewed -> approved sets the policy status, then stages one pending release on the request’s ticket', async () => {
+      const { getStub, lockStub, updateStatusStub, rerunStub } = stubStatusChange('reviewed', 'approved');
+      const service = new DataRequestService(getMockDBConnection());
+
+      const result = await service.updateDataRequestStatus(mockDataRequest.data_request_id, 'approved');
+
+      expect(result).to.eql({ ...mockDataRequest, status: 'approved' });
+      expect(getStub).to.have.been.calledTwice;
+      expect(getStub).to.have.always.been.calledWith(mockDataRequest.data_request_id);
+      expect(lockStub).to.have.been.calledOnceWithExactly(mockDataRequest.policy_id);
+      expect(updateStatusStub).to.have.been.calledOnceWithExactly(mockDataRequest.policy_id, 'approved');
+      expect(rerunStub).to.have.been.calledOnceWithExactly(
+        mockDataRequest.download_id,
+        mockDataRequest.ticket_id,
+        'pending'
+      );
+      // The status is read under the lock before it is written, and the release follows the write.
+      expect(lockStub).to.have.been.calledBefore(updateStatusStub);
+      expect(updateStatusStub).to.have.been.calledBefore(rerunStub);
+    });
+
+    it('reviewed -> approved is refused with a conflict when the policy has a deny statement, before anything is written', async () => {
+      const { lockStub, getStatementsStub, updateStatusStub, rerunStub } = stubStatusChange('reviewed', 'approved');
+      getStatementsStub.resolves([policyStatement(PolicyEffect.ALLOW), policyStatement(PolicyEffect.DENY)]);
+      const service = new DataRequestService(getMockDBConnection());
+
+      try {
+        await service.updateDataRequestStatus(mockDataRequest.data_request_id, 'approved');
+        expect.fail();
+      } catch (error) {
+        expect(error).to.be.instanceOf(ApiConflictError);
+        expect((error as ApiConflictError).message).to.equal(
+          "This request's policy has a deny statement, which a data release does not apply. Remove it, or replace it with allow statements and expressions, before approving."
+        );
+      }
+
+      // The statements are read under the policy lock.
+      expect(getStatementsStub).to.have.been.calledOnceWithExactly(mockDataRequest.policy_id);
+      expect(lockStub).to.have.been.calledBefore(getStatementsStub);
+      expect(updateStatusStub).not.to.have.been.called;
+      expect(rerunStub).not.to.have.been.called;
+    });
+
+    it('reviewed -> approved is refused with a conflict when the policy has no allow statement, before anything is written', async () => {
+      // Verifies: a request created without feature types cannot stage an empty release
+      const { lockStub, getStatementsStub, updateStatusStub, rerunStub } = stubStatusChange('reviewed', 'approved');
+      getStatementsStub.resolves([]);
+      const service = new DataRequestService(getMockDBConnection());
+
+      try {
+        await service.updateDataRequestStatus(mockDataRequest.data_request_id, 'approved');
+        expect.fail();
+      } catch (error) {
+        expect(error).to.be.instanceOf(ApiConflictError);
+        expect((error as ApiConflictError).message).to.equal(
+          "This request's policy has no allow statement, so its data release would be empty. Add a statement for each requested feature type before approving."
+        );
+      }
+
+      expect(lockStub).to.have.been.calledBefore(getStatementsStub);
+      expect(updateStatusStub).not.to.have.been.called;
+      expect(rerunStub).not.to.have.been.called;
+    });
+
+    for (const urn of ['urn:42:survey:*', 'urn:*:survey:7', 'urn:42:survey:7']) {
+      it(`reviewed -> approved is refused with a conflict when the policy has an allow statement for ${urn}, before anything is written`, async () => {
+        const { lockStub, getStatementsStub, updateStatusStub, rerunStub } = stubStatusChange('reviewed', 'approved');
+        getStatementsStub.resolves([
+          policyStatement(PolicyEffect.ALLOW),
+          { ...policyStatement(PolicyEffect.ALLOW), submission_feature_urn: urn }
+        ]);
+        const service = new DataRequestService(getMockDBConnection());
+
+        try {
+          await service.updateDataRequestStatus(mockDataRequest.data_request_id, 'approved');
+          expect.fail();
+        } catch (error) {
+          expect(error).to.be.instanceOf(ApiConflictError);
+          expect((error as ApiConflictError).message).to.equal(
+            "This request's policy has a statement narrowed to a submission or a feature, which a data release does not apply. Replace it with urn:*:<feature type>:* and an expression before approving."
+          );
+        }
+
+        // The statements are read under the policy lock.
+        expect(getStatementsStub).to.have.been.calledOnceWithExactly(mockDataRequest.policy_id);
+        expect(lockStub).to.have.been.calledBefore(getStatementsStub);
+        expect(updateStatusStub).not.to.have.been.called;
+        expect(rerunStub).not.to.have.been.called;
+      });
+    }
+
+    it('reviewed -> approved is not refused when every statement is an allow statement of a feature type only', async () => {
+      const { getStatementsStub, rerunStub } = stubStatusChange('reviewed', 'approved');
+      getStatementsStub.resolves([
+        policyStatement(PolicyEffect.ALLOW),
+        { ...policyStatement(PolicyEffect.ALLOW), submission_feature_urn: 'urn:*:*:*' }
+      ]);
+      const service = new DataRequestService(getMockDBConnection());
+
+      const result = await service.updateDataRequestStatus(mockDataRequest.data_request_id, 'approved');
+
+      expect(result.status).to.equal('approved');
+      expect(rerunStub).to.have.been.calledOnce;
+    });
+
+    for (const currentStatus of ['requested', 'denied'] as const) {
+      it(`${currentStatus} -> approved is refused before anything is written`, async () => {
+        const { lockStub, updateStatusStub, getTeamsStub, rerunStub } = stubStatusChange(currentStatus, 'approved');
+        const service = new DataRequestService(getMockDBConnection());
+
+        try {
+          await service.updateDataRequestStatus(mockDataRequest.data_request_id, 'approved');
+          expect.fail();
+        } catch (error) {
+          expect(error).to.be.instanceOf(ApiConflictError);
+        }
+
+        expect(lockStub).to.have.been.calledOnceWithExactly(mockDataRequest.policy_id);
+        expect(updateStatusStub).not.to.have.been.called;
+        expect(getTeamsStub).not.to.have.been.called;
+        expect(rerunStub).not.to.have.been.called;
+      });
+    }
+
+    const movesThatStageNothing: [PolicyStatus, PolicyStatus][] = [
+      ['requested', 'reviewed'],
+      ['denied', 'reviewed'],
+      ['approved', 'approved'],
+      ['reviewed', 'denied'],
+      ['reviewed', 'reviewed'],
+      ['approved', 'reviewed'],
+      ['approved', 'denied']
+    ];
+
+    for (const [currentStatus, newStatus] of movesThatStageNothing) {
+      it(`${currentStatus} -> ${newStatus} sets the policy status and stages no release`, async () => {
+        const { updateStatusStub, rerunStub } = stubStatusChange(currentStatus, newStatus);
+        const service = new DataRequestService(getMockDBConnection());
+
+        const result = await service.updateDataRequestStatus(mockDataRequest.data_request_id, newStatus);
+
+        expect(result.status).to.equal(newStatus);
+        expect(updateStatusStub).to.have.been.calledOnceWithExactly(mockDataRequest.policy_id, newStatus);
+        expect(rerunStub).not.to.have.been.called;
+      });
+    }
+
+    for (const [currentStatus, newStatus] of movesThatStageNothing) {
+      it(`${currentStatus} -> ${newStatus} is not refused when the policy has a deny statement`, async () => {
+        const { getStatementsStub, updateStatusStub } = stubStatusChange(currentStatus, newStatus);
+        getStatementsStub.resolves([policyStatement(PolicyEffect.DENY)]);
+        const service = new DataRequestService(getMockDBConnection());
+
+        const result = await service.updateDataRequestStatus(mockDataRequest.data_request_id, newStatus);
+
+        expect(result.status).to.equal(newStatus);
+        expect(getStatementsStub).not.to.have.been.called;
+        expect(updateStatusStub).to.have.been.calledOnceWithExactly(mockDataRequest.policy_id, newStatus);
+      });
+    }
+
+    for (const newStatus of ['reviewed', 'denied', 'requested'] as const) {
+      it(`approved -> ${newStatus} ends every team link of the policy, after the status change withdrew the grants`, async () => {
+        const { updateStatusStub, getTeamsStub, deleteTeamPolicyStub } = stubStatusChange('approved', newStatus);
+        const service = new DataRequestService(getMockDBConnection());
+
+        await service.updateDataRequestStatus(mockDataRequest.data_request_id, newStatus);
+
+        expect(getTeamsStub).to.have.been.calledOnceWithExactly(mockDataRequest.policy_id);
+        expect(deleteTeamPolicyStub).to.have.been.calledTwice;
+        expect(deleteTeamPolicyStub.firstCall).to.have.been.calledWithExactly(linkedTeams[0].team_policy_id);
+        expect(deleteTeamPolicyStub.secondCall).to.have.been.calledWithExactly(linkedTeams[1].team_policy_id);
+        sinon.assert.callOrder(updateStatusStub, getTeamsStub, deleteTeamPolicyStub);
+      });
+    }
+
+    const movesThatKeepTeamLinks: [PolicyStatus, PolicyStatus][] = [
+      ['requested', 'reviewed'],
+      ['reviewed', 'approved'],
+      ['approved', 'approved'],
+      ['reviewed', 'denied']
+    ];
+
+    for (const [currentStatus, newStatus] of movesThatKeepTeamLinks) {
+      it(`${currentStatus} -> ${newStatus} ends no team link of the policy`, async () => {
+        const { getTeamsStub, deleteTeamPolicyStub } = stubStatusChange(currentStatus, newStatus);
+        const service = new DataRequestService(getMockDBConnection());
+
+        await service.updateDataRequestStatus(mockDataRequest.data_request_id, newStatus);
+
+        expect(getTeamsStub).not.to.have.been.called;
+        expect(deleteTeamPolicyStub).not.to.have.been.called;
+      });
+    }
+
+    it('locks nothing and writes nothing when the request does not exist', async () => {
+      sinon
+        .stub(DataRequestRepository.prototype, 'getDataRequestById')
+        .rejects(new ApiNotFoundError('Data request not found'));
+      const lockStub = sinon.stub(PolicyService.prototype, 'getPolicyWithLock');
+      const updateStatusStub = sinon.stub(PolicyService.prototype, 'updatePolicyStatus');
+      const rerunStub = sinon.stub(DownloadService.prototype, 'rerunDownload');
+      const service = new DataRequestService(getMockDBConnection());
+
+      try {
+        await service.updateDataRequestStatus(mockDataRequest.data_request_id, 'approved');
+        expect.fail();
+      } catch (error) {
+        expect(error).to.be.instanceOf(ApiNotFoundError);
+      }
+
+      expect(lockStub).not.to.have.been.called;
+      expect(updateStatusStub).not.to.have.been.called;
+      expect(rerunStub).not.to.have.been.called;
+    });
+  });
+
+  describe('deleteDataRequest', () => {
+    const stubDelete = () => ({
+      getStub: sinon.stub(DataRequestRepository.prototype, 'getDataRequestById').resolves(mockDataRequest),
+      policyLockStub: sinon.stub(PolicyService.prototype, 'getPolicyWithLock').resolves({
+        policy_id: mockDataRequest.policy_id,
+        name: 'Data request policy',
+        description: null,
+        status: 'approved'
+      }),
+      denyStub: sinon.stub(DownloadService.prototype, 'denyDownloadVersions').resolves(),
+      deleteRequestStub: sinon.stub(DataRequestRepository.prototype, 'deleteDataRequest').resolves(),
+      deletePolicyStub: sinon.stub(PolicyService.prototype, 'deletePolicy').resolves()
+    });
+
+    it('denies every version of the request’s download, soft deletes the request and deletes its policy', async () => {
+      const { getStub, denyStub, deleteRequestStub, deletePolicyStub } = stubDelete();
+      const service = new DataRequestService(getMockDBConnection());
+
+      await service.deleteDataRequest(mockDataRequest.data_request_id);
+
+      expect(getStub).to.have.been.calledOnceWith(mockDataRequest.data_request_id);
+      expect(denyStub).to.have.been.calledOnceWithExactly(mockDataRequest.download_id);
+      expect(deleteRequestStub).to.have.been.calledOnceWith(mockDataRequest.data_request_id);
+      expect(deletePolicyStub).to.have.been.calledOnceWith(mockDataRequest.policy_id);
+    });
+
+    it('takes the policy lock before it denies or deletes anything', async () => {
+      const { policyLockStub, denyStub, deleteRequestStub, deletePolicyStub } = stubDelete();
+      const service = new DataRequestService(getMockDBConnection());
+
+      await service.deleteDataRequest(mockDataRequest.data_request_id);
+
+      expect(policyLockStub).to.have.been.calledOnceWithExactly(mockDataRequest.policy_id);
+      sinon.assert.callOrder(policyLockStub, denyStub, deleteRequestStub, deletePolicyStub);
+    });
+
+    it('denies and deletes nothing when the policy lock finds no active policy', async () => {
+      const { policyLockStub, denyStub, deleteRequestStub, deletePolicyStub } = stubDelete();
+      policyLockStub.rejects(new ApiNotFoundError('Policy not found'));
+      const service = new DataRequestService(getMockDBConnection());
+
+      try {
+        await service.deleteDataRequest(mockDataRequest.data_request_id);
+        expect.fail();
+      } catch (error) {
+        expect(error).to.be.instanceOf(ApiNotFoundError);
+      }
+
+      expect(denyStub).not.to.have.been.called;
+      expect(deleteRequestStub).not.to.have.been.called;
+      expect(deletePolicyStub).not.to.have.been.called;
+    });
   });
 });

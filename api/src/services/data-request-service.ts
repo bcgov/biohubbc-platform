@@ -1,4 +1,6 @@
 import { IDBConnection } from '../database/db';
+import { isUrnNarrowedToSubmissionOrFeature } from '../database/urn-utils';
+import { ApiConflictError } from '../errors/api-error';
 import { HTTP400 } from '../errors/http-error';
 import {
   CreateDataRequestPayload,
@@ -12,11 +14,12 @@ import {
   TeamMembershipDataRequestList,
   UpdateDataRequest
 } from '../models/data-request';
+import { PolicyStatus } from '../models/policy';
 import { CreatePolicyStatementPayload, PolicyEffect } from '../models/policy-statement';
 import { Team } from '../models/team';
 import { DataRequestRepository } from '../repositories/data-request-repository';
 import { FeatureIngestionRepository } from '../repositories/ingestion/feature-ingestion-repository';
-import { _generateDataRequestPolicyName, _generateDataRequestTeamName } from '../utils/data-request';
+import { _generateDataRequestTeamName } from '../utils/data-request';
 import { normalizeCase } from '../utils/normalize';
 import { ApiPaginationOptions } from '../zod-schema/pagination';
 import { PolicyExpressionService } from './access-policy/policy-expression-service';
@@ -27,12 +30,13 @@ import { TeamPolicyService } from './access-policy/team-policy-service';
 import { TeamService } from './access-policy/team-service';
 import { CodeService } from './code-service';
 import { DBService } from './db-service';
+import { DownloadService } from './download/download-service';
 import { ExpressionTreeService } from './expression-tree-service';
 import { TagRuleEvaluationService } from './tag-rule-evaluation-service';
 import { TicketService } from './ticket-service';
 
 /**
- * Service for data-request operations and request-scoped team/policy creation.
+ * Service for data-request operations and request-scoped team, policy and draft download creation.
  *
  * @export
  * @class DataRequestService
@@ -49,6 +53,7 @@ export class DataRequestService extends DBService {
   policyExpressionService: PolicyExpressionService;
   featureIngestionRepository: FeatureIngestionRepository;
   codeService: CodeService;
+  downloadService: DownloadService;
 
   /**
    * Creates an instance of DataRequestService.
@@ -68,6 +73,7 @@ export class DataRequestService extends DBService {
     this.policyExpressionService = new PolicyExpressionService(connection);
     this.featureIngestionRepository = new FeatureIngestionRepository(connection);
     this.codeService = new CodeService(connection);
+    this.downloadService = new DownloadService(connection);
   }
 
   /**
@@ -137,8 +143,11 @@ export class DataRequestService extends DBService {
   }
 
   /**
-   * Get the recipients of a data request: the members of every team its policy is assigned to, each user once. These
-   * are the users who receive access when the request is approved.
+   * Get the recipients of a data request: the members of its requesting team and of every team its policy is assigned
+   * to, each user once. These are the users who receive access when the request is approved.
+   *
+   * A request's policy is assigned to a team only for requests created before requests were fulfilled through
+   * downloads.
    *
    * @param {string} dataRequestId - Data request UUID.
    * @return {Promise<DataRequestRecipient[]>} The recipients, ordered by name.
@@ -147,13 +156,13 @@ export class DataRequestService extends DBService {
    */
   async getDataRequestRecipients(dataRequestId: string): Promise<DataRequestRecipient[]> {
     const dataRequest = await this.dataRequestRepository.getDataRequestById(dataRequestId);
-    const policyTeams = await this.teamPolicyService.getTeamsByPolicyId(dataRequest.policy_id);
+    const teamIds = await this.getRecipientTeamIds(dataRequest);
 
     // A user who belongs to several of the teams is one recipient.
     const recipientsBySystemUserId = new Map<number, DataRequestRecipient>();
 
     const teamsMembers = await Promise.all(
-      policyTeams.map((policyTeam) => this.teamMemberService.getTeamMembersWithUsers(policyTeam.team_id))
+      teamIds.map((teamId) => this.teamMemberService.getTeamMembersWithUsers(teamId))
     );
 
     for (const teamMembers of teamsMembers) {
@@ -175,8 +184,9 @@ export class DataRequestService extends DBService {
   }
 
   /**
-   * Remove a recipient from a data request by ending their membership of every team the request's policy is assigned
-   * to, so they no longer receive access through the request. Removing a user who is not a recipient does nothing.
+   * Remove a recipient from a data request by ending their membership of its requesting team and of every team the
+   * request's policy is assigned to, so they no longer receive access through the request. Removing a user who is not
+   * a recipient does nothing.
    *
    * @param {string} dataRequestId - Data request UUID.
    * @param {number} systemUserId - System user ID of the recipient to remove.
@@ -186,12 +196,12 @@ export class DataRequestService extends DBService {
    */
   async deleteDataRequestRecipient(dataRequestId: string, systemUserId: number): Promise<void> {
     const dataRequest = await this.dataRequestRepository.getDataRequestById(dataRequestId);
-    const policyTeams = await this.teamPolicyService.getTeamsByPolicyId(dataRequest.policy_id);
+    const teamIds = await this.getRecipientTeamIds(dataRequest);
 
     await Promise.all(
-      policyTeams.map((policyTeam) =>
+      teamIds.map((teamId) =>
         this.teamMemberService.deleteTeamMemberByUser({
-          team_id: policyTeam.team_id,
+          team_id: teamId,
           system_user_id: systemUserId
         })
       )
@@ -314,9 +324,10 @@ export class DataRequestService extends DBService {
   /**
    * Create a data request for an existing ticket.
    *
-   * Creates separate teams for data-request access and policy ownership. When
-   * feature types and an expression are provided, the expression tree is written
-   * once and linked to each generated feature-type statement through a shared
+   * Creates the requesting team, a requested policy and a draft download (one with no version) that
+   * owns the policy and is linked to the team. Nothing links the policy to a team, so approving it
+   * grants nothing in search. When feature types and an expression are provided, the expression
+   * tree is written once and linked to each generated feature-type statement through a shared
    * policy expression.
    *
    * If no feature types are provided, the policy is created with no statements.
@@ -327,10 +338,7 @@ export class DataRequestService extends DBService {
    * @memberof DataRequestService
    */
   async createDataRequestForTicket(ticketId: string, payload: CreateDataRequestPayload): Promise<DataRequest> {
-    const [dataRequestTeam, policyTeam] = await Promise.all([
-      this._createTeamWithMembers(payload.system_user_ids),
-      this._createTeamWithMembers(payload.system_user_ids)
-    ]);
+    const team = await this._createTeamWithMembers(payload.system_user_ids);
 
     // Feature type names are stored lowercase, so a requested type matches whatever case the caller sent.
     const featureTypes = (payload.featureTypes ?? []).map(normalizeCase);
@@ -360,9 +368,11 @@ export class DataRequestService extends DBService {
       );
     }
 
+    // The policy's name is the request's download name, which the requester sees once a release is
+    // approved, so it reads like the request's ticket subject.
     const policy = await this.policyService.createPolicyWithStatements(
       {
-        name: _generateDataRequestPolicyName(),
+        name: this._generateTicketSubject(payload.reason, featureTypes).slice(0, 100),
         description: 'Auto-generated policy for ticket-linked data request',
         status: 'requested'
       },
@@ -382,17 +392,21 @@ export class DataRequestService extends DBService {
       }
     }
 
-    await this.teamPolicyService.createTeamPolicy({
-      team_id: policyTeam.team_id,
-      policy_id: policy.policy_id
+    // A draft download: it owns the policy and has no version until the request is approved.
+    const { download_id } = await this.downloadService.createDownload({
+      policyId: policy.policy_id,
+      format: 'parquet',
+      requestedBy: payload.requested_by
     });
+
+    await this.downloadService.createDownloadTeam(download_id, team.team_id);
 
     const dataRequest = await this.dataRequestRepository.createDataRequest({
       requested_by: payload.requested_by,
       reason: payload.reason,
-      team_id: dataRequestTeam.team_id,
+      team_id: team.team_id,
       ticket_id: ticketId,
-      policy_id: policy.policy_id
+      download_id
     });
 
     // Everything a data request's tag rules can match on is known once it is linked to the ticket.
@@ -414,25 +428,97 @@ export class DataRequestService extends DBService {
   }
 
   /**
-   * Soft delete a data request and revoke its generated policy grant.
+   * Set a data request's status, which is the status of its policy, and stage a data release when
+   * the request moves from `reviewed` to `approved`.
    *
-   * Data-request access is implemented through the linked policy. Deleting only
-   * the request wrapper would leave an approved policy and its team grants live.
-   * Soft-delete the request row and policy together through `PolicyService` so
-   * affected teams' `team_security_scope` rows are rebuilt from the remaining
-   * policy chain.
+   * The policy row is locked before the current status is read and stays locked until the
+   * transaction ends, so two concurrent approvals are applied one after the other and the second
+   * reads `approved` and stages nothing. A release is a pending version of the request's download
+   * on the request's ticket; its insert and the publish of its build job ride the caller's
+   * transaction. No other move stages a release, and none changes a release already staged.
+   *
+   * A request is approved from `reviewed` only. Approving one that is `requested` or `denied` is
+   * refused, so a page that is out of date cannot show a request as approved with no release, or
+   * overturn another administrator's denial. Approving an approved request changes nothing.
+   *
+   * Approving grants nothing in search: nothing links a request's policy to a team. A request
+   * approved before requests were fulfilled through downloads still has such a link and the search
+   * grant it gave. When it leaves `approved` the grant is withdrawn and the link is ended, so a
+   * later approval finds no linked team.
+   *
+   * The move that stages a release is refused while the policy has a deny statement, no allow
+   * statement, or a statement whose URN names a submission or a feature, before anything is written:
+   * a release applies allow statements only, by feature type and expression.
+   *
+   * Does not enforce authorization — the route admits system administrators only.
+   *
+   * @param {string} dataRequestId - Data request UUID.
+   * @param {PolicyStatus} status - The status to set. The status route accepts `reviewed`, `approved` and `denied`.
+   * @return {Promise<DataRequest>} The data request with the status set.
+   * @throws {ApiNotFoundError} If no active data request exists for the ID.
+   * @throws {ApiConflictError} If the request is being approved and is `requested` or `denied`, or if the move
+   *   would stage a release and the policy has a deny statement, no allow statement, or a statement whose URN
+   *   names a submission or a feature.
+   * @memberof DataRequestService
+   */
+  async updateDataRequestStatus(dataRequestId: string, status: PolicyStatus): Promise<DataRequest> {
+    const dataRequest = await this.dataRequestRepository.getDataRequestById(dataRequestId);
+
+    const current = await this.policyService.getPolicyWithLock(dataRequest.policy_id);
+    const stagesRelease = current.status === 'reviewed' && status === 'approved';
+
+    if (status === 'approved' && current.status !== 'reviewed' && current.status !== 'approved') {
+      throw new ApiConflictError(
+        `This data request is ${current.status}. It can be approved only after it is reviewed. Reload the page to see its current status.`,
+        ['DataRequestService->updateDataRequestStatus', { dataRequestId, currentStatus: current.status }]
+      );
+    }
+
+    if (stagesRelease) {
+      await this.assertPolicyStatementsApplyToRelease(dataRequest.policy_id);
+    }
+
+    await this.policyService.updatePolicyStatus(dataRequest.policy_id, status);
+
+    if (current.status === 'approved' && status !== 'approved') {
+      await this.endPolicyTeamLinks(dataRequest.policy_id);
+    }
+
+    if (stagesRelease) {
+      await this.downloadService.rerunDownload(dataRequest.download_id, dataRequest.ticket_id, 'pending');
+    }
+
+    return this.dataRequestRepository.getDataRequestById(dataRequestId);
+  }
+
+  /**
+   * Soft delete a data request, withdraw every release it was given and delete its policy.
+   *
+   * Deleting a request revokes what it gave. Its releases are withdrawn by denying every version
+   * of its download, so the requesting team no longer finds the download or any version of it.
+   * The download's team link is left: a download with no team is readable by its link alone.
+   * Deleting the policy through `PolicyService` also rebuilds the search grants of any team the
+   * policy is still linked to (requests created before requests were fulfilled through downloads).
+   *
+   * The policy row is locked before anything is denied, as an approval staging a release locks it:
+   * an approval in flight commits its version before the denial runs, and one that comes after
+   * reads the deleted policy. A scheduled rerun takes no lock, so one that read the newest version
+   * just before the delete can still add a pending version; it cannot be approved, because the
+   * download belongs to a deleted request.
    *
    * @param {string} dataRequestId - Data request UUID.
    * @return {Promise<void>}
+   * @throws {ApiNotFoundError} If no active data request exists for the ID.
    * @memberof DataRequestService
    */
   async deleteDataRequest(dataRequestId: string): Promise<void> {
     const dataRequest = await this.dataRequestRepository.getDataRequestById(dataRequestId);
 
-    await Promise.all([
-      this.dataRequestRepository.deleteDataRequest(dataRequestId),
-      this.policyService.deletePolicy(dataRequest.policy_id)
-    ]);
+    await this.policyService.getPolicyWithLock(dataRequest.policy_id);
+    await this.downloadService.denyDownloadVersions(dataRequest.download_id);
+
+    await this.dataRequestRepository.deleteDataRequest(dataRequestId);
+    await this.policyService.deletePolicy(dataRequest.policy_id);
   }
 
   /**
@@ -459,6 +545,94 @@ export class DataRequestService extends DBService {
     }
 
     return excerpt ? `Data Request - ${excerpt}` : 'Data Request';
+  }
+
+  /**
+   * Get the teams whose members are a data request's recipients: its requesting team, and every team its policy is
+   * assigned to, each team once.
+   *
+   * @private
+   * @param {DataRequest} dataRequest - The data request.
+   * @return {Promise<string[]>} The team identifiers.
+   * @memberof DataRequestService
+   */
+  private async getRecipientTeamIds(dataRequest: DataRequest): Promise<string[]> {
+    const policyTeams = await this.teamPolicyService.getTeamsByPolicyId(dataRequest.policy_id);
+
+    return [...new Set([dataRequest.team_id, ...policyTeams.map((policyTeam) => policyTeam.team_id)])];
+  }
+
+  /**
+   * Assert that a release applies every active statement of a policy, and selects something, before one is
+   * staged from it.
+   *
+   * A release is built from the policy's allow statements only, by feature type and expression. A
+   * deny statement, or a statement whose URN names a submission or a feature, would be shown on the
+   * policy but not applied, and the data it was meant to keep out would be in the release. Neither
+   * can be added to a request's policy any more; one stored before that rule can still be there. A
+   * policy with no allow statement, as a request created without feature types has, would stage an
+   * empty release.
+   *
+   * @private
+   * @param {string} policyId - Policy UUID.
+   * @return {Promise<void>}
+   * @throws {ApiConflictError} If the policy has an active deny statement, no active allow statement, or an
+   *   active statement whose URN has a submission or feature part other than `*`.
+   * @memberof DataRequestService
+   */
+  private async assertPolicyStatementsApplyToRelease(policyId: string): Promise<void> {
+    const statements = await this.policyStatementService.getPolicyStatements(policyId);
+    const denyStatementIds = statements
+      .filter((statement) => statement.effect === PolicyEffect.DENY)
+      .map((statement) => statement.policy_statement_id);
+
+    if (denyStatementIds.length > 0) {
+      throw new ApiConflictError(
+        "This request's policy has a deny statement, which a data release does not apply. Remove it, or replace it with allow statements and expressions, before approving.",
+        ['DataRequestService->assertPolicyStatementsApplyToRelease', { policyId, denyStatementIds }]
+      );
+    }
+
+    // With no allow statement the release would select nothing, and an empty release would be staged for review.
+    if (!statements.some((statement) => statement.effect === PolicyEffect.ALLOW)) {
+      throw new ApiConflictError(
+        "This request's policy has no allow statement, so its data release would be empty. Add a statement for each requested feature type before approving.",
+        ['DataRequestService->assertPolicyStatementsApplyToRelease', { policyId }]
+      );
+    }
+
+    const narrowedStatementIds = statements
+      .filter((statement) => isUrnNarrowedToSubmissionOrFeature(statement.submission_feature_urn))
+      .map((statement) => statement.policy_statement_id);
+
+    if (narrowedStatementIds.length > 0) {
+      throw new ApiConflictError(
+        "This request's policy has a statement narrowed to a submission or a feature, which a data release does not apply. Replace it with urn:*:<feature type>:* and an expression before approving.",
+        ['DataRequestService->assertPolicyStatementsApplyToRelease', { policyId, narrowedStatementIds }]
+      );
+    }
+  }
+
+  /**
+   * End every active link between a policy and a team, so a later approval of the policy grants no
+   * team search access.
+   *
+   * Called after the policy has left `approved`, when its status change has already withdrawn the
+   * grants of the linked teams. Each team's grants are rebuilt again as its link is ended, from the
+   * policies it is still linked to.
+   *
+   * @private
+   * @param {string} policyId - Policy UUID.
+   * @return {Promise<void>}
+   * @memberof DataRequestService
+   */
+  private async endPolicyTeamLinks(policyId: string): Promise<void> {
+    const teamPolicies = await this.teamPolicyService.getTeamsByPolicyId(policyId);
+
+    // One at a time: each delete rebuilds a team's grants on the request's connection.
+    for (const teamPolicy of teamPolicies) {
+      await this.teamPolicyService.deleteTeamPolicy(teamPolicy.team_policy_id);
+    }
   }
 
   /**

@@ -54,6 +54,12 @@ export const DownloadVersionReviewRecord = z.object({
 export type DownloadVersionReviewRecord = z.infer<typeof DownloadVersionReviewRecord>;
 
 /**
+ * Read shape for the `SELECT EXISTS (...)` check of whether a version is a data request's release.
+ */
+export const DataRequestReleaseCheck = z.object({ is_data_request_release: z.boolean() });
+export type DataRequestReleaseCheck = z.infer<typeof DataRequestReleaseCheck>;
+
+/**
  * A download version's decision, as the decision write returns it and as API clients receive it.
  */
 export const DownloadVersionDecisionResult = z.object({

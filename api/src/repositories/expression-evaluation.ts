@@ -41,8 +41,9 @@ import { buildCallerGrantsQuery, buildSecurityFilter, isSubmissionFeatureCurrent
 
 /**
  * Build a Knex subquery that returns submission_feature_id rows matching the
- * given expression tree, scoped to the anchor feature type, with
- * the security filter applied for the given system user — without executing.
+ * given expression tree, scoped to the anchor feature type — without executing.
+ * The security filter is applied for a user id or `null`; `undefined` applies no
+ * access filter (see `systemUserId`).
  *
  * Used by:
  * - `SearchFeatureRepository.searchFeaturesByExpressionTree(...)` to drive the
@@ -53,7 +54,9 @@ import { buildCallerGrantsQuery, buildSecurityFilter, isSubmissionFeatureCurrent
  *
  * @param {string | null} anchorFeatureType - Result type; null searches all published types for wildcard policy screening.
  * @param {NormalizedExpressionTree} expression - Expression tree criteria
- * @param {number | null} systemUserId - Security context (null = anonymous)
+ * @param {number | null | undefined} systemUserId - Security context: a user id, `null` (anonymous, public
+ *   only), or `undefined` for no access filter, used for internal admin reads and for a data release, which is held
+ *   behind a system administrator's decision.
  * @param {SearchFeatureQueryOptions} [options] - Optional anchor ordering and pagination
  * @return {Knex.QueryBuilder} Unexecuted subquery returning submission_feature_id rows
  */
@@ -69,16 +72,17 @@ export function buildExpressionTreeFeatureIdsSubquery(
 
 /**
  * Build a Knex subquery that returns every closure-eligible submission_feature_id for the given
- * feature type, with the security filter applied for the given user — the broad,
- * no-expression-filter projection used when a policy statement carries no expression
- * link.
+ * feature type — the broad, no-expression-filter projection used when a policy statement
+ * carries no expression link.
  *
  * Counterpart to `buildExpressionTreeFeatureIdsSubquery` for the broad path. The
- * security filter is the only gate against a runaway export when no expression is
- * present, so it must always be composed in.
+ * security filter is applied for a user id or `null`; `undefined` applies no access
+ * filter (see `systemUserId`).
  *
  * @param {string | null} featureTypeName - Result type; null searches all published types for wildcard policy screening.
- * @param {number | null} systemUserId - Security context (null = anonymous, only unsecured features).
+ * @param {number | null | undefined} systemUserId - Security context: a user id, `null` (anonymous, public
+ *   only), or `undefined` for no access filter, used for internal admin reads and for a data release, which is held
+ *   behind a system administrator's decision.
  * @param {SearchFeatureQueryOptions} [options] - Optional search ordering and page limit.
  * @return {Knex.QueryBuilder} Unexecuted subquery returning submission_feature_id rows.
  */
@@ -152,13 +156,14 @@ export function buildBroadFeatureTypeSubquery(
  *
  * @param {string} featureTypeName - Result type.
  * @param {number} submissionId - Submission the features belong to.
- * @param {number | null} systemUserId - Security context (null = anonymous, only unsecured features).
+ * @param {number | null | undefined} systemUserId - Security context: a user id, `null` (anonymous, only unsecured
+ *   features), or `undefined` for no access filter.
  * @return {Knex.QueryBuilder} Unexecuted subquery returning submission_feature_id rows.
  */
 export function buildSubmissionFeatureTypeSubquery(
   featureTypeName: string,
   submissionId: number,
-  systemUserId: number | null
+  systemUserId: number | null | undefined
 ): Knex.QueryBuilder {
   const query = buildBroadFeatureTypeSubquery(featureTypeName, systemUserId);
 

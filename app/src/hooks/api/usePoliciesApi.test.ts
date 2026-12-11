@@ -1,7 +1,7 @@
 import axios from 'axios';
 import MockAdapter from 'axios-mock-adapter';
 import { PolicyStatus } from 'interfaces/usePoliciesApi.interface';
-import { IPolicy } from 'interfaces/usePoliciesApi.interface';
+import { IPolicy, IPolicyDetail } from 'interfaces/usePoliciesApi.interface';
 import usePoliciesApi from './usePoliciesApi';
 
 describe('usePoliciesApi', () => {
@@ -53,12 +53,13 @@ describe('usePoliciesApi', () => {
   });
 
   describe('getPolicy', () => {
-    it('returns a single policy with statements', async () => {
-      const mockPolicy: IPolicy = {
+    it('returns a single policy with statements and the data request it belongs to', async () => {
+      const mockPolicy: IPolicyDetail = {
         policy_id: '123',
         name: 'Test Policy',
         description: 'Test description',
         status: PolicyStatus.APPROVED,
+        data_request_id: null,
         expressions: [],
         statements: [
           {

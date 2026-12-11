@@ -32,6 +32,11 @@ interface IEditPolicyStatementDialogProps {
   mode?: 'create' | 'edit';
   dialogTitle?: string;
   dialogSaveButtonLabel?: string;
+  /**
+   * Leaves Deny out of the Effect choices, for a data request's policy: the API refuses a deny statement on it. A
+   * statement that is already Deny still shows it, so its stored effect is visible.
+   */
+  isDenyEffectHidden?: boolean;
   onCancel: () => void;
   onSave: (values: ICreatePolicyStatementRequest) => void;
 }
@@ -51,6 +56,7 @@ export const EditPolicyStatementDialog = (props: IEditPolicyStatementDialogProps
     mode = 'create',
     dialogTitle,
     dialogSaveButtonLabel,
+    isDenyEffectHidden = false,
     onCancel,
     onSave
   } = props;
@@ -64,7 +70,9 @@ export const EditPolicyStatementDialog = (props: IEditPolicyStatementDialogProps
       open={open}
       maxWidth="md"
       component={{
-        element: <EditPolicyStatementForm policyExpressions={policyExpressions} />,
+        element: (
+          <EditPolicyStatementForm policyExpressions={policyExpressions} isDenyEffectHidden={isDenyEffectHidden} />
+        ),
         initialValues: initialValues ?? EditPolicyStatementFormInitialValues,
         validationSchema: EditPolicyStatementFormYupSchema
       }}
@@ -79,9 +87,27 @@ export const EditPolicyStatementDialog = (props: IEditPolicyStatementDialogProps
  *
  * @returns {JSX.Element}
  */
-const EditPolicyStatementForm = ({ policyExpressions }: { policyExpressions: IPolicyExpression[] }) => {
-  const { values, handleChange, handleSubmit, errors, touched, submitCount, setFieldTouched, setFieldValue } =
-    useFormikContext<ICreatePolicyStatementRequest>();
+const EditPolicyStatementForm = ({
+  policyExpressions,
+  isDenyEffectHidden
+}: {
+  policyExpressions: IPolicyExpression[];
+  isDenyEffectHidden: boolean;
+}) => {
+  const {
+    values,
+    initialValues,
+    handleChange,
+    handleSubmit,
+    errors,
+    touched,
+    submitCount,
+    setFieldTouched,
+    setFieldValue
+  } = useFormikContext<ICreatePolicyStatementRequest>();
+
+  // A statement stored as Deny keeps the option, so the select has a matching choice for its value.
+  const isDenyEffectOffered = !isDenyEffectHidden || initialValues.effect === 'deny';
 
   const policyExpressionOptions: ICustomAutocompleteOption<string>[] = policyExpressions.map((policyExpression) => ({
     label: policyExpression.name ?? policyExpression.policy_expression_id,
@@ -107,7 +133,7 @@ const EditPolicyStatementForm = ({ policyExpressions }: { policyExpressions: IPo
           required
           fullWidth>
           <MenuItem value="allow">Allow</MenuItem>
-          <MenuItem value="deny">Deny</MenuItem>
+          {isDenyEffectOffered && <MenuItem value="deny">Deny</MenuItem>}
         </TextField>
 
         <TextField

@@ -38,6 +38,7 @@ import { DownloadPolicyService } from '../../services/download/download-policy-s
 import { DownloadService } from '../../services/download/download-service';
 import { ObjectStorageService } from '../../services/object-storage/object-storage-service';
 import { SubmissionFeatureClosureService } from '../../services/submission-feature-closure-service';
+import { TicketService } from '../../services/ticket-service';
 import { CsvPropertyDefinition } from '../../utils/csv-utils';
 import {
   createBlueprintFeatureTypeProperty,
@@ -1230,7 +1231,11 @@ describe('Download Parquet pipeline (integration)', function () {
       // Build the version's files as the job does: store the set, split it once, write each file
       // with the count the split gave it.
       const statements = [broadStatement('survey'), broadStatement('capture'), broadStatement(emptyFeatureType)];
-      await pipelineService.storeDownloadVersionFeatureSet({ downloadVersionId, source, statements });
+      await pipelineService.storeDownloadVersionFeatureSet({
+        downloadVersionId,
+        source,
+        statements
+      });
       const fileFeatureSets = await pipelineService.listDownloadVersionFileFeatureSets(
         downloadVersionId,
         statements.map((statement) => statement.urn_feature_type)
@@ -1352,6 +1357,113 @@ describe('Download Parquet pipeline (integration)', function () {
       const ids = await selectedFeatureIds('survey', source.requested_by);
       expect(ids.has(unsecuredId)).to.equal(true);
       expect(ids.has(securedId)).to.equal(false);
+    });
+
+    it("AC5 — only a data request's release holds what the requester cannot see: a ticket alone keeps the access filter", async () => {
+      // Same fixture as the anonymous case above: two same-type features under a shared upload, one
+      // secured, the closure rebuilt after securing, and a source whose requested_by has no grant.
+      const submissionId = await createTestSubmission(connection);
+      const uploadId = await createTestUpload(connection, submissionId);
+      const unsecuredId = await insertFeatureRow({
+        submissionId,
+        submissionUploadId: uploadId,
+        featureTypeName: 'survey'
+      });
+      const securedId = await insertFeatureRow({
+        submissionId,
+        submissionUploadId: uploadId,
+        featureTypeName: 'survey'
+      });
+      await secureFeature(connection, securedId);
+
+      await new SubmissionFeatureClosureService(connection).computeClosureForUpload(uploadId);
+
+      // Two downloads over the same selection, each with its own policy (a policy has one download).
+      const createSourceDownload = async () => {
+        const { policy_id } = await policyService.createDownloadPolicy({
+          name: `pq-sec-release-${Date.now()}-${randomUUID().slice(0, 8)}`,
+          description: null,
+          expressionId: null
+        });
+        const { download_id } = await downloadService.createDownload({
+          policyId: policy_id,
+          format: 'parquet',
+          requestedBy: null
+        });
+        return download_id;
+      };
+      const download_id = await createSourceDownload();
+      const requestDownloadId = await createSourceDownload();
+      const source = await downloadRepo.getDownloadSource(download_id);
+      expect(source.requested_by).to.be.null;
+
+      // Broad path: every survey, subject only to the access filter.
+      const statements: ActivePolicyStatementWithExpression[] = [
+        {
+          policy_statement_id: '00000000-0000-0000-0000-000000000001',
+          effect: PolicyEffect.ALLOW,
+          urn_submission_id: '*',
+          urn_feature_type: 'survey',
+          expression_id: null
+        }
+      ];
+
+      // A data request owns the second download, on its own ticket.
+      const ticket = await new TicketService(connection).createTicket({
+        subject: `pq-sec-release ${randomUUID().slice(0, 8)}`,
+        description: null,
+        priority: 'medium'
+      });
+      await connection.sql(SQL`
+        INSERT INTO data_request (reason, team_id, requested_by, ticket_id, download_id, create_user)
+        VALUES (
+          'Parquet release test',
+          ${ticket.team_id},
+          ${connection.systemUserId()},
+          ${ticket.ticket_id},
+          ${requestDownloadId},
+          ${connection.systemUserId()}
+        );
+      `);
+
+      // A self-serve version, a ticketed version of the download no request owns (a scheduled run
+      // put up for review), and the request's release. Each is stored from the same source and statements.
+      const selfServeVersionId = await createDownloadVersionFor(download_id);
+      const ticketedVersionId = (
+        await downloadVersionRepo.createDownloadVersion(download_id, ticket.ticket_id, 'pending')
+      ).download_version_id;
+      const releaseVersionId = (
+        await downloadVersionRepo.createDownloadVersion(requestDownloadId, ticket.ticket_id, 'pending')
+      ).download_version_id;
+
+      for (const downloadVersionId of [selfServeVersionId, ticketedVersionId, releaseVersionId]) {
+        await pipelineService.storeDownloadVersionFeatureSet({ downloadVersionId, source, statements });
+      }
+
+      // Membership of the two fixture features in each version's stored set.
+      const storedMembership = async (downloadVersionId: string) => {
+        const result = await connection.sql(SQL`
+          SELECT
+            rb_contains(feature_ids, ${unsecuredId}::integer) AS has_unsecured,
+            rb_contains(feature_ids, ${securedId}::integer) AS has_secured
+          FROM download_version
+          WHERE download_version_id = ${downloadVersionId};
+        `);
+        return result.rows[0];
+      };
+
+      expect(await storedMembership(selfServeVersionId), 'self-serve version').to.deep.equal({
+        has_unsecured: true,
+        has_secured: false
+      });
+      expect(await storedMembership(ticketedVersionId), 'ticketed version with no data request').to.deep.equal({
+        has_unsecured: true,
+        has_secured: false
+      });
+      expect(await storedMembership(releaseVersionId), "the data request's release").to.deep.equal({
+        has_unsecured: true,
+        has_secured: true
+      });
     });
 
     it('authenticated export with grants includes the secured feature (authenticated path unchanged)', async () => {

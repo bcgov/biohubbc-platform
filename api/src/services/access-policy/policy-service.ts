@@ -2,7 +2,7 @@ import { IDBConnection } from '../../database/db';
 import { parseFeatureUrn } from '../../database/urn-utils';
 import { ApiConflictError, ApiNotFoundError } from '../../errors/api-error';
 import { HTTP400 } from '../../errors/http-error';
-import { CreatePolicy, Policy, UpdatePolicy } from '../../models/policy';
+import { CreatePolicy, Policy, PolicyListRecord, PolicyStatus, UpdatePolicy } from '../../models/policy';
 import { CreatePolicyStatementPayload, PolicyStatement } from '../../models/policy-statement';
 import { PolicyRepository } from '../../repositories/authorization/policy-repository';
 import { TeamPolicyRepository } from '../../repositories/authorization/team-policy-repository';
@@ -10,8 +10,10 @@ import { ApiPaginationOptions } from '../../zod-schema/pagination';
 import { DBService } from '../db-service';
 import { ExpressionTreeService } from '../expression-tree-service';
 import { PolicyExpressionService } from './policy-expression-service';
+import { PolicyOwnershipService } from './policy-ownership-service';
 import {
   CacheFanOutTransition,
+  PolicyDetail,
   PolicyExpressionWithExpression,
   PolicyFilters,
   PolicyWithStatements
@@ -21,6 +23,7 @@ import { SecurityScopeService } from './security-scope-service';
 
 export class PolicyService extends DBService {
   policyRepository: PolicyRepository;
+  policyOwnershipService: PolicyOwnershipService;
   policyExpressionService: PolicyExpressionService;
   policyStatementService: PolicyStatementService;
   expressionTreeService: ExpressionTreeService;
@@ -36,6 +39,7 @@ export class PolicyService extends DBService {
   constructor(connection: IDBConnection) {
     super(connection);
     this.policyRepository = new PolicyRepository(connection);
+    this.policyOwnershipService = new PolicyOwnershipService(connection);
     this.policyExpressionService = new PolicyExpressionService(connection);
     this.policyStatementService = new PolicyStatementService(connection);
     this.expressionTreeService = new ExpressionTreeService(connection);
@@ -79,10 +83,10 @@ export class PolicyService extends DBService {
    *
    * @param {PolicyFilters} [filters] - Optional policy filters.
    * @param {ApiPaginationOptions} [pagination] - Optional pagination options.
-   * @return {Promise<Policy[]>} Matching policies.
+   * @return {Promise<PolicyListRecord[]>} Matching policies, each with the data request it belongs to, or null.
    * @memberof PolicyService
    */
-  getPolicies(filters?: PolicyFilters, pagination?: ApiPaginationOptions): Promise<Policy[]> {
+  getPolicies(filters?: PolicyFilters, pagination?: ApiPaginationOptions): Promise<PolicyListRecord[]> {
     return this.policyRepository.getPolicies(filters, pagination);
   }
 
@@ -124,9 +128,20 @@ export class PolicyService extends DBService {
    * mutate the cache. Teams are processed sequentially to pin grant ordering
    * and keep the connection-use window bounded.
    *
+   * A policy that belongs to a data request cannot have its status changed here: the request's
+   * status is changed from the request (`DataRequestService.updateDataRequestStatus`), which also
+   * stages its release. An update that leaves the status as it is, or does not include it, is not
+   * refused.
+   *
+   * When the payload includes a status, the policy row is locked before the current status is
+   * read. A status change in flight on the policy (a data request being approved) is then
+   * committed before this compares, so the payload's status cannot be written back over it.
+   *
    * @param {string} policyId - Policy UUID.
    * @param {UpdatePolicy} policyData - Partial policy update payload.
    * @return {Promise<Policy>} Updated policy.
+   * @throws {ApiNotFoundError} If the payload includes a status and the policy does not exist or has ended.
+   * @throws {ApiConflictError} If the status would change and the policy belongs to a data request.
    * @memberof PolicyService
    */
   async updatePolicy(policyId: string, policyData: UpdatePolicy): Promise<Policy> {
@@ -135,19 +150,81 @@ export class PolicyService extends DBService {
       return this.policyRepository.updatePolicy(policyId, policyData);
     }
 
-    const currentPolicy = await this.getActivePolicy(policyId);
+    const currentPolicy = await this.policyRepository.getPolicyWithLock(policyId);
     // Status updates that keep the same current status are allowed.
     if (currentPolicy.status === policyData.status) {
       return this.policyRepository.updatePolicy(policyId, policyData);
     }
 
-    const updated = await this.policyRepository.updatePolicy(policyId, policyData);
-
-    // Cache orchestration runs only after the row write succeeds — a rejected
-    // status write must not mutate the cache.
-    await this.applyCacheFanOutForTransition({
+    await this.policyOwnershipService.assertPolicyNotOwnedByDataRequest(
       policyId,
-      from: currentPolicy.status,
+      'This policy belongs to a data request. Change its status from the data request.'
+    );
+
+    return this.writePolicyStatusChange(currentPolicy, { ...policyData, status: policyData.status });
+  }
+
+  /**
+   * Get an active policy and lock its row until the transaction ends, so a status change in flight
+   * on it is committed before this returns and none can land before the caller's transaction ends.
+   *
+   * @param {string} policyId - Policy UUID.
+   * @return {Promise<Policy>} The locked policy.
+   * @throws {ApiNotFoundError} If the policy does not exist or has ended.
+   * @memberof PolicyService
+   */
+  getPolicyWithLock(policyId: string): Promise<Policy> {
+    return this.policyRepository.getPolicyWithLock(policyId);
+  }
+
+  /**
+   * Set a policy's status and keep the access cache in sync with it.
+   *
+   * The policy row is locked first, so two concurrent status changes are applied one after the
+   * other. A repeat of the current status returns the policy without writing it.
+   *
+   * Unlike `updatePolicy`, this does not refuse a policy that belongs to a data request: it is
+   * the write a data request's own status change goes through. A policy route must not call it.
+   *
+   * @param {string} policyId - Policy UUID.
+   * @param {PolicyStatus} status - The status to set.
+   * @return {Promise<Policy>} The policy with the status set.
+   * @throws {ApiNotFoundError} If the policy does not exist or has ended.
+   * @memberof PolicyService
+   */
+  async updatePolicyStatus(policyId: string, status: PolicyStatus): Promise<Policy> {
+    const current = await this.policyRepository.getPolicyWithLock(policyId);
+
+    if (current.status === status) {
+      return current;
+    }
+
+    return this.writePolicyStatusChange(current, { status });
+  }
+
+  /**
+   * Write a policy update that changes the policy's status, then apply the access-cache side
+   * effects of the change.
+   *
+   * The row write runs before cache orchestration, so a rejected write cannot mutate the cache.
+   * The caller has locked the policy row and read `current` under that lock.
+   *
+   * @private
+   * @param {Policy} current - The policy as read under the row lock, before the write.
+   * @param {UpdatePolicy & { status: PolicyStatus }} policyData - The update to write. Its status is the status
+   *   moved to.
+   * @return {Promise<Policy>} The updated policy.
+   * @memberof PolicyService
+   */
+  private async writePolicyStatusChange(
+    current: Policy,
+    policyData: UpdatePolicy & { status: PolicyStatus }
+  ): Promise<Policy> {
+    const updated = await this.policyRepository.updatePolicy(current.policy_id, policyData);
+
+    await this.applyCacheFanOutForTransition({
+      policyId: current.policy_id,
+      from: current.status,
       to: policyData.status
     });
 
@@ -219,11 +296,21 @@ export class PolicyService extends DBService {
    * Scope anchors are intentionally preserved because they are reusable cache
    * rows and do not grant access without a team scope grant.
    *
+   * A policy that belongs to an active data request cannot be deleted here: the request is deleted
+   * from the request (`DataRequestService.deleteDataRequest`), which withdraws its releases, ends
+   * the request and then calls this.
+   *
    * @param {string} policyId - Policy UUID.
    * @return {Promise<void>}
+   * @throws {ApiConflictError} If the policy belongs to an active data request.
    * @memberof PolicyService
    */
   async deletePolicy(policyId: string): Promise<void> {
+    await this.policyOwnershipService.assertPolicyNotOwnedByDataRequest(
+      policyId,
+      'This policy belongs to a data request. Delete the data request instead.'
+    );
+
     const teamPolicies = await this.teamPolicyRepository.getTeamPolicies({ policyIds: [policyId] });
     const affectedTeamIds = teamPolicies.map((tp) => tp.team_id);
 
@@ -233,17 +320,14 @@ export class PolicyService extends DBService {
   }
 
   /**
-   * Get policies with their statements.
+   * Get policies with their statements and the data request each belongs to.
    *
    * @param {PolicyFilters} [filters] - Optional filter set.
    * @param {ApiPaginationOptions} [pagination] - Optional pagination options.
-   * @return {Promise<PolicyWithStatements[]>}
+   * @return {Promise<PolicyDetail[]>}
    * @memberof PolicyService
    */
-  async getPoliciesWithStatements(
-    filters?: PolicyFilters,
-    pagination?: ApiPaginationOptions
-  ): Promise<PolicyWithStatements[]> {
+  async getPoliciesWithStatements(filters?: PolicyFilters, pagination?: ApiPaginationOptions): Promise<PolicyDetail[]> {
     const policies = await this.policyRepository.getPolicies(filters, pagination);
 
     const policiesWithStatements = await Promise.all(
@@ -258,16 +342,18 @@ export class PolicyService extends DBService {
   }
 
   /**
-   * Get a policy by identifier and include its statements.
+   * Get a policy by identifier and include its statements and the data request it belongs to.
    *
    * @param {string} policyId - Policy UUID.
-   * @return {Promise<PolicyWithStatements>} Policy enriched with statements.
+   * @return {Promise<PolicyDetail>} Policy enriched with statements, with `data_request_id` null when the policy
+   *   belongs to no data request.
    * @memberof PolicyService
    */
-  async getPolicyWithStatements(policyId: string): Promise<PolicyWithStatements> {
+  async getPolicyWithStatements(policyId: string): Promise<PolicyDetail> {
     const policy = await this.policyRepository.getPolicy(policyId);
     const statements = await this.policyStatementService.getPolicyStatements(policyId);
     const expressions = await this.getPolicyExpressionsWithExpression(policyId);
+
     return { ...policy, statements, expressions };
   }
 

@@ -32,6 +32,7 @@ import { SecurityScopeService } from '../../services/access-policy/security-scop
 import { TeamPolicyService } from '../../services/access-policy/team-policy-service';
 import { DataRequestService } from '../../services/data-request-service';
 import { DownloadPolicyService } from '../../services/download/download-policy-service';
+import { DownloadService } from '../../services/download/download-service';
 import { TagRuleEvaluationService } from '../../services/tag-rule-evaluation-service';
 import { addTeamMember, createPolicy, createPolicyStatement, createTeam } from '../helpers/test-rbac-helpers';
 import { getOrCreateIntegrationTicketId } from '../helpers/test-submission-helpers';
@@ -422,10 +423,14 @@ describe('Policy status orchestration (integration)', function () {
 
   // ── I5: data-request approval lifecycle end-to-end ───────────────────
 
-  it('I5: after a data-request is created with an ALLOW statement, flipping requested → reviewed → approved materializes the cache only on approval', async () => {
+  it('I5: after a data-request is created with an ALLOW statement, moving it requested → reviewed → approved through its own status change grants nothing: the request has no team_policy link', async () => {
     const ticketId = await ensureTicketId();
     const dataRequestService = new DataRequestService(connection);
-    const policyService = new PolicyService(connection);
+
+    // Approving a reviewed request stages a release, which queues a build; pg-boss is not running here.
+    const publishDownloadJobStub = sinon
+      .stub(DownloadService.dependencies, 'publishProcessDownloadJob')
+      .resolves({ status: 'published', jobId: 'stub-job-id' });
 
     const created = await dataRequestService.createDataRequestForTicket(ticketId, {
       requested_by: connection.systemUserId(),
@@ -441,29 +446,34 @@ describe('Policy status orchestration (integration)', function () {
     expect(publisherStub.callCount).to.equal(0);
 
     // First lifecycle step: requested → reviewed.
-    await policyService.updatePolicy(policyId, { status: 'reviewed' });
+    const reviewed = await dataRequestService.updateDataRequestStatus(created.data_request_id, 'reviewed');
+    expect(reviewed.status).to.equal('reviewed');
     expect(await countPolicyStatementScopes(policyId)).to.equal(1);
     expect(publisherStub.callCount).to.equal(0);
 
-    // Second lifecycle step: reviewed → approved. Now the team_policy linked
-    // by createDataRequestForTicket triggers fan-out materialization.
-    await policyService.updatePolicy(policyId, { status: 'approved' });
+    // Second lifecycle step: reviewed → approved. createDataRequestForTicket links the policy to
+    // no team, so approval has nothing to fan out to: a request is fulfilled through its download.
+    const approved = await dataRequestService.updateDataRequestStatus(created.data_request_id, 'approved');
+    expect(approved.status).to.equal('approved');
 
     expect(await countPolicyStatementScopes(policyId)).to.equal(1);
 
-    const teamGrantsAfterApproval = await connection.sql(
+    const teamPolicies = await connection.sql(
       SQL`
         SELECT count(*)::integer AS count
-        FROM team_security_scope tss
-        JOIN team_policy tp USING (team_id)
-        WHERE tp.policy_id = ${policyId};
+        FROM team_policy
+        WHERE policy_id = ${policyId};
       `,
       CountRow
     );
-    expect(teamGrantsAfterApproval.rows[0].count).to.equal(1);
+    expect(teamPolicies.rows[0].count).to.equal(0);
 
-    // One publish per materialized scope; the policy has exactly one ALLOW statement.
-    expect(publisherStub.callCount).to.equal(1);
+    // The requesting team gained no search access.
+    expect(await getTeamSecurityScopeIds(created.team_id)).to.deep.equal([]);
+
+    // Nothing was materialized, so no anchor job was published. The approval queued the release's build instead.
+    expect(publisherStub.callCount).to.equal(0);
+    expect(publishDownloadJobStub.callCount).to.equal(1);
   });
 
   // ── I6: DownloadPolicyService stays compliant ────────────────────────

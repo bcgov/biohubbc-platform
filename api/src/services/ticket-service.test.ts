@@ -374,6 +374,7 @@ describe('TicketService', () => {
         team_id: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
         requested_by: 1,
         ticket_id: mockTicket.ticket_id,
+        download_id: 'e5f6a7b8-c9d0-1234-efab-345678901234',
         policy_id: 'cccccccc-cccc-cccc-cccc-cccccccccccc',
         status: 'requested',
         create_date: '2026-04-17T00:00:00.000Z'
@@ -426,6 +427,7 @@ describe('TicketService', () => {
         team_id: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
         requested_by: 1,
         ticket_id: mockTicket.ticket_id,
+        download_id: 'e5f6a7b8-c9d0-1234-efab-345678901234',
         policy_id: 'cccccccc-cccc-cccc-cccc-cccccccccccc',
         status: 'approved',
         create_date: '2026-04-17T00:00:00.000Z'
@@ -433,6 +435,7 @@ describe('TicketService', () => {
       const deniedDataRequest: DataRequest = {
         ...approvedDataRequest,
         data_request_id: 'dddddddd-dddd-dddd-dddd-dddddddddddd',
+        download_id: 'ffffffff-ffff-ffff-ffff-ffffffffffff',
         policy_id: 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee',
         status: 'denied'
       };
@@ -458,6 +461,7 @@ describe('TicketService', () => {
         team_id: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
         requested_by: 1,
         ticket_id: mockTicket.ticket_id,
+        download_id: 'e5f6a7b8-c9d0-1234-efab-345678901234',
         policy_id: 'cccccccc-cccc-cccc-cccc-cccccccccccc',
         status: 'requested',
         create_date: '2026-04-17T00:00:00.000Z'
@@ -481,6 +485,7 @@ describe('TicketService', () => {
         team_id: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
         requested_by: 1,
         ticket_id: mockTicket.ticket_id,
+        download_id: 'e5f6a7b8-c9d0-1234-efab-345678901234',
         policy_id: 'cccccccc-cccc-cccc-cccc-cccccccccccc',
         status: 'reviewed',
         create_date: '2026-04-17T00:00:00.000Z'

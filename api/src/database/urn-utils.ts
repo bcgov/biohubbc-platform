@@ -26,6 +26,20 @@ export const parseFeatureUrn = (urn: string): FeatureUrn => {
 };
 
 /**
+ * Whether an urn names a submission or a feature, that is, has a submission part or a feature part other than `*`
+ *
+ * Format: "urn:<submissionId>:<featureTypeName>:<submissionFeatureId>"
+ *
+ * @param {string} urn - The urn to check
+ * @return {boolean} - True when the submission part or the feature part is not `*`
+ */
+export const isUrnNarrowedToSubmissionOrFeature = (urn: string): boolean => {
+  const { submissionId, submissionFeatureId } = parseFeatureUrn(urn);
+
+  return submissionId !== '*' || submissionFeatureId !== '*';
+};
+
+/**
  * Normalize the feature type segment of a submission feature URN, so it matches the stored feature type name.
  *
  * Feature type names are stored trimmed and lowercase, so `urn:*:Telemetry:*` and `urn:*:telemetry:*` name the same

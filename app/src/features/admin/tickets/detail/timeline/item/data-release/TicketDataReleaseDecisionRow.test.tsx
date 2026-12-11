@@ -15,6 +15,7 @@ const downloadVersion: TicketDownloadVersion = {
 };
 
 const baseProps = {
+  isNewestRelease: true,
   onApprove: vi.fn(),
   onDeny: vi.fn(),
   onResetDecision: vi.fn()
@@ -23,6 +24,44 @@ const baseProps = {
 describe('TicketDataReleaseDecisionRow', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it.each(['pending', 'processing', 'failed'] as const)(
+    'disables Approve and keeps Deny for a release whose build is %s',
+    async (status) => {
+      const user = userEvent.setup();
+      render(<TicketDataReleaseDecisionRow {...baseProps} downloadVersion={{ ...downloadVersion, status }} />);
+
+      expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
+      await user.click(screen.getByRole('button', { name: 'Deny' }));
+      expect(baseProps.onDeny).toHaveBeenCalledTimes(1);
+      expect(baseProps.onApprove).not.toHaveBeenCalled();
+    }
+  );
+
+  it('tells the admin how to recover a release whose build failed, and nothing for one still building', () => {
+    const { rerender } = render(
+      <TicketDataReleaseDecisionRow {...baseProps} downloadVersion={{ ...downloadVersion, status: 'failed' }} />
+    );
+    expect(screen.getByText('Build failed. Reset the data request to Reviewed and approve it again.')).toBeVisible();
+
+    rerender(
+      <TicketDataReleaseDecisionRow {...baseProps} downloadVersion={{ ...downloadVersion, status: 'processing' }} />
+    );
+    expect(screen.queryByText(/Build failed/)).not.toBeInTheDocument();
+  });
+
+  it('gives no recovery hint on a failed release that a newer release has replaced', () => {
+    render(
+      <TicketDataReleaseDecisionRow
+        {...baseProps}
+        isNewestRelease={false}
+        downloadVersion={{ ...downloadVersion, status: 'failed' }}
+      />
+    );
+
+    expect(screen.queryByText(/Build failed/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
   });
 
   it('offers Approve and Deny for a pending release and reports which was selected', async () => {

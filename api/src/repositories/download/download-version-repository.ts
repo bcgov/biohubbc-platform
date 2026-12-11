@@ -6,6 +6,7 @@ import { ApiExecuteSQLError, ApiNotFoundError } from '../../errors/api-error';
 import { DownloadArtifactInfo } from '../../models/download';
 import { DownloadStatusEnum } from '../../models/download-status';
 import {
+  DataRequestReleaseCheck,
   DownloadVersionDecision,
   DownloadVersionDecisionResult,
   DownloadVersionFeature,
@@ -424,6 +425,40 @@ export class DownloadVersionRepository extends BaseRepository {
   }
 
   /**
+   * Check whether a download version is a data request's release: an active version, held on a
+   * ticket for a system admin's review, of a download that belongs to an active data request.
+   *
+   * The download build reads it to decide whether the requester's access filter applies. Only a
+   * data request's release is built without it. A ticket alone does not make a version one, so a
+   * ticketed version of any other download is still filtered. No lock: a version's ticket and a
+   * data request's download are set when the rows are created and never change. A request can be
+   * deleted after this read; a version built unfiltered that way cannot be released, because no
+   * decision but a denial is accepted for a deleted request's download.
+   *
+   * @param {string} downloadVersionId - The download version ID.
+   * @return {Promise<boolean>} True when the version is a data request's release.
+   * @memberof DownloadVersionRepository
+   */
+  async isDataRequestRelease(downloadVersionId: string): Promise<boolean> {
+    const sql = SQL`
+      SELECT EXISTS (
+        SELECT 1
+        FROM download_version dv
+        JOIN data_request dr
+          ON dr.download_id = dv.download_id
+        WHERE dv.download_version_id = ${downloadVersionId}
+          AND dv.ticket_id IS NOT NULL
+          AND dv.record_end_date IS NULL
+          AND dr.record_end_date IS NULL
+      ) AS is_data_request_release;
+    `;
+
+    const response = await this.connection.sql(sql, DataRequestReleaseCheck);
+
+    return response.rows[0].is_data_request_release;
+  }
+
+  /**
    * Find the active download versions linked to a ticket (its data releases), oldest first.
    *
    * Each row carries the name of its download's policy and the per-type feature counts the build
@@ -575,6 +610,30 @@ export class DownloadVersionRepository extends BaseRepository {
     }
 
     return response.rows[0];
+  }
+
+  /**
+   * Deny every active version of a download in one statement. No other column is written.
+   *
+   * Used when a data request is deleted, to withdraw every release it was given. A version that is
+   * already denied is written too: the update then takes every version's row lock, so it waits for
+   * a decision in flight on any version, not only the newest, and denies again a version that
+   * decision approved. A download has a handful of versions, so the write is not batched.
+   *
+   * @param {string} downloadId - The parent download ID.
+   * @return {Promise<void>}
+   * @memberof DownloadVersionRepository
+   */
+  async denyDownloadVersions(downloadId: string): Promise<void> {
+    const sql = SQL`
+      UPDATE download_version
+      SET
+        decision = 'denied'
+      WHERE download_id = ${downloadId}
+        AND record_end_date IS NULL;
+    `;
+
+    await this.connection.sql(sql);
   }
 
   /**

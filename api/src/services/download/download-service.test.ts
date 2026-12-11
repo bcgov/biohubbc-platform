@@ -10,6 +10,7 @@ import {
   createMockDownloadVersionStatusRecord
 } from '../../__mocks__/download';
 import { DOWNLOAD_NAME_MAX_LENGTH } from '../../constants/download';
+import { ApiConflictError } from '../../errors/api-error';
 import { HTTP400, HTTP403, HTTP404, HTTP409 } from '../../errors/http-error';
 import { CreateDownload } from '../../models/download';
 import { DownloadStatusEnum } from '../../models/download-status';
@@ -211,8 +212,95 @@ describe('DownloadService', () => {
         })
       );
 
+    let isDeletedRequestStub: sinon.SinonStub;
+
+    beforeEach(() => {
+      // By default the download belongs to no deleted data request, so no decision is refused.
+      isDeletedRequestStub = sinon.stub(DownloadRepository.prototype, 'isDownloadOfDeletedDataRequest').resolves(false);
+    });
+
+    for (const decision of ['approved', 'pending'] as const) {
+      it(`refuses ${decision} for a download of a deleted data request, after the lock and before any write`, async () => {
+        const lockStub = stubLockedVersion({ decision: 'denied' });
+        isDeletedRequestStub.resolves(true);
+        const updateStub = sinon.stub(DownloadVersionRepository.prototype, 'updateDownloadVersionDecision');
+
+        try {
+          await new DownloadService(getMockDBConnection()).updateDownloadVersionDecision(
+            downloadId,
+            versionId,
+            decision
+          );
+          expect.fail();
+        } catch (error) {
+          expect(error).to.be.instanceOf(ApiConflictError);
+          expect((error as ApiConflictError).message).to.equal(
+            'This release belongs to a deleted data request. Its decision cannot be changed.'
+          );
+        }
+
+        expect(isDeletedRequestStub).to.have.been.calledOnceWithExactly(downloadId);
+        expect(lockStub).to.have.been.calledBefore(isDeletedRequestStub);
+        expect(updateStub).not.to.have.been.called;
+      });
+    }
+
+    it('denies a version of a deleted data request’s download without looking for the request', async () => {
+      stubLockedVersion({ decision: 'approved' });
+      isDeletedRequestStub.resolves(true);
+      const updateStub = sinon
+        .stub(DownloadVersionRepository.prototype, 'updateDownloadVersionDecision')
+        .resolves({ download_version_id: versionId, decision: 'denied' });
+
+      const result = await new DownloadService(getMockDBConnection()).updateDownloadVersionDecision(
+        downloadId,
+        versionId,
+        'denied'
+      );
+
+      expect(result).to.eql({ download_version_id: versionId, decision: 'denied' });
+      expect(isDeletedRequestStub).not.to.have.been.called;
+      expect(updateStub).to.have.been.calledOnceWithExactly(versionId, 'denied');
+    });
+
+    for (const status of ['pending', 'processing', 'failed'] as const) {
+      it(`refuses approved for a version whose build is ${status}, before any write`, async () => {
+        stubLockedVersion({ decision: 'pending', status });
+        const updateStub = sinon.stub(DownloadVersionRepository.prototype, 'updateDownloadVersionDecision');
+
+        try {
+          await new DownloadService(getMockDBConnection()).updateDownloadVersionDecision(
+            downloadId,
+            versionId,
+            'approved'
+          );
+          expect.fail();
+        } catch (error) {
+          expect(error).to.be.instanceOf(ApiConflictError);
+          expect((error as ApiConflictError).message).to.equal(
+            'This release is not built yet. Approve it once its build is ready.'
+          );
+        }
+
+        expect(updateStub).not.to.have.been.called;
+      });
+    }
+
+    for (const decision of ['denied', 'pending'] as const) {
+      it(`writes ${decision} for a version whose build is not ready`, async () => {
+        stubLockedVersion({ decision: decision === 'denied' ? 'pending' : 'denied', status: 'processing' });
+        const updateStub = sinon
+          .stub(DownloadVersionRepository.prototype, 'updateDownloadVersionDecision')
+          .resolves({ download_version_id: versionId, decision });
+
+        await new DownloadService(getMockDBConnection()).updateDownloadVersionDecision(downloadId, versionId, decision);
+
+        expect(updateStub).to.have.been.calledOnceWithExactly(versionId, decision);
+      });
+    }
+
     it('locks the version, then writes a decision that differs from the stored one', async () => {
-      const lockStub = stubLockedVersion({ decision: 'pending' });
+      const lockStub = stubLockedVersion({ decision: 'pending', status: 'ready' });
       const updateStub = sinon
         .stub(DownloadVersionRepository.prototype, 'updateDownloadVersionDecision')
         .resolves({ download_version_id: versionId, decision: 'approved' });
@@ -768,6 +856,17 @@ describe('DownloadService', () => {
         expect(linkStub).to.not.have.been.called;
         expect(publishStub).to.not.have.been.called;
       }
+    });
+  });
+
+  describe('denyDownloadVersions', () => {
+    it('denies the versions of the given download through the repository', async () => {
+      const service = new DownloadService(getMockDBConnection());
+      const denyStub = sinon.stub(DownloadVersionRepository.prototype, 'denyDownloadVersions').resolves();
+
+      await service.denyDownloadVersions('download-uuid-1');
+
+      expect(denyStub).to.have.been.calledOnceWithExactly('download-uuid-1');
     });
   });
 

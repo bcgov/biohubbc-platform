@@ -1,6 +1,6 @@
 import { fireEvent } from '@testing-library/react';
 import { useApi } from 'hooks/useApi';
-import { IPolicy } from 'interfaces/usePoliciesApi.interface';
+import { IPolicyDetail } from 'interfaces/usePoliciesApi.interface';
 import { ReactNode } from 'react';
 import { MemoryRouter } from 'react-router';
 import { cleanup, render, waitFor } from 'test-helpers/test-utils';
@@ -9,10 +9,10 @@ import { PoliciesContainer, IPoliciesContainerProps } from './PoliciesContainer'
 
 // Types for DataGrid mock
 interface MockDataGridProps {
-  rows: IPolicy[];
-  columns?: { field: string; renderCell?: (params: { row: IPolicy }) => ReactNode }[];
+  rows: IPolicyDetail[];
+  columns?: { field: string; renderCell?: (params: { row: IPolicyDetail }) => ReactNode }[];
   localeText?: { noRowsLabel?: string };
-  onRowClick?: (params: { row: IPolicy }) => void;
+  onRowClick?: (params: { row: IPolicyDetail }) => void;
 }
 
 const mockNavigate = vi.hoisted(() => vi.fn());
@@ -69,13 +69,22 @@ const defaultProps: IPoliciesContainerProps = {
   onSearch: vi.fn()
 };
 
-const policy: IPolicy = {
+const policy: IPolicyDetail = {
   policy_id: 'policy-1',
   name: 'Sensitive Wildlife Policy',
   description: 'Policy description',
-  status: 'approved' as IPolicy['status'],
+  status: 'approved' as IPolicyDetail['status'],
   expressions: [],
-  statements: []
+  statements: [],
+  data_request_id: null
+};
+
+const requestPolicy: IPolicyDetail = {
+  ...policy,
+  policy_id: 'policy-2',
+  name: 'Data request policy',
+  status: 'requested' as IPolicyDetail['status'],
+  data_request_id: 'request-1'
 };
 
 const renderComponent = (props: Partial<IPoliciesContainerProps> = {}) => {
@@ -123,6 +132,33 @@ describe('PoliciesContainer', () => {
       fireEvent.click(getByTestId('custom-menu-icon-Actions'));
 
       expect(mockNavigate).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("A data request's policy", () => {
+    it('offers Delete for a policy that belongs to no data request', async () => {
+      const { getByTestId, findByText } = renderComponent({ policies: [policy], rowCount: 1 });
+
+      fireEvent.click(getByTestId('custom-menu-icon-Actions'));
+
+      expect(await findByText('Delete policy')).toBeVisible();
+    });
+
+    it("offers Edit but not Delete for a data request's policy, and the edit dialog locks its status", async () => {
+      // Verifies: the request's policy is deleted with its request and its status set from the request
+      const { getByTestId, findByText, queryByText, findByRole } = renderComponent({
+        policies: [requestPolicy],
+        rowCount: 1
+      });
+
+      fireEvent.click(getByTestId('custom-menu-icon-Actions'));
+      const editItem = await findByText('Edit policy');
+
+      expect(queryByText('Delete policy')).toBeNull();
+
+      fireEvent.click(editItem);
+
+      expect(await findByRole('combobox', { name: /Status/ })).toBeDisabled();
     });
   });
 

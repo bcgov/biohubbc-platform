@@ -24,6 +24,9 @@ export interface DataRequestListItem {
   requested_by: number;
   requested_by_name: string | null;
   ticket_id: string;
+  download_id: string;
+  /** The newest version of the request's download, or null while no release has been staged. */
+  latest_download_version_id: string | null;
   policy_id: string;
 }
 
@@ -63,9 +66,15 @@ export interface DataRequestResponse {
   team_id: string;
   requested_by: number;
   ticket_id: string;
+  download_id: string;
   policy_id: string;
   status: PolicyStatus;
   create_date: string;
+}
+
+/** The status a system administrator sets on a data request. A request cannot be moved back to requested. */
+export interface UpdateDataRequestStatusRequest {
+  status: Exclude<PolicyStatus, PolicyStatus.REQUESTED>;
 }
 
 /** One page of the data requests made for the current user's teams. */

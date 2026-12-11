@@ -26,6 +26,7 @@ describe('data-request', () => {
     team_id: 'b2c3d4e5-f6a7-8901-bcde-f12345678901',
     requested_by: 1,
     ticket_id: 'd4e5f6a7-b8c9-0123-def0-234567890123',
+    download_id: 'e5f6a7b8-c9d0-1234-efab-345678901234',
     policy_id: 'f5f6a7b8-c9d0-1234-efab-345678901234',
     status: 'requested',
     create_date: '2025-01-01T00:00:00.000Z'

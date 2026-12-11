@@ -178,6 +178,24 @@ export const PolicyWithStatementsSchema: OpenAPIV3.SchemaObject = {
 };
 
 /**
+ * Schema for one policy read by ID: the policy with its statements and the data request it belongs to.
+ */
+export const PolicyDetailSchema: OpenAPIV3.SchemaObject = {
+  title: 'PolicyDetail',
+  type: 'object',
+  required: [...(PolicyWithStatementsSchema.required ?? []), 'data_request_id'],
+  properties: {
+    ...PolicyWithStatementsSchema.properties,
+    data_request_id: {
+      type: 'string',
+      format: 'uuid',
+      nullable: true,
+      description: 'ID of the data request the policy belongs to, or null when it belongs to none'
+    }
+  }
+};
+
+/**
  * Schema for paginated policies list response.
  */
 export const PoliciesListResponseSchema: OpenAPIV3.SchemaObject = {
@@ -187,8 +205,8 @@ export const PoliciesListResponseSchema: OpenAPIV3.SchemaObject = {
   properties: {
     policies: {
       type: 'array',
-      items: PolicyWithStatementsSchema,
-      description: 'List of policies with statements'
+      items: PolicyDetailSchema,
+      description: 'List of policies with statements and the data request each belongs to'
     },
     pagination: paginationResponseSchema
   }

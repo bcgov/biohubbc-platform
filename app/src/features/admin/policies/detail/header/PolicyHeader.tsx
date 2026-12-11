@@ -1,11 +1,13 @@
 import { mdiCheckCircleOutline, mdiCircleMedium, mdiCloseCircleOutline, mdiProgressClock } from '@mdi/js';
 import Breadcrumbs from '@mui/material/Breadcrumbs';
 import Button from '@mui/material/Button';
+import Chip from '@mui/material/Chip';
 import Link from '@mui/material/Link';
 import Stack from '@mui/material/Stack';
 import Typography from '@mui/material/Typography';
 import { DropdownButton } from 'components/DropdownButton';
-import { IPolicy, PolicyStatus } from 'interfaces/usePoliciesApi.interface';
+import { POLICY_STATUS_LABELS } from 'constants/policy';
+import { IPolicyDetail, PolicyStatus } from 'interfaces/usePoliciesApi.interface';
 import { AdminPageLayout } from 'layouts/AdminPageLayout';
 import { PropsWithChildren } from 'react';
 import { Link as RouterLink } from 'react-router-dom';
@@ -33,7 +35,7 @@ const policyStatusColorMap = {
 } as const;
 
 interface PolicyHeaderProps {
-  policy: IPolicy;
+  policy: IPolicyDetail;
   activeTab: PolicyDetailTab;
   isSavingPolicyStatus: boolean;
   isSavingPolicyDetails: boolean;
@@ -45,6 +47,9 @@ interface PolicyHeaderProps {
 /**
  * Renders the policy detail page in the administrative page layout: the header with breadcrumb, name, description,
  * status actions and tabs, above the selected tab's content passed as children.
+ *
+ * The status of a policy that belongs to a data request is changed from the data request, so its header shows the
+ * status as a chip in place of the status dropdown.
  *
  * @param {PropsWithChildren<PolicyHeaderProps>} props
  * @returns {JSX.Element}
@@ -80,16 +85,25 @@ export const PolicyHeader = ({
     description={policy.description}
     descriptionDialogTitle="Policy Description"
     buttons={
-      <Stack direction="row" spacing={1}>
-        <DropdownButton
-          value={policy.status}
-          itemGroups={[{ groupId: 'policy-status', items: policyStatusOptions }]}
-          color={policyStatusColorMap[policy.status]}
-          size="small"
-          disabled={isSavingPolicyStatus || isSavingPolicyDetails}
-          data-testid="policy-status-dropdown"
-          onSelect={onPolicyStatusChange}
-        />
+      <Stack direction="row" spacing={1} alignItems="center">
+        {policy.data_request_id !== null ? (
+          <Chip
+            label={POLICY_STATUS_LABELS[policy.status]}
+            size="small"
+            color={policyStatusColorMap[policy.status]}
+            data-testid="policy-status-chip"
+          />
+        ) : (
+          <DropdownButton
+            value={policy.status}
+            itemGroups={[{ groupId: 'policy-status', items: policyStatusOptions }]}
+            color={policyStatusColorMap[policy.status]}
+            size="small"
+            disabled={isSavingPolicyStatus || isSavingPolicyDetails}
+            data-testid="policy-status-dropdown"
+            onSelect={onPolicyStatusChange}
+          />
+        )}
         <Button
           size="small"
           variant="outlined"

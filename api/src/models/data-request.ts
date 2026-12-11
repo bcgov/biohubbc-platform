@@ -8,6 +8,8 @@ export const DataRequest = z.object({
   team_id: z.guid(),
   requested_by: z.number(),
   ticket_id: z.guid(),
+  download_id: z.guid(),
+  // The policy of the request's download (not persisted on data_request).
   policy_id: z.guid(),
   create_date: z.string(),
   // Status is derived from joined policy.status (not persisted on data_request).
@@ -32,7 +34,10 @@ export const DataRequestListItem = z.object({
   requested_by: z.number(),
   requested_by_name: z.string().nullable(),
   ticket_id: z.guid(),
-  policy_id: z.guid()
+  download_id: z.guid(),
+  policy_id: z.guid(),
+  // The newest version of the request's download (its latest release), or null when none has been staged.
+  latest_download_version_id: z.guid().nullable()
 });
 export type DataRequestListItem = z.infer<typeof DataRequestListItem>;
 
@@ -51,7 +56,7 @@ export interface TeamMembershipDataRequestList {
   total: number;
 }
 
-/** One recipient of a data request: a member of a team its policy is assigned to. */
+/** One recipient of a data request: a member of its requesting team, or of a team its policy is assigned to. */
 export interface DataRequestRecipient {
   system_user_id: number;
   user_identifier: string;
@@ -70,7 +75,7 @@ export const CreateDataRequest = z.object({
   reason: z.string(),
   ticket_id: z.guid(),
   team_id: z.guid(),
-  policy_id: z.guid()
+  download_id: z.guid()
 });
 export type CreateDataRequest = z.infer<typeof CreateDataRequest>;
 
