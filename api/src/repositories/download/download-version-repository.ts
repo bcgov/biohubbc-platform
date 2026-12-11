@@ -6,7 +6,7 @@ import { ApiExecuteSQLError, ApiNotFoundError } from '../../errors/api-error';
 import { DownloadArtifactInfo } from '../../models/download';
 import { DownloadStatusEnum } from '../../models/download-status';
 import {
-  DataRequestReleaseCheck,
+  DataRequestReleaseGrantRecord,
   DownloadVersionDecision,
   DownloadVersionDecisionResult,
   DownloadVersionDecisionTransition,
@@ -394,37 +394,40 @@ export class DownloadVersionRepository extends BaseRepository {
   }
 
   /**
-   * Check whether a download version is a data request's release: an active version, held on a
-   * ticket for a system admin's review, of a download that belongs to an active data request.
+   * Find the grant that makes a download version a data request's release: an active version,
+   * held on a ticket for a system admin's review, of a download that belongs to an active data
+   * request.
    *
    * The download build reads it to decide whether the requester's access filter applies. Only a
-   * data request's release is built without it. A ticket alone does not make a version one, so a
+   * data request's release is built without it, and only with the grant this returns. A ticket alone does not make a version one, so a
    * ticketed version of any other download is still filtered. No lock: a version's ticket and a
    * data request's download are set when the rows are created and never change. A request can be
    * deleted after this read; a version built unfiltered that way cannot be released, because no
    * decision but a denial is accepted for a deleted request's download.
    *
    * @param {string} downloadVersionId - The download version ID.
-   * @return {Promise<boolean>} True when the version is a data request's release.
+   * @return {Promise<DataRequestReleaseGrantRecord | null>} The grant, or null when the version is not a
+   *   data request's release.
    * @memberof DownloadVersionRepository
    */
-  async isDataRequestRelease(downloadVersionId: string): Promise<boolean> {
+  async findDataRequestReleaseGrant(downloadVersionId: string): Promise<DataRequestReleaseGrantRecord | null> {
     const sql = SQL`
-      SELECT EXISTS (
-        SELECT 1
-        FROM download_version dv
-        JOIN data_request dr
-          ON dr.download_id = dv.download_id
-        WHERE dv.download_version_id = ${downloadVersionId}
-          AND dv.ticket_id IS NOT NULL
-          AND dv.record_end_date IS NULL
-          AND dr.record_end_date IS NULL
-      ) AS is_data_request_release;
+      SELECT dv.download_version_id
+      FROM download_version dv
+      WHERE dv.download_version_id = ${downloadVersionId}
+        AND dv.ticket_id IS NOT NULL
+        AND dv.record_end_date IS NULL
+        AND EXISTS (
+          SELECT 1
+          FROM data_request dr
+          WHERE dr.download_id = dv.download_id
+            AND dr.record_end_date IS NULL
+        );
     `;
 
-    const response = await this.connection.sql(sql, DataRequestReleaseCheck);
+    const response = await this.connection.sql(sql, DataRequestReleaseGrantRecord);
 
-    return response.rows[0].is_data_request_release;
+    return response.rows[0] ?? null;
   }
 
   /**

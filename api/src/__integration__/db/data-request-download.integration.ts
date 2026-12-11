@@ -335,7 +335,9 @@ describe('Data request download (integration)', function () {
       );
       const repository = new DownloadVersionRepository(connection);
 
-      expect(await repository.isDataRequestRelease(version.download_version_id)).to.be.true;
+      expect(await repository.findDataRequestReleaseGrant(version.download_version_id)).to.deep.equal({
+        download_version_id: version.download_version_id
+      });
 
       await connection.sql(SQL`
         UPDATE data_request
@@ -344,9 +346,9 @@ describe('Data request download (integration)', function () {
       `);
 
       expect(
-        await repository.isDataRequestRelease(version.download_version_id),
+        await repository.findDataRequestReleaseGrant(version.download_version_id),
         'a deleted request no longer makes its download unfiltered'
-      ).to.be.false;
+      ).to.be.null;
     });
 
     it("AC5 — a ticketed version of a download with no data request is not a data request's release", async () => {
@@ -364,9 +366,9 @@ describe('Data request download (integration)', function () {
       const version = await downloadService.rerunDownload(download_id, await createTicket(), 'pending');
 
       expect(
-        await new DownloadVersionRepository(connection).isDataRequestRelease(version.download_version_id),
+        await new DownloadVersionRepository(connection).findDataRequestReleaseGrant(version.download_version_id),
         'a ticket alone does not lift the access filter'
-      ).to.be.false;
+      ).to.be.null;
     });
 
     it("AC5 — a version of a request's download with no ticket is not a data request's release", async () => {
@@ -375,9 +377,9 @@ describe('Data request download (integration)', function () {
       const version = await new DownloadService(connection).rerunDownload(dataRequest.download_id, null, 'approved');
 
       expect(
-        await new DownloadVersionRepository(connection).isDataRequestRelease(version.download_version_id),
+        await new DownloadVersionRepository(connection).findDataRequestReleaseGrant(version.download_version_id),
         'a version no admin reviews on a ticket keeps the access filter'
-      ).to.be.false;
+      ).to.be.null;
     });
   });
 });

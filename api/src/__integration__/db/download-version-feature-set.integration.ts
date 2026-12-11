@@ -552,7 +552,7 @@ describe('Download version feature set (integration)', function () {
 
     it('a ticketed version of a download with no data request is stored filtered: the ungranted secured feature is absent', async () => {
       // A scheduled run of a self-serve download puts its version on a ticket. The store decides the
-      // filter from isDataRequestRelease, and a ticket alone does not make a data request release.
+      // filter from findDataRequestReleaseGrant, and a ticket alone does not make a data request release.
       const fixture = await createFixture();
       sinon
         .stub(DownloadService.dependencies, 'publishProcessDownloadJob')
