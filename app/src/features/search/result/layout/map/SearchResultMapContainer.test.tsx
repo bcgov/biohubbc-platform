@@ -1,5 +1,5 @@
 import { BC_BASEMAP_LAYER_ID, BC_BASEMAP_SOURCE_ID } from 'components/map/bc-basemap-layers';
-import { MARTIN_TILE_ERROR_QUIET_MS } from 'constants/martin';
+import { MARTIN_REFRESH_LEAD_SECONDS, MARTIN_TILE_ERROR_QUIET_MS } from 'constants/martin';
 import { MAP_FIT_MAX_ZOOM, MAP_FIT_PADDING, MAP_MAX_ZOOM, MAP_MIN_ZOOM } from 'constants/spatial';
 import type { IMartinSession } from 'interfaces/useMartinApi.interface';
 import { useMemo } from 'react';
@@ -613,6 +613,68 @@ describe('SearchResultMapContainer', () => {
 
       // Only after the new token is in the ref does the map remount and re-request its tiles.
       expect(mocks.slippyMapMounts.count).toBe(mountsBeforeFailure + 1);
+      expect(latestMapProps().transformRequest('https://biohub.test/martin/search/5/5/11')).toEqual({
+        url: 'https://biohub.test/martin/search/5/5/11',
+        headers: { Authorization: 'Bearer token-2' }
+      });
+    });
+
+    it('rotates the token on a pre-expiry refresh without remounting the map', async () => {
+      // Fake timers from the start, so the refresh scheduled on the first mint is one this test controls.
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      mocks.createMartinSession
+        .mockResolvedValueOnce(buildSession({ token: 'token-1' }))
+        .mockResolvedValueOnce(buildSession({ token: 'token-2' }));
+
+      renderContainer();
+      await waitFor(() => expect(mocks.slippyMapMounts.count).toBe(1));
+
+      await act(async () => {
+        vi.advanceTimersByTime((buildSession().token_expires_in - MARTIN_REFRESH_LEAD_SECONDS) * 1000);
+      });
+
+      await waitFor(() =>
+        expect(latestMapProps().transformRequest('https://biohub.test/martin/search/5/5/11')).toEqual({
+          url: 'https://biohub.test/martin/search/5/5/11',
+          headers: { Authorization: 'Bearer token-2' }
+        })
+      );
+      expect(mocks.slippyMapMounts.count).toBe(1);
+    });
+
+    it('re-requests tiles that fail while a refresh is in flight, once the refresh lands', async () => {
+      // MapLibre never retries a tile it marked errored, and a refresh leaves the rendered tiles alone, so a tile that
+      // fails during one stays blank unless the refresh is told to reload them.
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      mocks.createMartinSession.mockResolvedValueOnce(buildSession({ token: 'token-1' }));
+
+      renderContainer();
+      await waitFor(() => expect(mocks.slippyMapMounts.count).toBe(1));
+
+      let resolveRefresh: (session: IMartinSession) => void = () => undefined;
+      mocks.createMartinSession.mockImplementationOnce(
+        () => new Promise((resolve) => (resolveRefresh = resolve as (session: IMartinSession) => void))
+      );
+
+      await act(async () => {
+        vi.advanceTimersByTime((buildSession().token_expires_in - MARTIN_REFRESH_LEAD_SECONDS) * 1000);
+      });
+
+      expect(mocks.createMartinSession).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        latestMapProps().onSourceError(SEARCH_RESULTS_SOURCE_ID);
+      });
+
+      // The refresh in flight absorbs the failure rather than a recovery mint starting beside it.
+      expect(mocks.createMartinSession).toHaveBeenCalledTimes(2);
+      expect(mocks.slippyMapMounts.count).toBe(1);
+
+      await act(async () => {
+        resolveRefresh(buildSession({ token: 'token-2' }));
+      });
+
+      expect(mocks.slippyMapMounts.count).toBe(2);
       expect(latestMapProps().transformRequest('https://biohub.test/martin/search/5/5/11')).toEqual({
         url: 'https://biohub.test/martin/search/5/5/11',
         headers: { Authorization: 'Bearer token-2' }

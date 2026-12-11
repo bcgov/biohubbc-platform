@@ -264,7 +264,7 @@ export function buildSearchFeatureIdsSubquery(
  * Limit a search's candidate features to a submission or upload scope, before pagination.
  *
  * A submission scope keeps the scope's current features (those with a closure self-loop); an upload scope keeps the
- * upload's features that are not end-dated. Without filters the query is left unchanged.
+ * upload's features that are not end-dated. Without a submission or upload id the query is left unchanged.
  *
  * @param {Knex.QueryBuilder} query - Candidate query, modified in place.
  * @param {string} featureIdColumn - Qualified feature identifier column of `query`.
@@ -276,7 +276,7 @@ export function applySearchFeatureFilters(
   featureIdColumn: string,
   filters?: SearchFeatureFilters
 ): void {
-  if (!filters) {
+  if (!filters || (!filters.submissionIds?.length && !filters.submissionUploadIds?.length)) {
     return;
   }
   const knex = getKnex();

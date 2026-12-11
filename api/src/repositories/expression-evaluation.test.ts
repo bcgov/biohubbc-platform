@@ -1,4 +1,5 @@
 import { expect } from 'chai';
+import { Knex } from 'knex';
 import Sinon from 'sinon';
 import { getKnex } from '../database/db';
 import { NormalizedExpressionTree } from '../models/expression-tree-internal';
@@ -51,6 +52,13 @@ const timestampPredicateSql = (operator: string, value?: string): string => {
 
   return buildExpressionTreeFeatureIdsSubquery('species_observation', expressionTree, null).toString();
 };
+
+/**
+ * Build a bare candidate query for the search filters to constrain.
+ *
+ * @return {*}  {Knex.QueryBuilder}
+ */
+const candidateQuery = (): Knex.QueryBuilder => getKnex()('candidates as c').select('c.submission_feature_id');
 
 describe('expression-evaluation', () => {
   afterEach(() => {
@@ -785,12 +793,21 @@ describe('expression-evaluation', () => {
   });
 
   describe('applySearchFeatureFilters', () => {
-    const candidateQuery = () => getKnex()('candidates as c').select('c.submission_feature_id');
-
     it('leaves the query unchanged without filters', () => {
       const query = candidateQuery();
 
       applySearchFeatureFilters(query, 'c.submission_feature_id');
+
+      expect(query.toString()).to.equal('select "c"."submission_feature_id" from "candidates" as "c"');
+    });
+
+    it('leaves the query unchanged when the filters name no submission or upload', () => {
+      const query = candidateQuery();
+
+      applySearchFeatureFilters(query, 'c.submission_feature_id', {
+        submissionIds: [],
+        submissionUploadIds: undefined
+      });
 
       expect(query.toString()).to.equal('select "c"."submission_feature_id" from "candidates" as "c"');
     });

@@ -116,6 +116,9 @@ export const useTileSession = <TSession extends TileSessionCredentials>(
   const recoveryResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Set by onTileError so the mint effect knows the next mint is a recovery and must not clear the counter.
   const pendingRecoveryRef = useRef(false);
+  // Set by onTileError when a tile fails while a mint is already in flight. That mint may be a pre-expiry refresh,
+  // which leaves the rendered tiles alone, so this tells it to re-request them once its token is in place.
+  const reloadAfterMintRef = useRef(false);
   const [mintCount, setMintCount] = useState(0);
 
   // Declared before the mint effect so that, on a key change, the mint effect below always sees the callbacks that
@@ -165,7 +168,9 @@ export const useTileSession = <TSession extends TileSessionCredentials>(
     clearRecoveryResetTimer();
 
     if (mintInFlightRef.current) {
-      // A mint is already addressing this; further errors from the same burst are the same problem.
+      // A mint is already addressing this; further errors from the same burst are the same problem. That mint
+      // re-requests the failed tiles once it lands, even when it is a refresh.
+      reloadAfterMintRef.current = true;
       return;
     }
 
@@ -219,6 +224,7 @@ export const useTileSession = <TSession extends TileSessionCredentials>(
     clearRecoveryTimer();
     clearRecoveryResetTimer();
     pendingRecoveryRef.current = false;
+    reloadAfterMintRef.current = false;
     autoRecoveryCountRef.current = 0;
     mintInFlightRef.current = true;
     setStatus('loading');
@@ -234,6 +240,7 @@ export const useTileSession = <TSession extends TileSessionCredentials>(
     clearRecoveryTimer();
     clearRecoveryResetTimer();
     pendingRecoveryRef.current = false;
+    reloadAfterMintRef.current = false;
     tokenRef.current = null;
     setSession(null);
     setStatus('loading');
@@ -282,10 +289,11 @@ export const useTileSession = <TSession extends TileSessionCredentials>(
         setSession(response);
         setStatus('ready');
 
-        if (isRecovery) {
+        if (isRecovery || reloadAfterMintRef.current) {
           // Only NOW is it safe to re-request the rendered tiles: the new token is in the ref, so
           // the remounted map's first requests carry it. MapLibre never retries a tile it has
           // marked errored, so without this bump nothing would ever re-request the failed tiles.
+          reloadAfterMintRef.current = false;
           setReloadNonce((nonce) => nonce + 1);
         }
       } catch (error) {
@@ -299,9 +307,11 @@ export const useTileSession = <TSession extends TileSessionCredentials>(
 
         onMintErrorRef.current?.(error, { isRecovery });
       } finally {
-        // Only the current mint owns the flag; a superseded one leaves it for its replacement to manage.
+        // Only the current mint owns the flags; a superseded one leaves them for its replacement to manage. A mint
+        // that failed or found nothing has no tiles to re-request.
         if (isCurrent) {
           mintInFlightRef.current = false;
+          reloadAfterMintRef.current = false;
         }
       }
     };
@@ -352,6 +362,7 @@ export const useTileSession = <TSession extends TileSessionCredentials>(
     clearRecoveryTimer();
     clearRecoveryResetTimer();
     pendingRecoveryRef.current = false;
+    reloadAfterMintRef.current = false;
     mintInFlightRef.current = false;
   }, [enabled, clearRecoveryTimer, clearRecoveryResetTimer]);
 

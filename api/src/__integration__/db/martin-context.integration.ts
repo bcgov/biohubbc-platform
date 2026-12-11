@@ -19,6 +19,7 @@ import { MartinContextRepository } from '../../repositories/martin-context-repos
 import { ExpressionTreeNormalizationService } from '../../services/expression-tree-normalization-service';
 import { MartinContextService } from '../../services/martin-context-service';
 import { SearchFeatureService } from '../../services/search-feature-service';
+import { ageFeatureSet, getFeatureIdsMaxAgeSeconds } from '../helpers/test-martin-context-helpers';
 import { secureFeature } from '../helpers/test-rbac-helpers';
 import { createTestFeature, createTestSubmission } from '../helpers/test-submission-helpers';
 
@@ -167,6 +168,44 @@ describe('Tile context (integration)', function () {
       }
     ]
   });
+
+  /**
+   * Create a current feature of the type under test in a submission of its own, returning both ids.
+   *
+   * @return {*}  {Promise<{ submissionId: number; featureId: number }>}
+   */
+  const createCurrentFeature = async (): Promise<{ submissionId: number; featureId: number }> => {
+    const submissionId = await createTestSubmission(connection);
+    const featureId = await createTestFeature(connection, submissionId, FEATURE_TYPE, { name: 'context test' });
+
+    await connection.sql(SQL`
+      INSERT INTO submission_feature_closure (source_submission_feature_id, target_submission_feature_id, is_ancestor)
+      VALUES (${featureId}, ${featureId}, true);
+    `);
+
+    return { submissionId, featureId };
+  };
+
+  /**
+   * Read a context's feature set and how old it is.
+   *
+   * @param {string} martinContextId
+   * @return {*}  {Promise<{ ids: number[]; age_seconds: number | null }>}
+   */
+  const readFeatureSet = async (martinContextId: string): Promise<{ ids: number[]; age_seconds: number | null }> => {
+    const result = await connection.sql(
+      SQL`
+        SELECT
+          COALESCE(public.rb_to_array(feature_ids), '{}'::integer[]) AS ids,
+          extract(epoch FROM (now() - feature_ids_built_at))::integer AS age_seconds
+        FROM martin_context
+        WHERE martin_context_id = ${martinContextId};
+      `,
+      z.object({ ids: z.array(z.number()), age_seconds: z.number().nullable() })
+    );
+
+    return result.rows[0];
+  };
 
   describe('creation', () => {
     it('creates a browse-all context, referencing no expression, for an unfiltered view', async () => {
@@ -378,56 +417,8 @@ describe('Tile context (integration)', function () {
     let maxAgeSeconds: number;
 
     beforeEach(async () => {
-      const maxAge = await connection.sql(
-        SQL`SELECT extract(epoch FROM biohub.martin_feature_ids_max_age())::integer AS seconds;`,
-        z.object({ seconds: z.number() })
-      );
-      maxAgeSeconds = maxAge.rows[0].seconds;
+      maxAgeSeconds = await getFeatureIdsMaxAgeSeconds(connection);
     });
-
-    /**
-     * Create a current feature of the type under test in a submission of its own, returning both ids.
-     */
-    const createCurrentFeature = async (): Promise<{ submissionId: number; featureId: number }> => {
-      const submissionId = await createTestSubmission(connection);
-      const featureId = await createTestFeature(connection, submissionId, FEATURE_TYPE, { name: 'context test' });
-
-      await connection.sql(SQL`
-        INSERT INTO submission_feature_closure (source_submission_feature_id, target_submission_feature_id, is_ancestor)
-        VALUES (${featureId}, ${featureId}, true);
-      `);
-
-      return { submissionId, featureId };
-    };
-
-    /**
-     * Read a context's feature set and how old it is.
-     */
-    const readFeatureSet = async (martinContextId: string) => {
-      const result = await connection.sql(
-        SQL`
-          SELECT
-            COALESCE(public.rb_to_array(feature_ids), '{}'::integer[]) AS ids,
-            extract(epoch FROM (now() - feature_ids_built_at))::integer AS age_seconds
-          FROM martin_context
-          WHERE martin_context_id = ${martinContextId};
-        `,
-        z.object({ ids: z.array(z.number()), age_seconds: z.number().nullable() })
-      );
-
-      return result.rows[0];
-    };
-
-    /**
-     * Move a context's feature set build time back, so it reads as that many seconds old.
-     */
-    const ageFeatureSet = async (martinContextId: string, ageSeconds: number): Promise<void> => {
-      await connection.sql(SQL`
-        UPDATE martin_context
-        SET feature_ids_built_at = now() - make_interval(secs => ${ageSeconds})
-        WHERE martin_context_id = ${martinContextId};
-      `);
-    };
 
     it('builds the feature set the search list returns the caller when it creates a context', async () => {
       const open = await createCurrentFeature();
@@ -465,7 +456,7 @@ describe('Tile context (integration)', function () {
       const { submissionId, featureId } = await createCurrentFeature();
       const first = await service.createOrReuseMartinContext(FEATURE_TYPE, undefined, null, [submissionId]);
 
-      await ageFeatureSet(first.martinContextId, 100);
+      await ageFeatureSet(connection, first.martinContextId, 100);
       await secureFeature(connection, featureId);
 
       const second = await service.createOrReuseMartinContext(FEATURE_TYPE, undefined, null, [submissionId]);
@@ -483,7 +474,7 @@ describe('Tile context (integration)', function () {
       const first = await service.createOrReuseMartinContext(FEATURE_TYPE, undefined, null, [submissionId]);
 
       // 60 seconds left: under the 120 a reused set must have, so the next mint rebuilds it.
-      await ageFeatureSet(first.martinContextId, maxAgeSeconds - 60);
+      await ageFeatureSet(connection, first.martinContextId, maxAgeSeconds - 60);
       await secureFeature(connection, featureId);
 
       const second = await service.createOrReuseMartinContext(FEATURE_TYPE, undefined, null, [submissionId]);

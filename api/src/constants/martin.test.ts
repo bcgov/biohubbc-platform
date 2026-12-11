@@ -77,5 +77,17 @@ describe('martin constants', () => {
     it('leaves a reused feature set some life, so the token minted against it is usable', () => {
       expect(MARTIN_FEATURE_IDS_MIN_REMAINING_SECONDS).to.be.greaterThan(0).and.lessThan(maxAgeSeconds);
     });
+
+    it("exceeds the map client's refresh lead, so the refresh a search token schedules rebuilds its feature set", () => {
+      const refreshLeadSeconds = Number(
+        matchOnce(
+          readRepositoryFile('app/src/constants/martin.ts'),
+          /export const MARTIN_REFRESH_LEAD_SECONDS = (\d+);/,
+          'MARTIN_REFRESH_LEAD_SECONDS'
+        )[1]
+      );
+
+      expect(MARTIN_FEATURE_IDS_MIN_REMAINING_SECONDS).to.be.greaterThan(refreshLeadSeconds);
+    });
   });
 });

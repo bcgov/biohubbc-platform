@@ -54,7 +54,7 @@ in the umbrella chart:
 | `gateway.image.*` | Martin Gateway image, built and pushed by the deploy workflows. |
 | `gateway.allowedSources` | Sources the gateway will serve. Anything else is rejected regardless of what Martin publishes. |
 | `gateway.minZoom` / `gateway.maxZoom` | Zoom bounds enforced before a request reaches Martin. |
-| `gateway.cache.*` | Tile cache TTL, size cap, and the `sourceVersion` cache buster. |
+| `gateway.sourceVersion` | Cache buster appended to every upstream tile URL; bump it to invalidate Martin's cached tiles. |
 | `gateway.rateLimit.*` | Per token and coarse per IP budgets. |
 | `gateway.token.*` | Expected audience/issuer, and the public key secret name. |
 | `route.host` / `route.path` | Public route. Leave `host` empty in PR environments to derive the per-PR app hostname. |
