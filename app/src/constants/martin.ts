@@ -18,3 +18,10 @@ export const MARTIN_MAX_AUTO_RECOVERIES = 2;
  * backoff gives a restarting service time to come back between attempts.
  */
 export const MARTIN_AUTO_RECOVERY_BACKOFF_BASE_MS = 1000;
+
+/**
+ * How long after a tile loads, following an automatic recovery, the recovery budget is restored, provided no tile error
+ * arrives meanwhile. Longer than the largest recovery backoff, so the tiles that load around a tile that always fails
+ * cannot restore the budget before that tile fails again.
+ */
+export const MARTIN_TILE_ERROR_QUIET_MS = 10000;

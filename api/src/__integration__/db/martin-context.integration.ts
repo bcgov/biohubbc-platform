@@ -1,5 +1,6 @@
 // Integration test for tile context creation — verifies expression persistence and dedup, the reuse
-// window, the creation cap and its eviction, and expiry cleanup against the real database.
+// window, the feature set's build, reuse and rebuild, the creation cap and its eviction, and expiry
+// cleanup against the real database.
 //
 // Uses a transaction that is ROLLED BACK after each test, so no data is persisted.
 //
@@ -11,10 +12,15 @@ import sinon from 'sinon';
 import SQL from 'sql-template-strings';
 import { z } from 'zod';
 import { defaultPoolConfig, getAPIUserDBConnection, IDBConnection, initDBPool } from '../../database/db';
+import { ApiExecuteSQLError } from '../../errors/api-error';
 import { ExpressionTree } from '../../models/expression-tree';
+import { buildSearchFeatureIdsSubquery } from '../../repositories/expression-evaluation';
 import { MartinContextRepository } from '../../repositories/martin-context-repository';
 import { ExpressionTreeNormalizationService } from '../../services/expression-tree-normalization-service';
 import { MartinContextService } from '../../services/martin-context-service';
+import { SearchFeatureService } from '../../services/search-feature-service';
+import { secureFeature } from '../helpers/test-rbac-helpers';
+import { createTestFeature, createTestSubmission } from '../helpers/test-submission-helpers';
 
 const FEATURE_TYPE = 'species_observation';
 
@@ -112,7 +118,7 @@ describe('Tile context (integration)', function () {
   afterEach(async () => {
     sinon.restore();
     await connection.rollback();
-    connection.release();
+    await connection.release();
     process.env = { ...originalEnv };
   });
 
@@ -171,8 +177,8 @@ describe('Tile context (integration)', function () {
 
       const stored = await readContext(result.martinContextId);
 
-      // NULL expression is the only browse-all mechanism: the tile function then applies the
-      // caller's authorization and the feature type, nothing else.
+      // NULL expression is the only browse-all mechanism: the feature set then holds every current
+      // feature of the type the caller may see, nothing else.
       expect(stored.expression_id).to.be.null;
       expect(stored.system_user_id).to.be.null;
       expect(stored.create_user).to.be.a('number');
@@ -280,7 +286,7 @@ describe('Tile context (integration)', function () {
     it('does not share a context between an anonymous and an authenticated caller', async () => {
       const anonymous = await service.createOrReuseMartinContext(FEATURE_TYPE, undefined, null);
 
-      // Authorization is evaluated per user at serve time, so identity is part of the dedup key.
+      // A context's feature set is built for one caller, so identity is part of the dedup key.
       const systemUserId = connection.systemUserId();
       const authenticated = await service.createOrReuseMartinContext(FEATURE_TYPE, undefined, systemUserId ?? 1);
 
@@ -308,6 +314,16 @@ describe('Tile context (integration)', function () {
         feature_type_id: featureTypeId,
         system_user_id: null
       };
+      const featureIds = buildSearchFeatureIdsSubquery(FEATURE_TYPE, null, null).toSQL();
+      const ensureLiveContext = (repositoryConnection: IDBConnection) =>
+        new MartinContextRepository(repositoryConnection).ensureLiveContext(
+          newContext,
+          featureIds.sql,
+          featureIds.bindings,
+          900,
+          1800,
+          120
+        );
 
       const [connectionA, connectionB] = [getAPIUserDBConnection(), getAPIUserDBConnection()];
 
@@ -315,12 +331,12 @@ describe('Tile context (integration)', function () {
 
       try {
         // A creates and holds its transaction open, so its row is written but invisible to B.
-        const first = await new MartinContextRepository(connectionA).ensureLiveContext(newContext, 900, 1800);
+        const first = await ensureLiveContext(connectionA);
 
         expect(first.inserted).to.be.true;
 
         // B starts inside exactly that window, and must wait rather than insert alongside it.
-        const secondPending = new MartinContextRepository(connectionB).ensureLiveContext(newContext, 900, 1800);
+        const secondPending = ensureLiveContext(connectionB);
 
         await new Promise((resolve) => setTimeout(resolve, 250));
 
@@ -331,6 +347,7 @@ describe('Tile context (integration)', function () {
         await connectionB.commit();
 
         expect(second.inserted, 'the second caller must reuse rather than insert').to.be.false;
+        expect(second.rebuilt, 'the second caller reuses the feature set the first built').to.be.false;
         expect(second.martin_context_id).to.equal(first.martin_context_id);
 
         const stored = await connection.sql(
@@ -340,8 +357,8 @@ describe('Tile context (integration)', function () {
 
         expect(stored.rows[0].total).to.equal(1);
       } finally {
-        connectionA.release();
-        connectionB.release();
+        await connectionA.release();
+        await connectionB.release();
 
         // These rows are committed, so they outlive the suite's rollback — and the suite connection
         // is rolled back, so deleting them through it would not stick either. Cleanup gets its own
@@ -351,7 +368,164 @@ describe('Tile context (integration)', function () {
         await cleanupConnection.open();
         await cleanupConnection.sql(SQL`DELETE FROM martin_context WHERE context_hash = ${contextHash};`);
         await cleanupConnection.commit();
-        cleanupConnection.release();
+        await cleanupConnection.release();
+      }
+    });
+  });
+
+  describe('feature set', () => {
+    /** The feature set age limit, read from martin_feature_ids_max_age(). */
+    let maxAgeSeconds: number;
+
+    beforeEach(async () => {
+      const maxAge = await connection.sql(
+        SQL`SELECT extract(epoch FROM biohub.martin_feature_ids_max_age())::integer AS seconds;`,
+        z.object({ seconds: z.number() })
+      );
+      maxAgeSeconds = maxAge.rows[0].seconds;
+    });
+
+    /**
+     * Create a current feature of the type under test in a submission of its own, returning both ids.
+     */
+    const createCurrentFeature = async (): Promise<{ submissionId: number; featureId: number }> => {
+      const submissionId = await createTestSubmission(connection);
+      const featureId = await createTestFeature(connection, submissionId, FEATURE_TYPE, { name: 'context test' });
+
+      await connection.sql(SQL`
+        INSERT INTO submission_feature_closure (source_submission_feature_id, target_submission_feature_id, is_ancestor)
+        VALUES (${featureId}, ${featureId}, true);
+      `);
+
+      return { submissionId, featureId };
+    };
+
+    /**
+     * Read a context's feature set and how old it is.
+     */
+    const readFeatureSet = async (martinContextId: string) => {
+      const result = await connection.sql(
+        SQL`
+          SELECT
+            COALESCE(public.rb_to_array(feature_ids), '{}'::integer[]) AS ids,
+            extract(epoch FROM (now() - feature_ids_built_at))::integer AS age_seconds
+          FROM martin_context
+          WHERE martin_context_id = ${martinContextId};
+        `,
+        z.object({ ids: z.array(z.number()), age_seconds: z.number().nullable() })
+      );
+
+      return result.rows[0];
+    };
+
+    /**
+     * Move a context's feature set build time back, so it reads as that many seconds old.
+     */
+    const ageFeatureSet = async (martinContextId: string, ageSeconds: number): Promise<void> => {
+      await connection.sql(SQL`
+        UPDATE martin_context
+        SET feature_ids_built_at = now() - make_interval(secs => ${ageSeconds})
+        WHERE martin_context_id = ${martinContextId};
+      `);
+    };
+
+    it('builds the feature set the search list returns the caller when it creates a context', async () => {
+      const open = await createCurrentFeature();
+      const secured = await createCurrentFeature();
+      await secureFeature(connection, secured.featureId);
+      const submissionIds = [open.submissionId, secured.submissionId];
+
+      const listed = await new SearchFeatureService(connection).searchFeaturesByExpressionTreeWithMetadata(
+        FEATURE_TYPE,
+        null,
+        undefined,
+        { type: 'anonymous' },
+        { submissionIds }
+      );
+      const result = await service.createOrReuseMartinContext(FEATURE_TYPE, undefined, null, submissionIds);
+      const featureSet = await readFeatureSet(result.martinContextId);
+
+      expect(listed.features.map((feature) => feature.submission_feature_id)).to.deep.equal([open.featureId]);
+      expect(featureSet.ids).to.deep.equal([open.featureId]);
+      expect(featureSet.age_seconds).to.equal(0);
+      expect(result.featureIdsExpiresInSeconds).to.equal(maxAgeSeconds);
+    });
+
+    it('builds an empty feature set when nothing matches', async () => {
+      const { submissionId } = await createCurrentFeature();
+      const result = await service.createOrReuseMartinContext(FEATURE_TYPE, filteredSearch(900201), null, [
+        submissionId
+      ]);
+
+      // Empty rather than NULL: an empty set draws nothing, while a missing one is refused.
+      expect((await readFeatureSet(result.martinContextId)).ids).to.be.empty;
+    });
+
+    it('reuses a feature set with enough of its age limit left, keeping when it was built', async () => {
+      const { submissionId, featureId } = await createCurrentFeature();
+      const first = await service.createOrReuseMartinContext(FEATURE_TYPE, undefined, null, [submissionId]);
+
+      await ageFeatureSet(first.martinContextId, 100);
+      await secureFeature(connection, featureId);
+
+      const second = await service.createOrReuseMartinContext(FEATURE_TYPE, undefined, null, [submissionId]);
+      const featureSet = await readFeatureSet(second.martinContextId);
+
+      expect(second.martinContextId).to.equal(first.martinContextId);
+      expect(featureSet.age_seconds).to.equal(100);
+      // The set is a snapshot: the feature secured since it was built is still in it.
+      expect(featureSet.ids).to.deep.equal([featureId]);
+      expect(second.featureIdsExpiresInSeconds).to.equal(maxAgeSeconds - 100);
+    });
+
+    it('rebuilds a feature set too close to its age limit on the same context', async () => {
+      const { submissionId, featureId } = await createCurrentFeature();
+      const first = await service.createOrReuseMartinContext(FEATURE_TYPE, undefined, null, [submissionId]);
+
+      // 60 seconds left: under the 120 a reused set must have, so the next mint rebuilds it.
+      await ageFeatureSet(first.martinContextId, maxAgeSeconds - 60);
+      await secureFeature(connection, featureId);
+
+      const second = await service.createOrReuseMartinContext(FEATURE_TYPE, undefined, null, [submissionId]);
+      const featureSet = await readFeatureSet(second.martinContextId);
+
+      expect(second.martinContextId).to.equal(first.martinContextId);
+      expect(featureSet.age_seconds).to.equal(0);
+      expect(featureSet.ids).to.be.empty;
+      expect(second.featureIdsExpiresInSeconds).to.equal(maxAgeSeconds);
+    });
+
+    it('rebuilds a missing feature set on the same context', async () => {
+      const { submissionId, featureId } = await createCurrentFeature();
+      const first = await service.createOrReuseMartinContext(FEATURE_TYPE, undefined, null, [submissionId]);
+
+      await connection.sql(SQL`
+        UPDATE martin_context SET feature_ids = NULL, feature_ids_built_at = NULL
+        WHERE martin_context_id = ${first.martinContextId};
+      `);
+
+      const second = await service.createOrReuseMartinContext(FEATURE_TYPE, undefined, null, [submissionId]);
+      const featureSet = await readFeatureSet(second.martinContextId);
+
+      expect(second.martinContextId).to.equal(first.martinContextId);
+      expect(featureSet.ids).to.deep.equal([featureId]);
+      expect(featureSet.age_seconds).to.equal(0);
+    });
+
+    it('rejects a feature set stored without when it was built', async () => {
+      const result = await service.createOrReuseMartinContext(FEATURE_TYPE, filteredSearch(900202), null);
+
+      try {
+        await connection.sql(SQL`
+          UPDATE martin_context SET feature_ids_built_at = NULL
+          WHERE martin_context_id = ${result.martinContextId};
+        `);
+        expect.fail('a feature set without a build time must be rejected');
+      } catch (error) {
+        expect(error).to.be.instanceOf(ApiExecuteSQLError);
+        expect((error as ApiExecuteSQLError).errors[0])
+          .property('message')
+          .include('martin_context_ck1');
       }
     });
   });

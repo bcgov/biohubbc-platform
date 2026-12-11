@@ -4,7 +4,7 @@ export interface MartinContextHashInput {
   /** Persisted normalized search expression id, or null for an unfiltered browse-all view. */
   expressionId: string | null;
   featureTypeId: number;
-  /** Caller whose live authorization applies, or null for anonymous. */
+  /** Caller whose authorization the context's feature set is built for, or null for anonymous. */
   systemUserId: number | null;
   /** Sorted submission scope, or null for all submissions. */
   submissionIds?: number[] | null;
@@ -16,8 +16,8 @@ export interface MartinContextHashInput {
  * Two requests share a context, and therefore share cached tiles, only when all identity inputs match.
  * The expression id is already deduplicated by the expression persistence layer (identical
  * normalized searches resolve to one id), so it is a stable identity for the search. Including the
- * user id is what keeps sharing safe: authorization is evaluated live per user at serve time, so two
- * users must never share a context even for the same search — while every anonymous caller (null)
+ * user id is what keeps sharing safe: a context's feature set is built for one caller's authorization,
+ * so two users must never share a context even for the same search — while every anonymous caller (null)
  * running the same search shares one.
  *
  * @param {MartinContextHashInput} input

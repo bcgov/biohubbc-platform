@@ -77,6 +77,24 @@ describe('MartinTokenService', () => {
       expect(Object.keys(claims).sort()).to.eql(['aud', 'ctx', 'exp', 'iat', 'iss', 'jti', 'scope', 'source']);
     });
 
+    it('expires the token with what it addresses when that ends sooner than the configured lifetime', () => {
+      const { token, expiresIn } = new MartinTokenService().mintToken({ source: 'fixture', ctx: 'ctx-1' }, 240);
+
+      const claims = jwt.decode(token) as { iat: number; exp: number };
+
+      expect(expiresIn).to.equal(240);
+      expect(claims.exp - claims.iat).to.equal(240);
+    });
+
+    it('never extends the token past the configured lifetime', () => {
+      const { token, expiresIn } = new MartinTokenService().mintToken({ source: 'fixture', ctx: 'ctx-1' }, 3600);
+
+      const claims = jwt.decode(token) as { iat: number; exp: number };
+
+      expect(expiresIn).to.equal(900);
+      expect(claims.exp - claims.iat).to.equal(900);
+    });
+
     it('mints a unique jti per token, so rate limiting is per session', () => {
       const service = new MartinTokenService();
 

@@ -1,7 +1,8 @@
 import {
   MARTIN_AUTO_RECOVERY_BACKOFF_BASE_MS,
   MARTIN_MAX_AUTO_RECOVERIES,
-  MARTIN_REFRESH_LEAD_SECONDS
+  MARTIN_REFRESH_LEAD_SECONDS,
+  MARTIN_TILE_ERROR_QUIET_MS
 } from 'constants/martin';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { isAbortError } from 'utils/request';
@@ -63,6 +64,8 @@ export interface UseTileSessionResult<TSession extends TileSessionCredentials> {
   retry: () => void;
   /** Report that a tile request failed, triggering one bounded automatic recovery attempt. */
   onTileError: () => void;
+  /** Report that a tile loaded. Clears the automatic recovery budget once tiles load with no recent error. */
+  onTileLoad: () => void;
 }
 
 /**
@@ -104,9 +107,13 @@ export const useTileSession = <TSession extends TileSessionCredentials>(
   // True while a mint is in flight or scheduled, so a burst of tile errors triggers a single recovery, not a storm.
   const mintInFlightRef = useRef(false);
   // Consecutive automatic recoveries not yet cleared by a fresh attempt (new subject, manual retry, or pre-expiry
-  // refresh). It deliberately survives a successful re-mint: a persistent non-token failure keeps erroring after each
-  // successful mint, and this counter is what eventually stops it.
+  // refresh) or by tiles loading with no recent error (onTileLoad). It deliberately survives a successful re-mint: a
+  // persistent non-token failure keeps erroring after each successful mint, and this counter is what eventually stops
+  // it.
   const autoRecoveryCountRef = useRef(0);
+  // Pending reset of the counter, scheduled by a tile load after a recovery and cancelled by any tile error before it
+  // fires.
+  const recoveryResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Set by onTileError so the mint effect knows the next mint is a recovery and must not clear the counter.
   const pendingRecoveryRef = useRef(false);
   const [mintCount, setMintCount] = useState(0);
@@ -134,6 +141,14 @@ export const useTileSession = <TSession extends TileSessionCredentials>(
     }
   }, []);
 
+  /** Cancel a scheduled reset of the automatic recovery budget, if one is waiting out the quiet period. */
+  const clearRecoveryResetTimer = useCallback(() => {
+    if (recoveryResetTimerRef.current) {
+      clearTimeout(recoveryResetTimerRef.current);
+      recoveryResetTimerRef.current = null;
+    }
+  }, []);
+
   /**
    * Report that a tile request failed. `transformRequest` cannot see responses, so an expired token surfaces as a
    * source error rather than a 401 the caller can inspect. Re-mint to recover a likely-expired token, but only up to
@@ -146,6 +161,9 @@ export const useTileSession = <TSession extends TileSessionCredentials>(
    * arrived, leaving a permanently blank map. The nonce is bumped by the mint effect once the new token is in place.
    */
   const onTileError = useCallback(() => {
+    // The source is still failing, so whatever recovery preceded this did not work.
+    clearRecoveryResetTimer();
+
     if (mintInFlightRef.current) {
       // A mint is already addressing this; further errors from the same burst are the same problem.
       return;
@@ -172,7 +190,26 @@ export const useTileSession = <TSession extends TileSessionCredentials>(
       recoveryTimerRef.current = null;
       triggerMint();
     }, backoffMs);
-  }, [triggerMint]);
+  }, [clearRecoveryResetTimer, triggerMint]);
+
+  /**
+   * Report that a tile loaded. A map left open can recover from rejected tiles many times over its life (a search
+   * context's feature set ages out whenever a refresh is late), so a recovery that worked gives the budget back, or the
+   * map would give up after `MARTIN_MAX_AUTO_RECOVERIES` of them in total.
+   *
+   * Cleared `MARTIN_TILE_ERROR_QUIET_MS` after the load, and only if no tile error arrives meanwhile: a tile that always
+   * fails sits beside tiles that load, and clearing on those would loop recoveries forever.
+   */
+  const onTileLoad = useCallback(() => {
+    if (autoRecoveryCountRef.current === 0 || mintInFlightRef.current || recoveryResetTimerRef.current) {
+      return;
+    }
+
+    recoveryResetTimerRef.current = setTimeout(() => {
+      recoveryResetTimerRef.current = null;
+      autoRecoveryCountRef.current = 0;
+    }, MARTIN_TILE_ERROR_QUIET_MS);
+  }, []);
 
   /**
    * Re-request the session from a clean slate, immediately. Resets the recovery budget and forces the tiles to be
@@ -180,13 +217,14 @@ export const useTileSession = <TSession extends TileSessionCredentials>(
    */
   const retry = useCallback(() => {
     clearRecoveryTimer();
+    clearRecoveryResetTimer();
     pendingRecoveryRef.current = false;
     autoRecoveryCountRef.current = 0;
     mintInFlightRef.current = true;
     setStatus('loading');
     setReloadNonce((nonce) => nonce + 1);
     triggerMint();
-  }, [clearRecoveryTimer, triggerMint]);
+  }, [clearRecoveryTimer, clearRecoveryResetTimer, triggerMint]);
 
   // Drop the previous subject's session as soon as the key changes, rather than when its replacement arrives.
   // Without this the old subject's tiles stay on screen for the length of the mint request, which reads as the new
@@ -194,11 +232,12 @@ export const useTileSession = <TSession extends TileSessionCredentials>(
   // not run for a refresh or a recovery, which reuse the same key and must leave the rendered map alone.
   useEffect(() => {
     clearRecoveryTimer();
+    clearRecoveryResetTimer();
     pendingRecoveryRef.current = false;
     tokenRef.current = null;
     setSession(null);
     setStatus('loading');
-  }, [sessionKey, clearRecoveryTimer]);
+  }, [sessionKey, clearRecoveryTimer, clearRecoveryResetTimer]);
 
   useEffect(() => {
     if (!enabled) {
@@ -311,16 +350,18 @@ export const useTileSession = <TSession extends TileSessionCredentials>(
 
     abortControllerRef.current?.abort();
     clearRecoveryTimer();
+    clearRecoveryResetTimer();
     pendingRecoveryRef.current = false;
     mintInFlightRef.current = false;
-  }, [enabled, clearRecoveryTimer]);
+  }, [enabled, clearRecoveryTimer, clearRecoveryResetTimer]);
 
   // Unmounting must leave no timer behind to fire into an unmounted component.
   useEffect(() => {
     return () => {
       clearRecoveryTimer();
+      clearRecoveryResetTimer();
     };
-  }, [clearRecoveryTimer]);
+  }, [clearRecoveryTimer, clearRecoveryResetTimer]);
 
-  return { status, session, tokenRef, reloadNonce, retry, onTileError };
+  return { status, session, tokenRef, reloadNonce, retry, onTileError, onTileLoad };
 };

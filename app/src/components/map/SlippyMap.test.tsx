@@ -1418,6 +1418,37 @@ describe('SlippyMap', () => {
     });
   });
 
+  describe('tile loads', () => {
+    const tileSources = {
+      'search-results': { type: 'vector' as const, tiles: ['https://example.test/tiles/{z}/{x}/{y}'] }
+    };
+
+    it('reports a loaded tile of an applied source', () => {
+      const onSourceTileLoad = vi.fn();
+      const { map } = renderSlippyMap({ tileSources, onSourceTileLoad });
+      loadMap(map);
+
+      act(() => {
+        map.fire('sourcedata', { sourceId: 'search-results', dataType: 'source', tile: {} });
+      });
+
+      expect(onSourceTileLoad).toHaveBeenCalledWith('search-results');
+    });
+
+    it('ignores source data events that carry no tile, and tiles of sources it did not apply', () => {
+      const onSourceTileLoad = vi.fn();
+      const { map } = renderSlippyMap({ tileSources, onSourceTileLoad });
+      loadMap(map);
+
+      act(() => {
+        map.fire('sourcedata', { sourceId: 'search-results', dataType: 'source', sourceDataType: 'metadata' });
+        map.fire('sourcedata', { sourceId: 'terra-draw-source', dataType: 'source', tile: {} });
+      });
+
+      expect(onSourceTileLoad).not.toHaveBeenCalled();
+    });
+  });
+
   describe('style failures', () => {
     const tileSources = {
       'search-results': { type: 'vector' as const, tiles: ['https://example.test/tiles/{z}/{x}/{y}'] }
