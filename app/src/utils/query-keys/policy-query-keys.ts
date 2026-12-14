@@ -58,7 +58,7 @@ const dataRequest = (dataRequestId: string) => [...lists(), 'data-requests', dat
 const dataRequestFeatureTypes = (dataRequestId: string) => [...dataRequest(dataRequestId), 'feature-types'] as const;
 
 /**
- * Key of the recipients of a data request: the members of the team its policy is assigned to. It sits under the data
+ * Key of the recipients of a data request: the members of its requesting team. It sits under the data
  * request's own key and is refreshed with the policies lists.
  *
  * @param {string} dataRequestId The data request.

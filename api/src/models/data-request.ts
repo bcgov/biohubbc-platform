@@ -56,7 +56,7 @@ export interface TeamMembershipDataRequestList {
   total: number;
 }
 
-/** One recipient of a data request: a member of its requesting team, or of a team its policy is assigned to. */
+/** One recipient of a data request: a member of its requesting team. */
 export interface DataRequestRecipient {
   system_user_id: number;
   user_identifier: string;

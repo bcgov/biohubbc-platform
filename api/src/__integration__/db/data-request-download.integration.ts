@@ -2,7 +2,7 @@
 // Creating a request creates a draft download (no version) that owns the request's policy
 // and is linked to the requesting team through download_team; no second team and no
 // team_policy row are created. A request's recipients are the members of the requesting
-// team, plus those of any team its policy is still linked to through team_policy.
+// team.
 //
 // The test connection is the API user, a non-admin.
 //
@@ -147,35 +147,6 @@ describe('Data request download (integration)', function () {
     return result.rows.map((row) => row.system_user_id as number);
   }
 
-  /**
-   * The shape a request had before this change: a second team with the same members, linked to the
-   * request's policy through team_policy.
-   */
-  async function addLegacyPolicyTeam(policyId: string, systemUserIds: number[]): Promise<string> {
-    const apiUserId = connection.systemUserId();
-
-    const team = await connection.sql(SQL`
-      INSERT INTO team (name, description, create_user)
-      VALUES (${`Legacy policy team ${randomUUID()}`}, 'Second team of a data request created before downloads', ${apiUserId})
-      RETURNING team_id;
-    `);
-    const teamId = team.rows[0].team_id as string;
-
-    for (const systemUserId of systemUserIds) {
-      await connection.sql(SQL`
-        INSERT INTO team_member (team_id, system_user_id, create_user)
-        VALUES (${teamId}, ${systemUserId}, ${apiUserId});
-      `);
-    }
-
-    await connection.sql(SQL`
-      INSERT INTO team_policy (team_id, policy_id, create_user)
-      VALUES (${teamId}, ${policyId}, ${apiUserId});
-    `);
-
-    return teamId;
-  }
-
   // ── AC1 ──────────────────────────────────────────────────────────────
 
   describe('AC1 — a request creates a draft download', () => {
@@ -272,35 +243,6 @@ describe('Data request download (integration)', function () {
       expect(
         await activeMemberIds(dataRequest.team_id),
         'the removed user is no longer an active member of the requesting team'
-      ).to.deep.equal([requester]);
-    });
-
-    it('AC12 — recipients: a legacy request lists each user once, and removing one ends their membership of both teams', async () => {
-      const requester = await createUser('ac12-legacy-requester');
-      const collaborator = await createUser('ac12-legacy-collaborator');
-      const bothMembers = [requester, collaborator].sort((a, b) => a - b);
-
-      const dataRequest = await createRequest(await createTicket(), requester, [requester, collaborator]);
-      const legacyTeamId = await addLegacyPolicyTeam(dataRequest.policy_id, [requester, collaborator]);
-
-      const recipients = await service.getDataRequestRecipients(dataRequest.data_request_id);
-      expect(
-        recipients.map((recipient) => recipient.system_user_id).sort((a, b) => a - b),
-        'a user in both teams is one recipient'
-      ).to.deep.equal(bothMembers);
-
-      await service.deleteDataRequestRecipient(dataRequest.data_request_id, collaborator);
-
-      const remaining = await service.getDataRequestRecipients(dataRequest.data_request_id);
-      expect(remaining.map((recipient) => recipient.system_user_id)).to.deep.equal([requester]);
-
-      expect(
-        await activeMemberIds(dataRequest.team_id),
-        'the removed user is no longer an active member of the requesting team'
-      ).to.deep.equal([requester]);
-      expect(
-        await activeMemberIds(legacyTeamId),
-        'the removed user is no longer an active member of the team linked through team_policy'
       ).to.deep.equal([requester]);
     });
   });
