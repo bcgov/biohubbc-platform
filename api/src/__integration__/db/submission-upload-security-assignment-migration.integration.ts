@@ -215,7 +215,7 @@ describe('AC1 submission upload security assignment migration (integration)', fu
     `);
     expect(inserted.rows[0].create_user).to.equal(connection.systemUserId());
     expect(inserted.rows[0].create_date).to.be.a('string');
-    expect(inserted.rows[0].update_user).to.equal(null);
+    expect(inserted.rows[0].update_user).to.be.null;
 
     await connection.sql(SQL`
       UPDATE submission_upload_security_assignment
