@@ -8,7 +8,7 @@ The **fixture is the seed's source of truth** — not the generator and not the 
 
 | File | Role |
 | --- | --- |
-| `generate.ts` | Stage tar → seed FK chain → ingest → index → closure → secure → compute anchors. Owns "what is correct". |
+| `generate.ts` | Stage tar → seed FK chain → ingest → index → closure → secure. Owns "what is correct". |
 | `dump.ts` | Serialize a generated submission's live rows into a uuid-keyed `SnapshotFixture` with per-table counts. |
 | `run.ts` | Thin entrypoint: generate + dump both tiers, write the fixtures + an `index.json`. |
 | `fixtures/sampler/` | Committed sampler source (`features/`, `codes/`, `files/`). Packed into a tar at runtime — the tar is never committed (single source of truth is the JSON dir). |
@@ -22,7 +22,7 @@ The **fixture is the seed's source of truth** — not the generator and not the 
 
 ## Environment prerequisites
 
-- The full stack must be up: **DB + RustFS + queue** (the queue is only used to enqueue an inert anchor-compute job; the generator computes anchors synchronously itself).
+- The full stack must be up: **DB + RustFS + queue** (securing a deployment publishes scope-bitmap refresh jobs to the queue, and the queue worker runs them).
 - **Migrations must be current.** The Moose dataset carries `mortality.is_confirmed` and `capture.is_recapture`, defined by `20260709130000_boolean_feature_properties`. Without that migration the indexer resolves no Blueprint assignment for them and silently drops both values, producing a fixture whose `property_boolean` count is `0`.
 - **ITIS taxa may need to be preseeded for offline fixture generation.** The indexer treats each `taxon_id` value as an ITIS TSN. In normal ingestion it hydrates missing taxa through ITIS before inserting canonical taxon property rows. For deterministic/offline fixture generation, preseed the taxa the datasets reference first, e.g.:
 
@@ -37,7 +37,7 @@ The **fixture is the seed's source of truth** — not the generator and not the 
   ON CONFLICT DO NOTHING;
   ```
 
-- **Security-scope anchors** depend on a policy/scope whose URN targets the snapshot submission (owned by the `07_*` config seed). Until `07` retargets its scope to the snapshot, the synchronous anchor compute finds no matching scope and the dumped `anchors` count is `0`. The generator's compute logic and the dump's anchor SQL are both correct — they have nothing to anchor against in isolation.
+- **Scope bitmaps** (`security_scope.feature_ids`) are not part of the fixture. The replay seed builds them from each scope's URN after it replays the security rows, so a secured feature is granted to every seeded scope whose URN matches it.
 
 ## Rerun loop
 

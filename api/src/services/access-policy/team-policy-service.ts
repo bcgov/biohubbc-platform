@@ -3,16 +3,23 @@ import { CreateTeamPolicy, TeamPolicy, TeamPolicyDetails, UpdateTeamPolicy } fro
 import { TeamPolicyRepository } from '../../repositories/authorization/team-policy-repository';
 import { ApiPaginationOptions } from '../../zod-schema/pagination';
 import { DBService } from '../db-service';
+import { PolicyOwnershipService } from './policy-ownership-service';
 import { SecurityScopeService } from './security-scope-service';
 import { TeamPolicyFilters } from './team-policy-service.interface';
 
+/** The refusal given when a team policy is asked for on a policy that belongs to a data request. */
+const DATA_REQUEST_POLICY_REFUSAL_MESSAGE =
+  "This policy belongs to a data request. A data request's team receives data through a release, not through a team policy.";
+
 export class TeamPolicyService extends DBService {
   teamPolicyRepository: TeamPolicyRepository;
+  policyOwnershipService: PolicyOwnershipService;
   securityScopeService: SecurityScopeService;
 
   constructor(connection: IDBConnection) {
     super(connection);
     this.teamPolicyRepository = new TeamPolicyRepository(connection);
+    this.policyOwnershipService = new PolicyOwnershipService(connection);
     this.securityScopeService = new SecurityScopeService(connection);
   }
 
@@ -30,11 +37,19 @@ export class TeamPolicyService extends DBService {
    * If the (team, policy) link already exists, returns the existing record
    * without re-materializing.
    *
+   * A policy that belongs to a data request is refused, before anything is read or written.
+   *
    * @param {CreateTeamPolicy} teamPolicyData - Data required to create a new team policy.
    * @return {Promise<TeamPolicy>} - The created (or pre-existing) team policy record.
+   * @throws {ApiConflictError} When the policy belongs to an active data request.
    * @memberof TeamPolicyService
    */
   async createTeamPolicy(teamPolicyData: CreateTeamPolicy): Promise<TeamPolicy> {
+    await this.policyOwnershipService.assertPolicyNotOwnedByDataRequest(
+      teamPolicyData.policy_id,
+      DATA_REQUEST_POLICY_REFUSAL_MESSAGE
+    );
+
     const existingPolicies = await this.teamPolicyRepository.getPoliciesByTeamId(teamPolicyData.team_id, {
       policyIds: [teamPolicyData.policy_id]
     });
@@ -65,9 +80,13 @@ export class TeamPolicyService extends DBService {
   /**
    * Create team-policy records in bulk for a single team.
    *
+   * If any policy in the list belongs to a data request, the whole call is refused before anything
+   * is written.
+   *
    * @param {string} teamId - Team ID.
    * @param {string[]} policyIds - Policy IDs to associate with the team.
    * @return {Promise<TeamPolicy[]>}
+   * @throws {ApiConflictError} When a policy in the list belongs to an active data request.
    * @memberof TeamPolicyService
    */
   async createTeamPolicies(teamId: string, policyIds: string[]): Promise<TeamPolicy[]> {
@@ -76,6 +95,11 @@ export class TeamPolicyService extends DBService {
     if (!uniquePolicyIds.length) {
       return [];
     }
+
+    await this.policyOwnershipService.assertPoliciesNotOwnedByDataRequest(
+      uniquePolicyIds,
+      DATA_REQUEST_POLICY_REFUSAL_MESSAGE
+    );
 
     const existingPolicies = await this.teamPolicyRepository.getPoliciesByTeamId(teamId, {
       policyIds: uniquePolicyIds

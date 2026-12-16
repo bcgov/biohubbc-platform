@@ -1,6 +1,5 @@
 import axios from 'axios';
 import MockAdapter from 'axios-mock-adapter';
-import { IgcNotifyGenericMessage, IgcNotifyRecipient } from 'interfaces/useAdminApi.interface';
 import useAdminApi from './useAdminApi';
 
 describe('useAdminApi', () => {
@@ -387,15 +386,17 @@ describe('useAdminApi', () => {
     expect(JSON.parse(mock.history.post[2].data)).toEqual({ submissionFeatureIds: [] });
   });
 
-  it('sendGCNotification works as expected', async () => {
-    mock.onPost('/api/gcnotify/send').reply(200);
+  it('sendEmailNotification posts the email and returns its notifyId', async () => {
+    mock.onPost('/api/gcnotify/send').reply(200, { notifyId: 'notify-1' });
 
-    const result = await useAdminApi(axios).sendGCNotification(
-      { emailAddress: 'test@@email.com' } as IgcNotifyRecipient,
-      { body: 'test' } as unknown as IgcNotifyGenericMessage
-    );
+    const result = await useAdminApi(axios).sendEmailNotification(['team@example.com'], 'Subject', 'Body');
 
-    expect(result).toEqual(true);
+    expect(result).toEqual('notify-1');
+    expect(JSON.parse(mock.history.post[0].data)).toEqual({
+      recipients: ['team@example.com'],
+      subject: 'Subject',
+      body: 'Body'
+    });
   });
 
   it('addSystemUser works as expected', async () => {

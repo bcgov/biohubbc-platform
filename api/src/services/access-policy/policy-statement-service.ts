@@ -1,7 +1,12 @@
 import { IDBConnection } from '../../database/db';
 import { normalizeFeatureUrn } from '../../database/urn-utils';
 import { ApiValidationError } from '../../errors/api-error';
-import { CreatePolicyStatement, PolicyStatement, UpdatePolicyStatement } from '../../models/policy-statement';
+import {
+  CreatePolicyStatement,
+  PolicyEffect,
+  PolicyStatement,
+  UpdatePolicyStatement
+} from '../../models/policy-statement';
 import {
   ActivePolicyStatementWithExpression,
   PolicyStatementRepository
@@ -9,10 +14,15 @@ import {
 import { TeamPolicyRepository } from '../../repositories/authorization/team-policy-repository';
 import { PolicyExpressionRepository } from '../../repositories/policy-expression-repository';
 import { DBService } from '../db-service';
+import { PolicyOwnershipService } from './policy-ownership-service';
 import { SecurityScopeService } from './security-scope-service';
+
+const DENY_STATEMENT_ON_DATA_REQUEST_POLICY_MESSAGE =
+  "A data request's policy cannot have a deny statement. Narrow it with allow statements and expressions.";
 
 export class PolicyStatementService extends DBService {
   policyStatementRepository: PolicyStatementRepository;
+  policyOwnershipService: PolicyOwnershipService;
   policyExpressionRepository: PolicyExpressionRepository;
   securityScopeService: SecurityScopeService;
   teamPolicyRepository: TeamPolicyRepository;
@@ -20,6 +30,7 @@ export class PolicyStatementService extends DBService {
   constructor(connection: IDBConnection) {
     super(connection);
     this.policyStatementRepository = new PolicyStatementRepository(connection);
+    this.policyOwnershipService = new PolicyOwnershipService(connection);
     this.policyExpressionRepository = new PolicyExpressionRepository(connection);
     this.securityScopeService = new SecurityScopeService(connection);
     this.teamPolicyRepository = new TeamPolicyRepository(connection);
@@ -29,15 +40,27 @@ export class PolicyStatementService extends DBService {
    * Create a policy statement and refresh derived team access for the policy.
    *
    * The statement stores a reusable `security_scope_id` derived from the URN.
-   * Creating a statement does not directly mutate anchors; anchor jobs are
-   * queued through policy materialization when the policy has approved team
-   * access.
+   * Creating a statement does not directly write a scope feature bitmap; bitmap
+   * build jobs are queued through policy materialization when the policy has
+   * approved team access.
+   *
+   * A deny statement is refused on a data request's policy: its release is built with no requester
+   * access filter and applies allow statements only, each by its whole URN and its expression.
    *
    * @param {CreatePolicyStatement} policyStatementData - Data required to create a new policy statement.
    * @return {Promise<PolicyStatement>} - The created policy statement record.
+   * @throws {ApiConflictError} When a data request owns the policy and the effect is deny.
    * @memberof PolicyStatementService
    */
   async createPolicyStatement(policyStatementData: CreatePolicyStatement): Promise<PolicyStatement> {
+    const dataRequestRefusalMessage = this.getDataRequestRefusalMessage(policyStatementData.effect);
+    if (dataRequestRefusalMessage) {
+      await this.policyOwnershipService.assertPolicyNotOwnedByDataRequest(
+        policyStatementData.policy_id,
+        dataRequestRefusalMessage
+      );
+    }
+
     if (policyStatementData.policy_expression_id) {
       await this.assertPolicyExpressionBelongsToPolicy(
         policyStatementData.policy_id,
@@ -86,9 +109,9 @@ export class PolicyStatementService extends DBService {
    * Retrieve all active policy statements for a policy with their optional linked
    * expression ids in a single roundtrip.
    *
-   * Used by the download pipeline to drive per-feature-type Parquet generation:
-   * each row produces one Parquet file, and the linked expression id selects
-   * between expression-tree evaluation and a broad feature-type projection.
+   * Used by the download pipeline to decide what to export: each row selects the
+   * features its URN covers, and the linked expression id selects between an
+   * expression-tree evaluation within the URN (set) and everything the URN covers (null).
    *
    * @param {string} policyId - The policy id whose active statements to fetch.
    * @return {Promise<ActivePolicyStatementWithExpression[]>} Active statements with optional expression ids.
@@ -105,11 +128,17 @@ export class PolicyStatementService extends DBService {
    * Changes to `policy_expression_id` only affect export filtering and do not
    * rebuild standing access. Changes to the policy id, effect, URN, or record
    * end date can change team grants, so the owning policy access cache is
-   * refreshed. Scope anchors are retained as reusable cache rows.
+   * refreshed. Scope feature bitmaps are retained as reusable cache rows.
+   *
+   * An update that sets the effect to deny is refused on a data request's policy: its release
+   * applies allow statements only, each by its whole URN and its expression. An update that does
+   * not include the effect is not refused, whatever is stored.
    *
    * @param {string} policyStatementId - The ID of the policy statement to update.
    * @param {UpdatePolicyStatement} policyStatementData - Partial data to update the policy statement record.
    * @return {Promise<PolicyStatement>} - The updated policy statement record.
+   * @throws {ApiConflictError} When a data request owns the policy and the update sets the effect to
+   *   deny.
    * @memberof PolicyStatementService
    */
   async updatePolicyStatement(
@@ -120,6 +149,11 @@ export class PolicyStatementService extends DBService {
     this.assertStatementStaysOnPolicy(existingStatement, policyStatementData);
     const scopeFieldsChanged = this.hasScopeDefiningStatementChange(existingStatement, policyStatementData);
     const targetPolicyId = policyStatementData.policy_id ?? existingStatement.policy_id;
+
+    const dataRequestRefusalMessage = this.getDataRequestRefusalMessage(policyStatementData.effect);
+    if (dataRequestRefusalMessage) {
+      await this.policyOwnershipService.assertPolicyNotOwnedByDataRequest(targetPolicyId, dataRequestRefusalMessage);
+    }
 
     if (policyStatementData.policy_expression_id) {
       await this.assertPolicyExpressionBelongsToPolicy(targetPolicyId, policyStatementData.policy_expression_id);
@@ -155,8 +189,8 @@ export class PolicyStatementService extends DBService {
    * Soft-delete a policy statement and rebuild affected team grants.
    *
    * Access is revoked by re-deriving `team_security_scope` from the remaining
-   * active approved policy chain. `security_scope_anchor` rows are left intact
-   * because anchors are reusable cache entries and do not grant access alone.
+   * active approved policy chain. Scope feature bitmaps (`security_scope.feature_ids`)
+   * are left intact because they are reusable cache entries and do not grant access alone.
    *
    * @param {string} policyStatementId - The id of the policy statement to delete
    * @return {Promise<void>}
@@ -211,6 +245,25 @@ export class PolicyStatementService extends DBService {
   private async getTeamIdsForPolicy(policyId: string): Promise<string[]> {
     const teamPolicies = await this.teamPolicyRepository.getTeamPolicies({ policyIds: [policyId] });
     return teamPolicies.map((teamPolicy) => teamPolicy.team_id);
+  }
+
+  /**
+   * The reason a data request's release could not apply a statement with the given effect, or null
+   * when it could.
+   *
+   * A release is built from the request's policy with no requester access filter, from allow
+   * statements only, each applied by its whole URN and its expression. A deny statement would be
+   * stored and shown but not applied, so the data it was meant to keep out would still be in the
+   * release. Other downloads keep the requester's access filter, so a deny statement on their
+   * policy is not refused.
+   *
+   * @private
+   * @param {PolicyEffect} [effect] - The statement's effect, when the write sets it.
+   * @return {string | null} The refusal message, or null when a release applies the statement.
+   * @memberof PolicyStatementService
+   */
+  private getDataRequestRefusalMessage(effect?: PolicyEffect): string | null {
+    return effect === PolicyEffect.DENY ? DENY_STATEMENT_ON_DATA_REQUEST_POLICY_MESSAGE : null;
   }
 
   /**

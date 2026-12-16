@@ -97,3 +97,17 @@ DB Host
 {{- define "dbHost" -}}
 biohub-platform-db{{ include "app.suffix" . }}
 {{- end }}
+
+{{/*
+Frontend host the queue worker links notification emails to.
+Named for this chart: helper names are shared across the umbrella's subcharts, and the api and app charts'
+"appHost" reads .Values.route, which this chart does not have. The fallback matches theirs, so PR previews
+derive the same host from the same environment values.
+*/}}
+{{- define "queue.appHost" -}}
+{{- if .Values.app.appHost }}
+{{- printf "%s" .Values.app.appHost }}
+{{- else }}
+{{- printf "biohub-platform-app-%s-%s-%s.apps.silver.devops.gov.bc.ca" .Values.environment.changeId .Values.environment.licensePlate .Values.environment.name }}
+{{- end }}
+{{- end }}

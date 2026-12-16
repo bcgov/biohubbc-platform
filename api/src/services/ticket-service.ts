@@ -12,8 +12,10 @@ import {
   UpdateTicketRequest
 } from '../models/ticket';
 import { CreateTicketReferenceRequest, TicketReference } from '../models/ticket-reference';
+import { publishTicketCreatedNotificationJob } from '../queue/publisher';
 import { TicketRepository } from '../repositories/ticket-repository';
 import { TicketTagRepository } from '../repositories/ticket-tag-repository';
+import { getBcNotifyAdminRecipients } from '../utils/bc-notify-config';
 import { ApiPaginationOptions } from '../zod-schema/pagination';
 import { TeamService } from './access-policy/team-service';
 import { BoardTicketService } from './board-ticket-service';
@@ -27,7 +29,25 @@ import { TicketSystemUserService } from './ticket-system-user-service';
 import { SubmissionUploadService } from './upload/submission-upload-service';
 import { UserService } from './user-service';
 
+/**
+ * Tickets, their status history, references and team.
+ *
+ * Creating a ticket queues an email to the configured administrators in the same transaction, so the email goes
+ * out only for a ticket that commits.
+ *
+ * @export
+ * @class TicketService
+ * @extends {DBService}
+ */
 export class TicketService extends DBService {
+  /**
+   * Mutable dependency bag used by tests to avoid stubbing module namespace exports under ESM.
+   */
+  static readonly dependencies = {
+    getBcNotifyAdminRecipients,
+    publishTicketCreatedNotificationJob
+  };
+
   teamService: TeamService;
   ticketRepository: TicketRepository;
   ticketCommentService: TicketCommentService;
@@ -66,6 +86,10 @@ export class TicketService extends DBService {
   /**
    * Create a new ticket and write its initial status entry.
    *
+   * When administrator recipients are configured, a `ticket-created-notification` job is queued in this
+   * transaction: it exists only if the ticket commits, and the email is sent by the worker after commit, so a
+   * BC Notify failure never fails ticket creation. A failure to queue the job fails the transaction.
+   *
    * @param {CreateTicketRequest} ticket - Ticket payload to create.
    * @returns {Promise<Ticket>} The newly created ticket.
    * @memberof TicketService
@@ -88,6 +112,12 @@ export class TicketService extends DBService {
 
     // Initialize status history with the ticket's initial status.
     await this.ticketStatusService.insertTicketStatus(createdTicket.ticket_id, createdTicket.status);
+
+    if (TicketService.dependencies.getBcNotifyAdminRecipients().length > 0) {
+      await TicketService.dependencies.publishTicketCreatedNotificationJob(this.connection, {
+        ticketId: createdTicket.ticket_id
+      });
+    }
 
     return createdTicket;
   }
@@ -121,6 +151,17 @@ export class TicketService extends DBService {
    */
   async getTicketById(ticketId: string): Promise<Ticket> {
     return this.ticketRepository.getTicketById(ticketId);
+  }
+
+  /**
+   * Find a ticket's core fields by its UUID.
+   *
+   * @param {string} ticketId - Ticket UUID.
+   * @returns {Promise<Ticket | null>} The ticket, or null if it does not exist or is deleted.
+   * @memberof TicketService
+   */
+  async findTicketById(ticketId: string): Promise<Ticket | null> {
+    return this.ticketRepository.findTicketById(ticketId);
   }
 
   /**
@@ -248,10 +289,11 @@ export class TicketService extends DBService {
    * @memberof TicketService
    */
   async updateTicket(ticketId: string, ticket: UpdateTicketRequest): Promise<Ticket> {
-    // Closing is gated by linked data-request workflow state.
+    // Closing is gated by linked data-request workflow state, and by data releases still to be decided.
     if (ticket.status === 'closed') {
       const dataRequests = await this.dataRequestService.findDataRequestsByTicketId(ticketId);
       this.assertCanCloseTicket(dataRequests.map((dataRequest) => dataRequest.status));
+      await this.assertNoBlockingDataReleases(ticketId, 'close');
     }
 
     const updates = Object.fromEntries(
@@ -297,6 +339,46 @@ export class TicketService extends DBService {
   }
 
   /**
+   * Assert that no data release on a ticket stands in the way of closing or deleting it.
+   *
+   * A release is decided, and an approved one revoked, from its ticket only. A pending release on a closed ticket
+   * leaves the open queue, so it blocks closing and deleting: an admin approves or denies it first. An approved
+   * release on a deleted ticket would stay served with nothing left to revoke it from, so it blocks deleting: an
+   * admin resets and denies it first. Releases of the downloads in `withdrawnDownloadIds` are not counted: the
+   * caller withdraws them itself.
+   *
+   * This is checked when the ticket is closed or deleted only: a decision reset to pending, or a data request
+   * approved, on a ticket that is already closed still leaves a pending release there, decidable from the closed
+   * ticket. The read takes no lock, so a decision reset that commits between this check and the delete can leave
+   * a pending release on a deleted ticket; it is never served.
+   *
+   * @private
+   * @param {string} ticketId - Ticket UUID.
+   * @param {'close' | 'delete'} action - What is being done to the ticket.
+   * @param {string[]} [withdrawnDownloadIds=[]] - Downloads whose releases the caller withdraws.
+   * @returns {Promise<void>}
+   * @memberof TicketService
+   */
+  private async assertNoBlockingDataReleases(
+    ticketId: string,
+    action: 'close' | 'delete',
+    withdrawnDownloadIds: string[] = []
+  ): Promise<void> {
+    const downloadVersions = await this.downloadService.findDownloadVersionsByTicketId(ticketId);
+    const decisions = downloadVersions
+      .filter((downloadVersion) => !withdrawnDownloadIds.includes(downloadVersion.download_id))
+      .map((downloadVersion) => downloadVersion.decision);
+
+    if (decisions.includes('pending')) {
+      throw new HTTP400(`Cannot ${action} tickets that have undecided data releases`);
+    }
+
+    if (action === 'delete' && decisions.includes('approved')) {
+      throw new HTTP400('Cannot delete tickets that have approved data releases. Reset and deny them first.');
+    }
+  }
+
+  /**
    * Soft delete an active ticket, its linked data requests, and its tag links.
    *
    * @param {string} ticketId - Ticket UUID.
@@ -307,6 +389,12 @@ export class TicketService extends DBService {
     // Delete uses the same "unaddressed request" gate as close.
     const dataRequests = await this.dataRequestService.findDataRequestsByTicketId(ticketId);
     this.assertCanDeleteTicket(dataRequests.map((dataRequest) => dataRequest.status));
+    // Deleting a data request withdraws its download's releases, so only other pending or approved releases block.
+    await this.assertNoBlockingDataReleases(
+      ticketId,
+      'delete',
+      dataRequests.map((dataRequest) => dataRequest.download_id)
+    );
 
     await Promise.all(
       dataRequests.map((dataRequest) => this.dataRequestService.deleteDataRequest(dataRequest.data_request_id))

@@ -51,6 +51,16 @@ describe('TicketService', () => {
   });
 
   describe('createTicket', () => {
+    let getRecipientsStub: sinon.SinonStub;
+    let publishStub: sinon.SinonStub;
+
+    beforeEach(() => {
+      getRecipientsStub = sinon.stub(TicketService.dependencies, 'getBcNotifyAdminRecipients').returns([]);
+      publishStub = sinon
+        .stub(TicketService.dependencies, 'publishTicketCreatedNotificationJob')
+        .resolves({ status: 'published', jobId: 'job-1' });
+    });
+
     it('creates team, ticket and initial status history', async () => {
       const generatedTeamId = '99999999-9999-9999-9999-999999999999';
       const createdTicket: Ticket = { ...mockTicket, team_id: generatedTeamId };
@@ -139,6 +149,60 @@ describe('TicketService', () => {
         expect(error).to.equal(insertError);
         expect(insertHistoryStub).to.not.have.been.called;
       }
+    });
+
+    describe('notification', () => {
+      let insertHistoryStub: sinon.SinonStub;
+
+      beforeEach(() => {
+        sinon.stub(TicketRepository.prototype, 'lockTicketSlugGeneration').resolves();
+        sinon.stub(TicketRepository.prototype, 'getNextTicketSlug').resolves('04900001');
+        sinon.stub(TeamService.prototype, 'createTeam').resolves({
+          team_id: mockTicket.team_id,
+          name: 'Auto Team',
+          description: null,
+          member_count: 0
+        });
+        sinon.stub(TicketRepository.prototype, 'insertTicket').resolves(mockTicket);
+        insertHistoryStub = sinon.stub(TicketStatusService.prototype, 'insertTicketStatus').resolves();
+      });
+
+      it('queues one notification job in the ticket transaction when recipients are configured', async () => {
+        getRecipientsStub.returns(['admin@example.com']);
+
+        await service.createTicket({ subject: 'A ticket', description: 'desc', priority: 'medium' });
+
+        expect(publishStub).to.have.been.calledOnceWithExactly(mockDBConnection, { ticketId: mockTicket.ticket_id });
+        expect(publishStub).to.have.been.calledAfter(insertHistoryStub);
+      });
+
+      it('queues nothing when no recipients are configured', async () => {
+        await service.createTicket({ subject: 'A ticket', description: 'desc', priority: 'medium' });
+
+        expect(publishStub.callCount).to.equal(0);
+      });
+
+      it('fails ticket creation when the job cannot be queued', async () => {
+        getRecipientsStub.returns(['admin@example.com']);
+        const publishError = new Error('queue unavailable');
+        publishStub.rejects(publishError);
+
+        try {
+          await service.createTicket({ subject: 'A ticket', description: 'desc', priority: 'medium' });
+          expect.fail('Expected createTicket to reject');
+        } catch (error) {
+          expect(error).to.equal(publishError);
+        }
+      });
+    });
+  });
+
+  describe('findTicketById', () => {
+    it('returns what the repository finds', async () => {
+      const findStub = sinon.stub(TicketRepository.prototype, 'findTicketById').resolves(null);
+
+      expect(await service.findTicketById(mockTicket.ticket_id)).to.be.null;
+      expect(findStub).to.have.been.calledOnceWithExactly(mockTicket.ticket_id);
     });
   });
 
@@ -273,6 +337,12 @@ describe('TicketService', () => {
   });
 
   describe('updateTicket', () => {
+    let findDownloadVersionsStub: sinon.SinonStub;
+
+    beforeEach(() => {
+      findDownloadVersionsStub = sinon.stub(DownloadService.prototype, 'findDownloadVersionsByTicketId').resolves([]);
+    });
+
     it('delegates updates to repository', async () => {
       const updated: Ticket = { ...mockTicket, subject: 'new subject' };
       const updateStub = sinon.stub(TicketRepository.prototype, 'updateTicket').resolves(updated);
@@ -310,6 +380,7 @@ describe('TicketService', () => {
         team_id: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
         requested_by: 1,
         ticket_id: mockTicket.ticket_id,
+        download_id: 'e5f6a7b8-c9d0-1234-efab-345678901234',
         policy_id: 'cccccccc-cccc-cccc-cccc-cccccccccccc',
         status: 'requested',
         create_date: '2026-04-17T00:00:00.000Z'
@@ -328,9 +399,77 @@ describe('TicketService', () => {
         expect(historyStub).to.not.have.been.called;
       }
     });
+
+    it('throws when closing a ticket with a data release still pending, and closes once it is decided', async () => {
+      const updateStub = sinon
+        .stub(TicketRepository.prototype, 'updateTicket')
+        .resolves({ ...mockTicket, status: 'closed' });
+      sinon.stub(TicketStatusService.prototype, 'insertTicketStatus').resolves();
+      sinon.stub(DataRequestService.prototype, 'findDataRequestsByTicketId').resolves([]);
+      const release: TicketDownloadVersion = {
+        download_version_id: '11111111-1111-4111-8111-111111111111',
+        download_id: 'e5f6a7b8-c9d0-1234-efab-345678901234',
+        name: 'Moose surveys',
+        status: 'ready',
+        decision: 'pending',
+        create_date: '2026-12-09T10:00:00.000Z',
+        feature_type_counts: []
+      };
+      findDownloadVersionsStub.resolves([release]);
+
+      try {
+        await service.updateTicket(mockTicket.ticket_id, { status: 'closed' });
+        expect.fail();
+      } catch (error) {
+        expect((error as Error).message).to.equal('Cannot close tickets that have undecided data releases');
+        expect(findDownloadVersionsStub).to.have.been.calledWith(mockTicket.ticket_id);
+        expect(updateStub).to.not.have.been.called;
+      }
+
+      findDownloadVersionsStub.resolves([{ ...release, decision: 'denied' }]);
+      await service.updateTicket(mockTicket.ticket_id, { status: 'closed' });
+      expect(updateStub).to.have.been.calledOnce;
+    });
+
+    it('closes a ticket with an approved data release', async () => {
+      const updateStub = sinon
+        .stub(TicketRepository.prototype, 'updateTicket')
+        .resolves({ ...mockTicket, status: 'closed' });
+      sinon.stub(TicketStatusService.prototype, 'insertTicketStatus').resolves();
+      sinon.stub(DataRequestService.prototype, 'findDataRequestsByTicketId').resolves([]);
+      findDownloadVersionsStub.resolves([
+        {
+          download_version_id: '11111111-1111-4111-8111-111111111111',
+          download_id: 'e5f6a7b8-c9d0-1234-efab-345678901234',
+          name: 'Moose surveys',
+          status: 'ready',
+          decision: 'approved',
+          create_date: '2026-12-09T10:00:00.000Z',
+          feature_type_counts: []
+        }
+      ]);
+
+      await service.updateTicket(mockTicket.ticket_id, { status: 'closed' });
+
+      expect(updateStub).to.have.been.calledOnce;
+    });
+
+    it('does not read data releases when the update does not close the ticket', async () => {
+      sinon.stub(TicketRepository.prototype, 'updateTicket').resolves(mockTicket);
+
+      await service.updateTicket(mockTicket.ticket_id, { subject: 'new subject' });
+
+      expect(findDownloadVersionsStub).to.not.have.been.called;
+    });
   });
 
   describe('deleteTicket', () => {
+    let findDownloadVersionsStub: sinon.SinonStub;
+
+    beforeEach(() => {
+      findDownloadVersionsStub = sinon.stub(DownloadService.prototype, 'findDownloadVersionsByTicketId').resolves([]);
+    });
+
     it('soft deletes an active ticket', async () => {
       const deleteStub = sinon.stub(TicketRepository.prototype, 'deleteTicket').resolves(mockTicket);
       const getDataRequestsStub = sinon.stub(DataRequestService.prototype, 'findDataRequestsByTicketId').resolves([]);
@@ -362,6 +501,7 @@ describe('TicketService', () => {
         team_id: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
         requested_by: 1,
         ticket_id: mockTicket.ticket_id,
+        download_id: 'e5f6a7b8-c9d0-1234-efab-345678901234',
         policy_id: 'cccccccc-cccc-cccc-cccc-cccccccccccc',
         status: 'approved',
         create_date: '2026-04-17T00:00:00.000Z'
@@ -369,6 +509,7 @@ describe('TicketService', () => {
       const deniedDataRequest: DataRequest = {
         ...approvedDataRequest,
         data_request_id: 'dddddddd-dddd-dddd-dddd-dddddddddddd',
+        download_id: 'ffffffff-ffff-ffff-ffff-ffffffffffff',
         policy_id: 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee',
         status: 'denied'
       };
@@ -394,6 +535,7 @@ describe('TicketService', () => {
         team_id: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
         requested_by: 1,
         ticket_id: mockTicket.ticket_id,
+        download_id: 'e5f6a7b8-c9d0-1234-efab-345678901234',
         policy_id: 'cccccccc-cccc-cccc-cccc-cccccccccccc',
         status: 'requested',
         create_date: '2026-04-17T00:00:00.000Z'
@@ -417,6 +559,7 @@ describe('TicketService', () => {
         team_id: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
         requested_by: 1,
         ticket_id: mockTicket.ticket_id,
+        download_id: 'e5f6a7b8-c9d0-1234-efab-345678901234',
         policy_id: 'cccccccc-cccc-cccc-cccc-cccccccccccc',
         status: 'reviewed',
         create_date: '2026-04-17T00:00:00.000Z'
@@ -430,6 +573,94 @@ describe('TicketService', () => {
         expect((error as Error).message).to.equal('Cannot delete tickets that have unaddressed data requests');
         expect(deleteStub).to.not.have.been.called;
       }
+    });
+
+    it('throws when deleting a ticket with a data release still pending', async () => {
+      const deleteStub = sinon.stub(TicketRepository.prototype, 'deleteTicket').resolves(mockTicket);
+      const deleteDataRequestStub = sinon.stub(DataRequestService.prototype, 'deleteDataRequest').resolves();
+      sinon.stub(DataRequestService.prototype, 'findDataRequestsByTicketId').resolves([]);
+      findDownloadVersionsStub.resolves([
+        {
+          download_version_id: '11111111-1111-4111-8111-111111111111',
+          download_id: 'e5f6a7b8-c9d0-1234-efab-345678901234',
+          name: 'Moose surveys',
+          status: 'ready',
+          decision: 'pending',
+          create_date: '2026-12-09T10:00:00.000Z',
+          feature_type_counts: []
+        }
+      ]);
+
+      try {
+        await service.deleteTicket(mockTicket.ticket_id);
+        expect.fail();
+      } catch (error) {
+        expect((error as Error).message).to.equal('Cannot delete tickets that have undecided data releases');
+        expect(deleteDataRequestStub).to.not.have.been.called;
+        expect(deleteStub).to.not.have.been.called;
+      }
+    });
+
+    it('throws when deleting a ticket with an approved data release, and deletes once it is denied', async () => {
+      const deleteStub = sinon.stub(TicketRepository.prototype, 'deleteTicket').resolves(mockTicket);
+      sinon.stub(DataRequestService.prototype, 'findDataRequestsByTicketId').resolves([]);
+      const release: TicketDownloadVersion = {
+        download_version_id: '11111111-1111-4111-8111-111111111111',
+        download_id: 'e5f6a7b8-c9d0-1234-efab-345678901234',
+        name: 'Moose surveys',
+        status: 'ready',
+        decision: 'approved',
+        create_date: '2026-12-09T10:00:00.000Z',
+        feature_type_counts: []
+      };
+      findDownloadVersionsStub.resolves([release]);
+
+      try {
+        await service.deleteTicket(mockTicket.ticket_id);
+        expect.fail();
+      } catch (error) {
+        expect((error as Error).message).to.equal(
+          'Cannot delete tickets that have approved data releases. Reset and deny them first.'
+        );
+        expect(deleteStub).to.not.have.been.called;
+      }
+
+      findDownloadVersionsStub.resolves([{ ...release, decision: 'denied' }]);
+      await service.deleteTicket(mockTicket.ticket_id);
+      expect(deleteStub).to.have.been.calledOnceWith(mockTicket.ticket_id);
+    });
+
+    it("deletes a ticket whose only pending release belongs to one of its data requests' downloads", async () => {
+      const deleteStub = sinon.stub(TicketRepository.prototype, 'deleteTicket').resolves(mockTicket);
+      const deleteDataRequestStub = sinon.stub(DataRequestService.prototype, 'deleteDataRequest').resolves();
+      const dataRequest: DataRequest = {
+        data_request_id: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+        reason: 'Need access',
+        team_id: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
+        requested_by: 1,
+        ticket_id: mockTicket.ticket_id,
+        download_id: 'e5f6a7b8-c9d0-1234-efab-345678901234',
+        policy_id: 'cccccccc-cccc-cccc-cccc-cccccccccccc',
+        status: 'approved',
+        create_date: '2026-04-17T00:00:00.000Z'
+      };
+      sinon.stub(DataRequestService.prototype, 'findDataRequestsByTicketId').resolves([dataRequest]);
+      findDownloadVersionsStub.resolves([
+        {
+          download_version_id: '11111111-1111-4111-8111-111111111111',
+          download_id: dataRequest.download_id,
+          name: 'Moose surveys',
+          status: 'ready',
+          decision: 'pending',
+          create_date: '2026-12-09T10:00:00.000Z',
+          feature_type_counts: []
+        }
+      ]);
+
+      await service.deleteTicket(mockTicket.ticket_id);
+
+      expect(deleteDataRequestStub).to.have.been.calledOnceWith(dataRequest.data_request_id);
+      expect(deleteStub).to.have.been.calledOnceWith(mockTicket.ticket_id);
     });
   });
 

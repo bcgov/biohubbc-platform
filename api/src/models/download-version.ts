@@ -16,10 +16,20 @@ export type DownloadVersionRecord = z.infer<typeof DownloadVersionRecord>;
 
 /**
  * The review decision on a download version. A decision never starts, stops or reruns the build:
- * it only governs who the version is returned to.
+ * it only governs who the version is returned to. `revoked` is a version that was approved earlier
+ * and then withdrawn: by its data request being denied or deleted, or by a system administrator.
  */
-export const DownloadVersionDecision = z.enum(['pending', 'approved', 'denied']);
+export const DownloadVersionDecision = z.enum(['pending', 'approved', 'denied', 'revoked']);
 export type DownloadVersionDecision = z.infer<typeof DownloadVersionDecision>;
+
+/**
+ * One decision move applied to many versions at once: every version whose decision is
+ * `from_decision` is set to `to_decision`.
+ */
+export interface DownloadVersionDecisionTransition {
+  from_decision: DownloadVersionDecision;
+  to_decision: DownloadVersionDecision;
+}
 
 /**
  * The version's own materialization-lifecycle status row, read directly by version id — the version
@@ -42,16 +52,11 @@ export const DownloadVersionStatusRecord = z.object({
 export type DownloadVersionStatusRecord = z.infer<typeof DownloadVersionStatusRecord>;
 
 /**
- * A version's review state: its decision and the ticket it is reviewed on (`ticket_id`, null for a
- * self-serve version). Read by the scheduler to decide the next scheduled version's ticket and
- * decision.
+ * The grant that makes a download version a data request's release, the one case built without the
+ * requester's access filter. Read by `DownloadVersionRepository.findDataRequestReleaseGrant`.
  */
-export const DownloadVersionReviewRecord = z.object({
-  download_version_id: z.guid(),
-  decision: DownloadVersionDecision,
-  ticket_id: z.guid().nullable()
-});
-export type DownloadVersionReviewRecord = z.infer<typeof DownloadVersionReviewRecord>;
+export const DataRequestReleaseGrantRecord = z.object({ download_version_id: z.guid() });
+export type DataRequestReleaseGrantRecord = z.infer<typeof DataRequestReleaseGrantRecord>;
 
 /**
  * A download version's decision, as the decision write returns it and as API clients receive it.

@@ -24,7 +24,7 @@ export class TeamAuthorizationService extends DBService {
    * Entity semantics:
    * - `ticket`: membership in the ticket visibility team.
    * - `data_request`: membership in the data-request visibility team.
-   * - `submission_upload`: membership in the upload's dedicated access team.
+   * - `submission_upload`: membership in both the upload's team and its submission's team.
    * - `submission`: membership in the submission's team, resolved by its explicitly named ID or UUID.
    *
    * @param {number} systemUserId
@@ -83,8 +83,8 @@ export class TeamAuthorizationService extends DBService {
   /**
    * Determine whether a submission feature is accessible to a user, using the ancestry-aware,
    * closure-based security check shared with the search/download read paths: the feature is
-   * unsecured, or the user's team holds a security scope anchored on the feature or one of its
-   * ancestors.
+   * unsecured, or it is in the feature bitmap of a security scope held by one of the user's
+   * teams.
    *
    * `systemUserId` may be `null` for anonymous users, who can still access unsecured features.
    *

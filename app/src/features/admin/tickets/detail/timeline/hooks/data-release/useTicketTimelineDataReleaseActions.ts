@@ -62,12 +62,12 @@ export const useTicketTimelineDataReleaseActions = () => {
    * The dialog callback is the only place that calls the decision handler so accidental button clicks do not persist.
    *
    * @param {TicketDownloadVersion} downloadVersion Download version receiving the decision.
-   * @param {Exclude<DownloadVersionDecision, 'pending'>} nextDecision Decision that will be persisted if confirmed.
+   * @param {'approved' | 'denied'} nextDecision Decision that will be persisted if confirmed.
    * @returns {void}
    */
   const handleConfirmDownloadVersionDecisionUpdate = (
     downloadVersion: TicketDownloadVersion,
-    nextDecision: Exclude<DownloadVersionDecision, 'pending'>
+    nextDecision: 'approved' | 'denied'
   ): void => {
     const isApproval = nextDecision === 'approved';
 
@@ -84,7 +84,7 @@ export const useTicketTimelineDataReleaseActions = () => {
   };
 
   /**
-   * Opens the confirmation dialog for clearing an approved or denied data release decision.
+   * Opens the confirmation dialog for clearing an approved, denied or revoked data release decision.
    * Confirming writes the `pending` decision, which returns the release to awaiting a decision.
    *
    * @param {TicketDownloadVersion} downloadVersion Download version whose decision should be reset.

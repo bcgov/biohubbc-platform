@@ -1,5 +1,6 @@
 import { QueryResultRow } from 'pg';
 import SQL from 'sql-template-strings';
+import { z } from 'zod';
 import { DOWNLOAD_FEATURE_BATCH_SIZE } from '../../constants/download';
 import { getKnex } from '../../database/db';
 import { ApiExecuteSQLError, ApiNotFoundError } from '../../errors/api-error';
@@ -13,6 +14,7 @@ import {
   HasTeams,
   IsAuthorized
 } from '../../models/download';
+import { PolicyStatus } from '../../models/policy';
 import { ApiPaginationOptions } from '../../zod-schema/pagination';
 import { BaseRepository } from '../base-repository';
 import { isSubmissionFeatureCurrent } from '../sql-fragments';
@@ -126,10 +128,11 @@ export class DownloadRepository extends BaseRepository {
     // stored "current version" pointer; reads resolve the most-recent active version
     // (ordered create_date DESC) via a LATERAL subquery so a re-run's new version
     // becomes the one surfaced without flipping a stored pointer. LIMIT 1 keeps it
-    // single-row; a committed download always has ≥1 active version (written in the
-    // create transaction), so the LATERAL join is effectively inner. `dv.status AS
-    // download_status` keeps the record field name so every reader (export gate,
-    // detail/list endpoints, publisher dedup) stays unchanged.
+    // single-row. A self-serve download has ≥1 active version (written in the create
+    // transaction); a data request's draft download has none until its request is
+    // approved, and the inner LATERAL join is what keeps a draft out of this read.
+    // `dv.status AS download_status` keeps the record field name so every reader (export
+    // gate, detail/list endpoints, publisher dedup) stays unchanged.
     //
     // With `approvedOnly`, the version predicate also requires an approved decision, so "most
     // recent" means the most recent approved version and a download with none drops out of the
@@ -220,8 +223,10 @@ export class DownloadRepository extends BaseRepository {
 
     // Materialization status/timing are sourced from the most-recent active version
     // (see findDownloadById) via a LATERAL subquery — there is no stored pointer.
-    // Effectively inner: a committed download always has ≥1 active version. With `approvedOnly`
-    // the version must also be approved, so a download with no approved version is not listed.
+    // The join is inner, and that is what keeps a data request's draft download out of the list:
+    // a draft has no version until its request is approved (a self-serve download always has
+    // ≥1). With `approvedOnly` the version must also be approved, so a download with no approved
+    // version is not listed.
     const query = knex
       .select([
         'd.download_id',
@@ -384,6 +389,61 @@ export class DownloadRepository extends BaseRepository {
     const response = await this.connection.sql(sql, HasTeams);
 
     return response.rows[0]?.has_teams ?? false;
+  }
+
+  /**
+   * Check whether a download belongs to a data request that has been deleted.
+   *
+   * A data request owns one download (`data_request.download_id` is unique). Deleting the request
+   * ends its row and leaves the download, so this is how a download is known to be withdrawn.
+   *
+   * @param {string} downloadId - The download ID.
+   * @return {Promise<boolean>} True when a deleted data request owns the download.
+   * @memberof DownloadRepository
+   */
+  async isDownloadOfDeletedDataRequest(downloadId: string): Promise<boolean> {
+    const sql = SQL`
+      SELECT EXISTS (
+        SELECT 1
+        FROM data_request dr
+        WHERE dr.download_id = ${downloadId}
+          AND dr.record_end_date IS NOT NULL
+      ) AS is_deleted;
+    `;
+
+    const response = await this.connection.sql(sql, z.object({ is_deleted: z.boolean() }));
+
+    return response.rows[0]?.is_deleted ?? false;
+  }
+
+  /**
+   * Find the status of the data request that owns a download.
+   *
+   * A data request owns one download (`data_request.download_id` is unique) and its status is the
+   * status of that download's policy. Null when no active data request owns the download: a
+   * self-serve download, or one whose request is deleted.
+   *
+   * @param {string} downloadId - The download ID.
+   * @return {Promise<PolicyStatus | null>} The owning data request's status, or null when the
+   *   download has no active data request.
+   * @memberof DownloadRepository
+   */
+  async findDataRequestStatusByDownloadId(downloadId: string): Promise<PolicyStatus | null> {
+    const sql = SQL`
+      SELECT
+        p.status
+      FROM data_request dr
+      JOIN download d ON d.download_id = dr.download_id
+      JOIN policy p ON p.policy_id = d.policy_id
+      WHERE dr.download_id = ${downloadId}
+        AND dr.record_end_date IS NULL
+        AND d.record_end_date IS NULL
+        AND p.record_end_date IS NULL;
+    `;
+
+    const response = await this.connection.sql(sql, z.object({ status: PolicyStatus }));
+
+    return response.rows[0]?.status ?? null;
   }
 
   /**

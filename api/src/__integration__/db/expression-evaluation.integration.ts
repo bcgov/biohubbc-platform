@@ -378,35 +378,32 @@ describe('expression-evaluation (integration)', function () {
   }
 
   /**
-   * Grant the current API user read access to a SECURED feature by standing up the scope-grant chain the
-   * security filter's Branch 2 walks: security_scope -> security_scope_anchor (on the feature) ->
-   * team_security_scope -> team -> team_member (for connection.systemUserId()), plus the scope's feature
-   * bitmap holding what that anchor grants. Without this chain a
-   * plain DATABASE-type API user is NOT effectively privileged over an arbitrary secured feature.
+   * Grant the current API user read access to a SECURED feature and its closure descendants by standing up
+   * the chain the security filter reads: a security_scope whose feature bitmap holds the feature and its
+   * descendants -> team_security_scope -> team -> team_member (for connection.systemUserId()). Without this
+   * chain a plain DATABASE-type API user is NOT effectively privileged over an arbitrary secured feature.
+   *
+   * @param {number} rootSubmissionFeatureId The secured feature to grant, together with its descendants.
+   * @return {*}  {Promise<void>}
    */
-  async function grantPrivilegedAccess(anchorSubmissionFeatureId: number): Promise<void> {
+  async function grantPrivilegedAccess(rootSubmissionFeatureId: number): Promise<void> {
     const systemUserId = connection.systemUserId();
 
     const scope = await connection.sql(SQL`
       INSERT INTO security_scope (scope_hash, urn_submission_id, urn_feature_type, urn_feature_id)
-      VALUES (${`test-scope-${anchorSubmissionFeatureId}`}, '*', '*', '*')
+      VALUES (${`test-scope-${rootSubmissionFeatureId}`}, '*', '*', '*')
       RETURNING security_scope_id;
     `);
     const securityScopeId = scope.rows[0].security_scope_id;
 
-    await connection.sql(SQL`
-      INSERT INTO security_scope_anchor (security_scope_id, anchor_submission_feature_id)
-      VALUES (${securityScopeId}, ${anchorSubmissionFeatureId});
-    `);
-
-    // The bitmap the anchor grants: the anchor and its closure descendants. Written by SQL because the
-    // scope has no policy statement, so its URN does not resolve and the service cannot build it.
+    // The granted feature and its closure descendants. Written by SQL because the scope has no policy
+    // statement, so its URN does not resolve and the service cannot build it.
     await connection.sql(SQL`
       UPDATE security_scope
       SET feature_ids = (
         SELECT rb_build_agg(c.source_submission_feature_id)
         FROM submission_feature_closure c
-        WHERE c.target_submission_feature_id = ${anchorSubmissionFeatureId}
+        WHERE c.target_submission_feature_id = ${rootSubmissionFeatureId}
           AND c.is_ancestor = true
       )
       WHERE security_scope_id = ${securityScopeId};
@@ -414,7 +411,7 @@ describe('expression-evaluation (integration)', function () {
 
     const team = await connection.sql(SQL`
       INSERT INTO team (name, description, create_user)
-      VALUES (${`Privileged Test Team ${anchorSubmissionFeatureId}`}, 'integration', ${systemUserId})
+      VALUES (${`Privileged Test Team ${rootSubmissionFeatureId}`}, 'integration', ${systemUserId})
       RETURNING team_id;
     `);
     const teamId = team.rows[0].team_id;

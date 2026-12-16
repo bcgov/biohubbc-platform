@@ -115,32 +115,35 @@ export const processDownloadJobHandler: PgBoss.WorkHandler<IProcessDownloadJobDa
       );
 
       // Resolve the version's feature set once and store it on the version, before any file is
-      // written. The policy expression, the current and closure rules and the security filter for
-      // `requested_by` are evaluated here and nowhere else. The set is stored only while the
-      // version has none: a mid-job retry (or a second worker on the same version) stores nothing
-      // and reads back the set of the first attempt, so `featureCount` is the same on every attempt.
+      // written. The policy expression, the current and closure rules and the access filter are
+      // evaluated here and nowhere else. The set is stored only while the version has none: a
+      // mid-job retry (or a second worker on the same version) stores nothing and reads back the
+      // set of the first attempt, so `featureCount` is the same on every attempt.
       //
-      // The files the version gets are read in the same transaction: one per feature type, for the
-      // statements' feature types plus every feature type present in the stored set, each with its
-      // own part of the set. The set is split by feature type once, here, so no file's write walks
-      // the whole set; the parts are compressed bitmaps, together about the size of the stored set.
-      // Statements are re-read on each attempt, so a retry can resolve fewer of them than the
-      // attempt that stored the set, and every feature in the set must still land in a file. A type
-      // with a statement and no features gets its empty file.
-      const { featureCount, fileFeatureSets } = await withConnection(async (connection) => {
-        const pipelineService = new DownloadPipelineService(connection);
-        const featureCount = await pipelineService.storeDownloadVersionFeatureSet({
+      // The store decides the access filter: a data request's release is built over everything its
+      // policy selects, and every other version is filtered to what `requested_by` may access.
+      //
+      // The store commits on its own, so the version's row lock is released before the set is split:
+      // a decision on the version, or the delete of its data request, does not wait on the split.
+      const featureCount = await withConnection(async (connection) =>
+        new DownloadPipelineService(connection).storeDownloadVersionFeatureSet({
           downloadVersionId,
           source,
           statements
-        });
-        const fileFeatureSets = await pipelineService.listDownloadVersionFileFeatureSets(
-          downloadVersionId,
-          featureTypes
-        );
+        })
+      );
 
-        return { featureCount, fileFeatureSets };
-      });
+      // The files the version gets: one per feature type, for the statements' feature types plus
+      // every feature type present in the stored set, each with its own part of the set. The set is
+      // split by feature type once, here, so no file's write walks the whole set; the parts are
+      // compressed bitmaps, together about the size of the stored set. A stored set is never
+      // rewritten, so the split reads what the store committed. Statements are re-read on each
+      // attempt, so a retry can resolve fewer of them than the attempt that stored the set, and
+      // every feature in the set must still land in a file. A type with a statement and no features
+      // gets its empty file.
+      const fileFeatureSets = await withConnection(async (connection) =>
+        new DownloadPipelineService(connection).listDownloadVersionFileFeatureSets(downloadVersionId, featureTypes)
+      );
 
       // Write one Parquet file per feature type, each from its part of the stored set. Each write
       // runs in its own transaction so completed types survive retries — S3 overwrites are

@@ -21,10 +21,23 @@ describe('DataRequestRepository', () => {
     team_id: 'b2c3d4e5-f6a7-8901-bcde-f12345678901',
     requested_by: 1,
     ticket_id: 'd4e5f6a7-b8c9-0123-def0-234567890123',
+    download_id: 'e5f6a7b8-c9d0-1234-efab-345678901234',
     policy_id: 'f5f6a7b8-c9d0-1234-efab-345678901234',
     status: 'requested',
     create_date: '2026-04-17T00:00:00.000Z'
   };
+
+  /**
+   * The read selects the newest active version of the request's download: correlated on the request's download,
+   * ended versions left out, newest first with the id as the tie-break.
+   */
+  const expectLatestDownloadVersionSubquery = (sql: string) => {
+    const normalized = sql.replace(/\s+/g, ' ');
+    expect(normalized).to.include(
+      '( SELECT dv.download_version_id FROM download_version dv WHERE dv.download_id = dr.download_id AND dv.record_end_date IS NULL ORDER BY dv.create_date DESC, dv.download_version_id DESC LIMIT 1 ) AS latest_download_version_id'
+    );
+  };
+
   describe('getDataRequestList', () => {
     it('returns one page of active data requests filtered by keyword', async () => {
       const mockRow = {
@@ -35,7 +48,9 @@ describe('DataRequestRepository', () => {
         requested_by: 1,
         requested_by_name: 'Test User',
         ticket_id: mockDataRequest.ticket_id,
-        policy_id: mockDataRequest.policy_id
+        download_id: mockDataRequest.download_id,
+        policy_id: mockDataRequest.policy_id,
+        latest_download_version_id: '99999999-9999-4999-8999-999999999999'
       };
       const knex = sinon.stub().resolves({ rowCount: 1, rows: [mockRow] });
       const repo = new DataRequestRepository(getMockDBConnection({ knex }));
@@ -46,8 +61,12 @@ describe('DataRequestRepository', () => {
       );
 
       const { sql, bindings } = knex.firstCall.args[0].toSQL().toNative();
+      expect(sql).to.include('inner join "download" as "d" on "d"."download_id" = "dr"."download_id"');
+      expect(sql).to.include('inner join "policy" as "p" on "p"."policy_id" = "d"."policy_id"');
       expect(sql).to.include('"dr"."record_end_date" is null');
+      expect(sql).to.include('"d"."record_end_date" is null');
       expect(sql).to.include('"p"."record_end_date" is null');
+      expectLatestDownloadVersionSubquery(sql);
       expect(sql).to.include('order by "create_date" desc');
       expect(bindings).to.eql(['%research%', 5, 5]);
       expect(result).to.eql([mockRow]);
@@ -76,7 +95,9 @@ describe('DataRequestRepository', () => {
         requested_by: 1,
         requested_by_name: 'Test User',
         ticket_id: mockDataRequest.ticket_id,
-        policy_id: mockDataRequest.policy_id
+        download_id: mockDataRequest.download_id,
+        policy_id: mockDataRequest.policy_id,
+        latest_download_version_id: '99999999-9999-4999-8999-999999999999'
       };
       const knex = sinon.stub().resolves({ rowCount: 1, rows: [mockRow] });
       const repo = new DataRequestRepository(getMockDBConnection({ knex }));
@@ -84,8 +105,12 @@ describe('DataRequestRepository', () => {
       const result = await repo.getDataRequestListItem(mockDataRequest.data_request_id);
 
       const { sql, bindings } = knex.firstCall.args[0].toSQL().toNative();
+      expect(sql).to.include('inner join "download" as "d" on "d"."download_id" = "dr"."download_id"');
+      expect(sql).to.include('inner join "policy" as "p" on "p"."policy_id" = "d"."policy_id"');
       expect(sql).to.include('"dr"."record_end_date" is null');
+      expect(sql).to.include('"d"."record_end_date" is null');
       expect(sql).to.include('"p"."record_end_date" is null');
+      expectLatestDownloadVersionSubquery(sql);
       expect(bindings).to.eql([mockDataRequest.data_request_id]);
       expect(result).to.eql(mockRow);
     });
@@ -111,7 +136,10 @@ describe('DataRequestRepository', () => {
       const result = await repo.getDataRequestCount({ keyword: 'research' });
 
       const { sql, bindings } = knex.firstCall.args[0].toSQL().toNative();
+      expect(sql).to.include('inner join "download" as "d" on "d"."download_id" = "dr"."download_id"');
+      expect(sql).to.include('inner join "policy" as "p" on "p"."policy_id" = "d"."policy_id"');
       expect(sql).to.include('"dr"."record_end_date" is null');
+      expect(sql).to.include('"d"."record_end_date" is null');
       expect(sql).to.include('"p"."record_end_date" is null');
       expect(bindings).to.eql(['%research%']);
       expect(result).to.equal(7);
@@ -457,7 +485,7 @@ describe('DataRequestRepository', () => {
         reason: 'New research project',
         team_id: mockDataRequest.team_id,
         ticket_id: mockDataRequest.ticket_id,
-        policy_id: mockDataRequest.policy_id
+        download_id: mockDataRequest.download_id
       };
 
       const result = await repo.createDataRequest(payload);
@@ -482,7 +510,7 @@ describe('DataRequestRepository', () => {
         reason: 'Test',
         team_id: mockDataRequest.team_id,
         ticket_id: mockDataRequest.ticket_id,
-        policy_id: mockDataRequest.policy_id
+        download_id: mockDataRequest.download_id
       };
 
       try {

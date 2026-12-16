@@ -9,7 +9,9 @@ import {
   buildBroadFeatureTypeSubquery,
   buildExpressionTreeCountFeatureIdsSubquery,
   buildExpressionTreeFeatureIdsSubquery,
-  buildUnfilteredExpressionTreeFeatureIdsSubquery
+  buildUnfilteredExpressionTreeFeatureIdsSubquery,
+  buildUrnExpressionTreeFeatureIdsSubquery,
+  buildUrnFeatureTypeSubquery
 } from './expression-evaluation';
 import { applyTaxonExpressionOperator } from './expression-predicate-sql';
 import { buildSubmissionUploadFeatureIdsSubquery } from './submission-upload-feature-search';
@@ -224,7 +226,6 @@ describe('expression-evaluation', () => {
       const sql = buildExpressionTreeFeatureIdsSubquery('survey', expressionTree, null).toString();
 
       expect(sql).to.include('p.submission_feature_id');
-      expect(sql).to.not.include('security_scope_anchor');
     });
 
     it('should apply authenticated security filtering to predicate evidence', () => {
@@ -245,7 +246,6 @@ describe('expression-evaluation', () => {
 
       expect(sql).to.include('p.submission_feature_id');
       expect(sql).to.include('rb_contains');
-      expect(sql).to.not.include('security_scope_anchor');
       expect(sql).to.include('team_security_scope');
       expect(sql).to.include('42');
     });
@@ -269,7 +269,6 @@ describe('expression-evaluation', () => {
       expect(sql).to.include('"anchor_sf"."submission_feature_id"');
       expect(sql).to.include('anchor_sf.submission_feature_id');
       expect(sql.match(/rb_contains/g)).to.have.length.greaterThan(1);
-      expect(sql).to.not.include('security_scope_anchor');
     });
 
     it('should narrow predicate evidence by blueprint_feature_type_property_id when provided', () => {
@@ -596,7 +595,6 @@ describe('expression-evaluation', () => {
       expect(sql).to.include('LIMIT 1');
       expect(sql).to.include('IS TRUE');
       expect(sql).to.include('rb_contains');
-      expect(sql).to.not.include('security_scope_anchor');
       expect(sql).to.include('team_security_scope');
       expect(sql).to.include('42');
     });
@@ -622,7 +620,100 @@ describe('expression-evaluation', () => {
       expect(sql).to.include('"ft"."name" = \'fish\'');
       expect(sql).not.to.include('"ft"."record_end_date" is null');
       expect(sql.toLowerCase()).to.include('not exists');
-      expect(sql).to.not.include('security_scope_anchor');
+    });
+  });
+
+  describe('buildUrnFeatureTypeSubquery', () => {
+    it('is the broad feature-type subquery when the URN names no submission and no feature', () => {
+      const sql = buildUrnFeatureTypeSubquery('fish', { submissionId: null, submissionFeatureId: null }, 42).toString();
+
+      expect(sql).to.equal(buildBroadFeatureTypeSubquery('fish', 42).toString());
+    });
+
+    it('limits the features to the submission the URN names', () => {
+      const sql = buildUrnFeatureTypeSubquery('fish', { submissionId: '14', submissionFeatureId: null }, 42).toString();
+
+      expect(sql).to.include('"ft"."name" = \'fish\'');
+      expect(sql).to.include('and "sf"."submission_id" = \'14\'::integer');
+      expect(sql).to.not.include('"sf"."submission_feature_id" =');
+    });
+
+    it('limits the features to the feature the URN names', () => {
+      const sql = buildUrnFeatureTypeSubquery('fish', { submissionId: null, submissionFeatureId: '77' }, 42).toString();
+
+      expect(sql).to.include('"ft"."name" = \'fish\'');
+      expect(sql).to.include('and "sf"."submission_feature_id" = \'77\'::integer');
+      expect(sql).to.not.include('"sf"."submission_id"');
+    });
+
+    it('applies both limits, and no access filter, for a URN naming a submission and a feature in a release', () => {
+      const sql = buildUrnFeatureTypeSubquery(
+        'fish',
+        { submissionId: '14', submissionFeatureId: '77' },
+        undefined
+      ).toString();
+
+      expect(sql).to.include('and "sf"."submission_id" = \'14\'::integer');
+      expect(sql).to.include('and "sf"."submission_feature_id" = \'77\'::integer');
+      expect(sql).to.not.include('rb_contains');
+    });
+  });
+
+  describe('buildUrnExpressionTreeFeatureIdsSubquery', () => {
+    const expressionTree: NormalizedExpressionTree = {
+      type: 'expression',
+      operator: 'AND',
+      clauses: [{ ...normalizedPredicate(47, null, { type: 'number', operator: 'GreaterThan', value: 5 }) }]
+    };
+
+    it('is the expression subquery when the URN names no submission and no feature', () => {
+      const sql = buildUrnExpressionTreeFeatureIdsSubquery(
+        'survey',
+        expressionTree,
+        { submissionId: null, submissionFeatureId: null },
+        42
+      ).toString();
+
+      expect(sql).to.equal(buildExpressionTreeFeatureIdsSubquery('survey', expressionTree, 42).toString());
+    });
+
+    it('limits the anchor features to the submission the URN names', () => {
+      const sql = buildUrnExpressionTreeFeatureIdsSubquery(
+        'survey',
+        expressionTree,
+        { submissionId: '14', submissionFeatureId: null },
+        42
+      ).toString();
+
+      expect(sql).to.include('submission_feature_property_number');
+      expect(sql).to.include('and "anchor_sf"."submission_id" = \'14\'::integer');
+      expect(sql).to.not.include('"anchor_sf"."submission_feature_id" =');
+    });
+
+    it('limits the anchor features to the feature the URN names', () => {
+      const sql = buildUrnExpressionTreeFeatureIdsSubquery(
+        'survey',
+        expressionTree,
+        { submissionId: null, submissionFeatureId: '77' },
+        42
+      ).toString();
+
+      expect(sql).to.include('submission_feature_property_number');
+      expect(sql).to.include('and "anchor_sf"."submission_feature_id" = \'77\'::integer');
+      expect(sql).to.not.include('"anchor_sf"."submission_id"');
+    });
+
+    it('applies both limits, and no access filter, for a URN naming a submission and a feature in a release', () => {
+      const sql = buildUrnExpressionTreeFeatureIdsSubquery(
+        'survey',
+        expressionTree,
+        { submissionId: '14', submissionFeatureId: '77' },
+        undefined
+      ).toString();
+
+      expect(sql).to.include('and "anchor_sf"."submission_id" = \'14\'::integer');
+      expect(sql).to.include('and "anchor_sf"."submission_feature_id" = \'77\'::integer');
+      expect(sql).to.not.include('rb_contains');
     });
   });
 
@@ -637,7 +728,6 @@ describe('expression-evaluation', () => {
       expect(sql).to.include('sf.successor_submission_feature_id IS NULL');
       expect(sql).to.include('denied.submission_feature_id = sf.submission_feature_id');
       expect(sql).to.include('rb_contains');
-      expect(sql).to.not.include('security_scope_anchor');
       expect(sql).to.not.include('self_closure');
     });
   });
@@ -711,7 +801,6 @@ describe('expression-evaluation', () => {
     it('applies NO security/access filter (the candidate set before access filtering)', () => {
       const sql = buildUnfilteredExpressionTreeFeatureIdsSubquery('dataset', expressionTree).toString();
 
-      expect(sql).to.not.include('security_scope_anchor');
       expect(sql).to.not.include('team_security_scope');
       expect(sql).to.not.include('submission_feature_security');
     });
@@ -840,7 +929,6 @@ describe('expression-evaluation', () => {
       expect(sql).to.match(/^with "caller_grants" as materialized \(/);
       expect(sql.match(/rb_or_agg\(caller_scope\.feature_ids\)/g)).to.have.length(1);
       expect(sql).to.include('rb_contains((SELECT feature_ids FROM caller_grants), secured.submission_feature_id)');
-      expect(sql).to.not.include('security_scope_anchor');
       expect(sql).to.include('team_security_scope');
       expect(sql).to.include('FROM team_member caller_tm');
       expect(sql).to.include('caller_tm.system_user_id = 42');
@@ -860,7 +948,6 @@ describe('expression-evaluation', () => {
 
       expect(sql).to.include('submission_feature_security');
       expect(sql).to.include('security_closure');
-      expect(sql).to.not.include('security_scope_anchor');
       expect(sql).to.include(
         '"count_direct_self" on "count_direct_self"."source_submission_feature_id" = "p"."submission_feature_id"'
       );

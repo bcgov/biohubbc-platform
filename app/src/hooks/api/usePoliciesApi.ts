@@ -1,6 +1,7 @@
 import { AxiosInstance, AxiosRequestConfig } from 'axios';
 import {
   IPolicy,
+  IPolicyDetail,
   IPolicySummary,
   IPoliciesResponse,
   ICreatePolicyExpressionRequest,
@@ -46,9 +47,9 @@ const usePoliciesApi = (axios: AxiosInstance) => {
    *
    * @param {string} policyId
    * @param {Pick<AxiosRequestConfig, 'signal'>} [options] Request cancellation.
-   * @return {*} {Promise<IPolicy>}
+   * @return {*} {Promise<IPolicyDetail>}
    */
-  const getPolicy = async (policyId: string, options?: Pick<AxiosRequestConfig, 'signal'>): Promise<IPolicy> => {
+  const getPolicy = async (policyId: string, options?: Pick<AxiosRequestConfig, 'signal'>): Promise<IPolicyDetail> => {
     const { data } = await axios.get(`/api/administrative/policies/${policyId}`, options);
 
     return data;

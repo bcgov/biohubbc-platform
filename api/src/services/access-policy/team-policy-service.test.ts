@@ -3,7 +3,9 @@ import { describe } from 'mocha';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import { getMockDBConnection } from '../../__mocks__/db';
+import { ApiConflictError } from '../../errors/api-error';
 import { CreateTeamPolicy, TeamPolicy, TeamPolicyDetails, UpdateTeamPolicy } from '../../models/team-policy';
+import { PolicyRepository } from '../../repositories/authorization/policy-repository';
 import { TeamPolicyRepository } from '../../repositories/authorization/team-policy-repository';
 import { SecurityScopeService } from './security-scope-service';
 import { TeamPolicyService } from './team-policy-service';
@@ -13,10 +15,15 @@ chai.use(sinonChai);
 describe('TeamPolicyService', () => {
   let mockDBConnection: any;
   let service: TeamPolicyService;
+  let findPolicyDataRequestStub: sinon.SinonStub<[policyId: string], Promise<{ data_request_id: string } | null>>;
+  let findPolicyDataRequestsStub: sinon.SinonStub<[policyIds: string[]], Promise<{ data_request_id: string }[]>>;
 
   beforeEach(() => {
     mockDBConnection = getMockDBConnection();
     service = new TeamPolicyService(mockDBConnection);
+    // No data request owns a policy unless a test says so.
+    findPolicyDataRequestStub = sinon.stub(PolicyRepository.prototype, 'findPolicyDataRequest').resolves(null);
+    findPolicyDataRequestsStub = sinon.stub(PolicyRepository.prototype, 'findPolicyDataRequests').resolves([]);
   });
 
   afterEach(() => {
@@ -124,6 +131,65 @@ describe('TeamPolicyService', () => {
         policy_id: '33333333-3333-3333-3333-333333333333',
         record_end_date: null
       });
+    });
+  });
+
+  describe('a policy that belongs to a data request', () => {
+    const TEAM_ID = '22222222-2222-2222-2222-222222222222';
+    const REQUEST_POLICY_ID = '33333333-3333-3333-3333-333333333333';
+    const ORDINARY_POLICY_ID = '55555555-5555-5555-5555-555555555555';
+
+    const stubWrites = () => ({
+      getExistingStub: sinon.stub(TeamPolicyRepository.prototype, 'getPoliciesByTeamId').resolves([]),
+      insertStub: sinon.stub(TeamPolicyRepository.prototype, 'insertTeamPolicy'),
+      materializeStub: sinon.stub(SecurityScopeService.prototype, 'materializePolicyStatementScopes'),
+      materializeManyStub: sinon.stub(SecurityScopeService.prototype, 'materializeStatementScopesForPolicies'),
+      grantStub: sinon.stub(SecurityScopeService.prototype, 'grantTeamAccessForPolicy')
+    });
+
+    it('createTeamPolicy refuses it with a conflict before it reads or writes a link', async () => {
+      findPolicyDataRequestStub
+        .withArgs(REQUEST_POLICY_ID)
+        .resolves({ data_request_id: '99999999-9999-9999-9999-999999999999' });
+      const { getExistingStub, insertStub, materializeStub, grantStub } = stubWrites();
+
+      try {
+        await service.createTeamPolicy({ team_id: TEAM_ID, policy_id: REQUEST_POLICY_ID });
+        expect.fail();
+      } catch (error) {
+        expect(error).to.be.instanceOf(ApiConflictError);
+        expect((error as ApiConflictError).message).to.equal(
+          "This policy belongs to a data request. A data request's team receives data through a release, not through a team policy."
+        );
+      }
+
+      expect(getExistingStub).to.not.have.been.called;
+      expect(insertStub).to.not.have.been.called;
+      expect(materializeStub).to.not.have.been.called;
+      expect(grantStub).to.not.have.been.called;
+    });
+
+    it('createTeamPolicies refuses the whole list with a conflict when one of its policies is one, after one read, and writes nothing', async () => {
+      findPolicyDataRequestsStub.resolves([{ data_request_id: '99999999-9999-9999-9999-999999999999' }]);
+      const { getExistingStub, insertStub, materializeManyStub, grantStub } = stubWrites();
+
+      try {
+        await service.createTeamPolicies(TEAM_ID, [ORDINARY_POLICY_ID, REQUEST_POLICY_ID, ORDINARY_POLICY_ID]);
+        expect.fail();
+      } catch (error) {
+        expect(error).to.be.instanceOf(ApiConflictError);
+        expect((error as ApiConflictError).message).to.equal(
+          "This policy belongs to a data request. A data request's team receives data through a release, not through a team policy."
+        );
+      }
+
+      // One read for the whole list, with each policy id once.
+      expect(findPolicyDataRequestsStub).to.have.been.calledOnceWithExactly([ORDINARY_POLICY_ID, REQUEST_POLICY_ID]);
+      expect(findPolicyDataRequestStub).to.not.have.been.called;
+      expect(getExistingStub).to.not.have.been.called;
+      expect(insertStub).to.not.have.been.called;
+      expect(materializeManyStub).to.not.have.been.called;
+      expect(grantStub).to.not.have.been.called;
     });
   });
 

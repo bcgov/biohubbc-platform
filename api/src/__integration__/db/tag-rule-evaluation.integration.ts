@@ -49,11 +49,11 @@ describe('Tag rule evaluation (integration)', function () {
   });
 
   beforeEach(async () => {
+    // Ticket notifications are covered by ticket-created-notification.integration.ts; here no recipients are
+    // configured whatever the environment holds, so creating a ticket queues nothing.
+    sinon.stub(TicketService.dependencies, 'getBcNotifyAdminRecipients').returns([]);
     sinon
       .stub(TagRuleEvaluationService.dependencies, 'publishEvaluateTicketTagRulesJob')
-      .resolves({ status: 'published', jobId: 'stub-job-id' });
-    sinon
-      .stub(SecurityScopeService.dependencies, 'publishComputeScopeAnchorsJob')
       .resolves({ status: 'published', jobId: 'stub-job-id' });
     sinon
       .stub(SecurityScopeService.dependencies, 'publishComputeScopeFeatureBitmapJob')

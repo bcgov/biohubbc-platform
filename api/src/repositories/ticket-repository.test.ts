@@ -182,6 +182,22 @@ describe('TicketRepository', () => {
     });
   });
 
+  describe('findTicketById', () => {
+    it('returns null when the ticket does not exist or is deleted', async () => {
+      const mockDBConnection = getMockDBConnection({ knex: () => Promise.resolve(mockQueryResult([])) });
+      const repo = new TicketRepository(mockDBConnection);
+
+      expect(await repo.findTicketById(mockTicket.ticket_id)).to.be.null;
+    });
+
+    it('returns the ticket when found', async () => {
+      const mockDBConnection = getMockDBConnection({ knex: () => Promise.resolve(mockQueryResult([mockTicket])) });
+      const repo = new TicketRepository(mockDBConnection);
+
+      expect(await repo.findTicketById(mockTicket.ticket_id)).to.eql(mockTicket);
+    });
+  });
+
   describe('getTickets', () => {
     it('returns matching tickets', async () => {
       const mockQueryResponse = Promise.resolve(mockQueryResult([mockTicket]));

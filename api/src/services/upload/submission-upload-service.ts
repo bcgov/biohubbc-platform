@@ -453,7 +453,7 @@ export class SubmissionUploadService extends DBService {
    *
    * @param {CreateSubmissionUpload} submissionUpload The artifact data to insert
    * @param {number} requestorSystemUserId Authenticated user who initiated the upload
-   * @param {number[]} [submitterSystemUserIds] Additional users who may access the upload
+   * @param {number[]} [submitterSystemUserIds] Additional members of the upload's team
    * @returns {Promise<{ submission_upload_id: string }>} Newly created submission upload ID.
    * @memberof SubmissionUploadService
    */
@@ -462,7 +462,7 @@ export class SubmissionUploadService extends DBService {
     requestorSystemUserId: number,
     submitterSystemUserIds: number[] = []
   ): Promise<{ submission_upload_id: string }> {
-    // This team scopes deletion of this upload independently of submission-wide history access.
+    // Members can manage this upload while they also belong to the submission's team, which grants read access.
     const team = await this.teamService.createTeam({
       name: `Submission Upload Team ${submissionUpload.upload_id}`,
       description: `Auto-generated access team for submission upload ${submissionUpload.upload_id}.`,
@@ -576,6 +576,27 @@ export class SubmissionUploadService extends DBService {
       submissionUploadId,
       nextStatus
     );
+  }
+
+  /**
+   * Submit a draft upload: attach its ticket and make it ready for ingestion.
+   * - draft -> uploaded
+   * - all other statuses -> conflict
+   *
+   * The ticket is attached before the status changes, because only a draft upload may lack a ticket.
+   *
+   * @param {string} submissionUploadId Submission upload identifier.
+   * @param {string} ticketId Ticket opened for the submitted upload.
+   * @returns {Promise<void>} Resolves after the ticket is attached and the upload is `uploaded`.
+   * @throws {ApiConflictError} If the upload is not a draft.
+   * @memberof SubmissionUploadService
+   */
+  async submitDraftSubmissionUpload(submissionUploadId: string, ticketId: string): Promise<void> {
+    const current = await this.getSubmissionUploadWithLock(submissionUploadId);
+    this.assertStatusCanChange(submissionUploadId, current.status, ['draft']);
+
+    await this.submissionUploadRepository.updateSubmissionUpload(submissionUploadId, { ticket_id: ticketId });
+    await this.transitionSubmissionUploadStatus(submissionUploadId, 'uploaded', ['draft']);
   }
 
   /**
@@ -1134,7 +1155,8 @@ export class SubmissionUploadService extends DBService {
   /**
    * Delete an unreviewed submission upload and retire its dedicated access team.
    *
-   * Requires owning-contributor membership or system-administrator access; middleware checks the upload team.
+   * Requires owning-contributor membership or system-administrator access; middleware checks the upload and
+   * submission teams.
    * Verifies that the upload belongs to the submission, locks the upload, requires the locked row's
    * decision to still be `pending` (so a concurrent approval cannot slip past the check), soft-deletes
    * the upload and soft-deletes its team. Deletion is expressed by the upload's

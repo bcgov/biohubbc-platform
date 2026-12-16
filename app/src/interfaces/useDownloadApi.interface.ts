@@ -47,7 +47,7 @@ export interface DownloadDetail {
   downloaded_at: string | null;
 }
 
-export type DownloadVersionDecision = 'pending' | 'approved' | 'denied';
+export type DownloadVersionDecision = 'pending' | 'approved' | 'denied' | 'revoked';
 
 /**
  * Body for PATCH /api/administrative/download/:downloadId/version/:downloadVersionId/decision.

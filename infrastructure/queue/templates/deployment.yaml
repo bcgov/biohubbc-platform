@@ -106,6 +106,29 @@ spec:
               value: {{ .Values.app.itisTsnLookupDelayMs | quote }}
             - name: ITIS_REQUEST_TIMEOUT_MS
               value: {{ .Values.app.itisRequestTimeoutMs | quote }}
+            # BC Notify. The URL and the key belong to one Notify tenant. The secrets are optional, so the
+            # pod starts without them and a send fails with an error naming the missing variable.
+            - name: BC_NOTIFY_API_URL
+              value: {{ .Values.app.bcNotify.apiUrl | quote }}
+            - name: BC_NOTIFY_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  key: key
+                  name: {{ .Values.app.bcNotify.apiKeySecret }}
+                  optional: true
+            - name: BC_NOTIFY_REQUEST_TIMEOUT_MS
+              value: {{ .Values.app.bcNotify.requestTimeoutMs | quote }}
+            {{- if .Values.app.bcNotify.adminRecipientsSecret }}
+            - name: BC_NOTIFY_ADMIN_RECIPIENTS
+              valueFrom:
+                secretKeyRef:
+                  key: recipients
+                  name: {{ .Values.app.bcNotify.adminRecipientsSecret }}
+                  optional: true
+            {{- end }}
+            # Frontend host for links in notification emails: a bare host, read as https, equal to the api's APP_HOST.
+            - name: APP_HOST
+              value: {{ include "queue.appHost" . }}
             # Database
             - name: TZ
               value: {{ .Values.app.timezone }}
@@ -207,11 +230,6 @@ spec:
             {{- if .Values.app.ingestion.mediaBatchFiles }}
             - name: INGESTION_MEDIA_BATCH_FILES
               value: {{ .Values.app.ingestion.mediaBatchFiles | quote }}
-            {{- end }}
-            # Security scope
-            {{- if .Values.app.security.scopeAnchorBatchSize }}
-            - name: SECURITY_SCOPE_ANCHOR_BATCH_SIZE
-              value: {{ .Values.app.security.scopeAnchorBatchSize | quote }}
             {{- end }}
             # Upload pipeline (archive ingestion)
             {{- if .Values.app.uploadIngestion.featureBatchMaxBytes }}

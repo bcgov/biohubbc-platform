@@ -54,6 +54,7 @@ describe('paths/administrative/policies/index', () => {
           name: 'Test Policy',
           description: 'Test description',
           status: 'approved' as const,
+          data_request_id: null,
           expressions: [],
           statements: []
         }
@@ -152,6 +153,7 @@ describe('paths/administrative/policies/index', () => {
             name: 'Alpha Policy',
             description: null,
             status: 'approved' as const,
+            data_request_id: null,
             statements: [],
             expressions: []
           },
@@ -160,6 +162,7 @@ describe('paths/administrative/policies/index', () => {
             name: 'Beta Policy',
             description: null,
             status: 'approved' as const,
+            data_request_id: null,
             statements: [],
             expressions: []
           }
@@ -215,6 +218,7 @@ describe('paths/administrative/policies/index', () => {
             name: 'Zebra Policy',
             description: null,
             status: 'approved' as const,
+            data_request_id: null,
             statements: [],
             expressions: []
           },
@@ -223,6 +227,7 @@ describe('paths/administrative/policies/index', () => {
             name: 'Alpha Policy',
             description: null,
             status: 'approved' as const,
+            data_request_id: null,
             statements: [],
             expressions: []
           }

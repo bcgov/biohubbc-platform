@@ -230,6 +230,7 @@ const baseTicket: ITicketExtended = {
       team_id: '33333333-3333-3333-3333-333333333333',
       requested_by: 1,
       ticket_id: '11111111-1111-1111-1111-111111111111',
+      download_id: 'download-1',
       policy_id: '44444444-4444-4444-4444-444444444444',
       status: PolicyStatus.REQUESTED,
       create_date: '2026-02-24T10:00:00.000Z'

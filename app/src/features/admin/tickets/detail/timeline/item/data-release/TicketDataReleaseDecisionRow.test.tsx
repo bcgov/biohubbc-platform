@@ -15,6 +15,8 @@ const downloadVersion: TicketDownloadVersion = {
 };
 
 const baseProps = {
+  isNewestRelease: true,
+  hasDataRequestOnTicket: true,
   onApprove: vi.fn(),
   onDeny: vi.fn(),
   onResetDecision: vi.fn()
@@ -23,6 +25,65 @@ const baseProps = {
 describe('TicketDataReleaseDecisionRow', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it.each(['pending', 'processing', 'failed'] as const)(
+    'disables Approve and keeps Deny for a release whose build is %s',
+    async (status) => {
+      const user = userEvent.setup();
+      render(<TicketDataReleaseDecisionRow {...baseProps} downloadVersion={{ ...downloadVersion, status }} />);
+
+      expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
+      await user.click(screen.getByRole('button', { name: 'Deny' }));
+      expect(baseProps.onDeny).toHaveBeenCalledTimes(1);
+      expect(baseProps.onApprove).not.toHaveBeenCalled();
+    }
+  );
+
+  it('tells the admin how to recover a release whose build failed, and nothing for one still building', () => {
+    const { rerender } = render(
+      <TicketDataReleaseDecisionRow {...baseProps} downloadVersion={{ ...downloadVersion, status: 'failed' }} />
+    );
+    expect(
+      screen.getByText(
+        'Build failed. Reset the data request to Reviewed and approve it again. Deny this release to close the ticket.'
+      )
+    ).toBeVisible();
+
+    rerender(
+      <TicketDataReleaseDecisionRow {...baseProps} downloadVersion={{ ...downloadVersion, status: 'processing' }} />
+    );
+    expect(screen.queryByText(/Build failed/)).not.toBeInTheDocument();
+  });
+
+  it('tells the admin the next scheduled run replaces a failed release whose ticket has no data request', () => {
+    render(
+      <TicketDataReleaseDecisionRow
+        {...baseProps}
+        hasDataRequestOnTicket={false}
+        downloadVersion={{ ...downloadVersion, status: 'failed' }}
+      />
+    );
+
+    expect(
+      screen.getByText(
+        'Build failed. The next scheduled run, if any, will create a new release on its own ticket. Deny this release to close the ticket.'
+      )
+    ).toBeVisible();
+    expect(screen.queryByText(/Reset the data request/)).not.toBeInTheDocument();
+  });
+
+  it('says only to deny a failed release that a newer release has replaced', () => {
+    render(
+      <TicketDataReleaseDecisionRow
+        {...baseProps}
+        isNewestRelease={false}
+        downloadVersion={{ ...downloadVersion, status: 'failed' }}
+      />
+    );
+
+    expect(screen.getByText('Build failed. Deny this release to close the ticket.')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
   });
 
   it('offers Approve and Deny for a pending release and reports which was selected', async () => {
@@ -40,7 +101,8 @@ describe('TicketDataReleaseDecisionRow', () => {
 
   it.each([
     ['approved', 'Approved', 'MuiButton-colorSuccess'],
-    ['denied', 'Denied', 'MuiButton-colorError']
+    ['denied', 'Denied', 'MuiButton-colorError'],
+    ['revoked', 'Revoked', 'MuiButton-colorError']
   ] as const)('shows a %s release as one button that resets the decision', async (decision, label, colorClass) => {
     const user = userEvent.setup();
     const decided = { ...downloadVersion, decision };

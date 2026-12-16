@@ -211,7 +211,7 @@ export class GalleryDownloadRepository extends BaseRepository {
    * succeeded. The `LATERAL` subquery resolves the latest active version first;
    * the status filter then judges that one row on the outside (`dv.status`), so a
    * pushed-down filter can never resurrect an older ready version. "Latest" is the latest
-   * approved version: a newer pending or denied version is not the one a visitor can open, so
+   * approved version: a newer pending, denied or revoked version is not the one a visitor can open, so
    * the tile describes the approved one.
    *
    * Both the membership row (`gd`) and the download row (`d`) are filtered to

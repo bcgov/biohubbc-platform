@@ -2,20 +2,6 @@ import { IFeatureProperty } from './useFeaturePropertiesApi.interface';
 import { ExpressionTreeExpression } from './expression.interface';
 import { ApiCursorResponseParams, ApiPaginationResponseParams } from 'types/pagination';
 
-export interface IgcNotifyGenericMessage {
-  subject: string;
-  header: string;
-  body1: string;
-  body2: string;
-  footer: string;
-}
-
-export interface IgcNotifyRecipient {
-  emailAddress: string;
-  phoneNumber: string;
-  userId: number;
-}
-
 export interface IGetRoles {
   system_role_id: number;
   name: string;

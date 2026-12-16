@@ -4,7 +4,7 @@ import { DialogContext, IDialogContext, defaultSnackbarProps } from 'contexts/di
 import { AdminPolicyContextProvider } from 'contexts/policyContext';
 import { useApi } from 'hooks/useApi';
 import { ExpressionTreeExpression } from 'interfaces/expression.interface';
-import { IPolicy, IPolicyExpression, PolicyStatus } from 'interfaces/usePoliciesApi.interface';
+import { IPolicy, IPolicyDetail, IPolicyExpression, PolicyStatus } from 'interfaces/usePoliciesApi.interface';
 import { ITeamPolicyDetails } from 'interfaces/useTeamPoliciesApi.interface';
 import { ReactNode } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
@@ -132,11 +132,12 @@ const expression: ExpressionTreeExpression = {
   ]
 };
 
-const policy: IPolicy = {
+const policy: IPolicyDetail = {
   policy_id: 'policy-1',
   name: 'Sensitive Wildlife Policy',
   description: 'Policy description',
   status: PolicyStatus.APPROVED,
+  data_request_id: null,
   expressions: [
     {
       policy_expression_id: 'policy-expression-1',
@@ -420,6 +421,21 @@ describe('PolicyDetailPage', () => {
       expect(updatePolicyStatus).toHaveBeenCalledWith('policy-1', { status: PolicyStatus.DENIED });
     });
     expect(getByRole('button', { name: 'Denied' })).toBeVisible();
+  });
+
+  it("offers no status control, in the header or the Edit dialog, for a data request's policy", async () => {
+    getPolicy.mockResolvedValue({ ...policy, data_request_id: 'request-1' });
+    const user = userEvent.setup();
+    const { findByTestId, findByRole, getByRole, queryByTestId } = renderPage();
+
+    expect(await findByTestId('policy-status-chip')).toHaveTextContent('Approved');
+    expect(queryByTestId('policy-status-dropdown')).not.toBeInTheDocument();
+
+    await user.click(getByRole('button', { name: 'Edit' }));
+
+    expect(await findByRole('combobox', { name: /Status/ })).toBeDisabled();
+    expect(getByRole('textbox', { name: /Policy Name/ })).toBeEnabled();
+    expect(updatePolicyStatus).not.toHaveBeenCalled();
   });
 
   it("drops the policy's cached listings once its status is saved: the policy and assignment tables and ticket timelines", async () => {

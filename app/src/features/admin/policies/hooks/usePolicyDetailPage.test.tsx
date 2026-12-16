@@ -1,4 +1,4 @@
-import { IPolicy, PolicyStatus } from 'interfaces/usePoliciesApi.interface';
+import { IPolicyDetail, PolicyStatus } from 'interfaces/usePoliciesApi.interface';
 import { createTestQueryClient } from 'test-helpers/query-client';
 import { act, renderHook, waitFor } from 'test-helpers/test-utils';
 import { policyQueryKeys } from 'utils/query-keys/policy-query-keys';
@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   policyId: 'policy',
   read: vi.fn(),
   status: vi.fn(),
+  update: vi.fn(),
   statement: vi.fn(),
   expressions: vi.fn(),
   snackbar: vi.fn()
@@ -17,6 +18,7 @@ vi.mock('hooks/useApi', () => ({
     policies: {
       getPolicy: mocks.read,
       updatePolicyStatus: mocks.status,
+      updatePolicy: mocks.update,
       createPolicyStatement: mocks.statement,
       getPolicyExpressions: mocks.expressions
     }
@@ -27,11 +29,12 @@ vi.mock('hooks/useContext', () => ({
   usePolicyContext: () => ({ policyId: mocks.policyId, policyQueryKey: policyQueryKeys.detail(mocks.policyId) })
 }));
 
-const original: IPolicy = {
+const original: IPolicyDetail = {
   policy_id: 'policy',
   name: 'Policy',
   description: null,
   status: PolicyStatus.REQUESTED,
+  data_request_id: null,
   statements: [],
   expressions: []
 };
@@ -81,6 +84,29 @@ describe('usePolicyDetailPage', () => {
     }
   );
 
+  it.each([
+    ['a data request’s policy without its locked status', 'request', undefined],
+    ['any other policy with its status', null, PolicyStatus.REQUESTED]
+  ] as const)('saves the details of %s', async (_title, dataRequestId, sentStatus) => {
+    const queryClient = createTestQueryClient();
+    const policy = { ...original, data_request_id: dataRequestId };
+    mocks.read.mockResolvedValue(policy);
+    mocks.update.mockResolvedValue(policy);
+
+    const { result } = renderHook(() => usePolicyDetailPage(), { queryClient });
+    await waitFor(() => expect(result.current.policy).toEqual(policy));
+
+    act(() => result.current.handleSavePolicyDetails({ name: 'Renamed', description: '', status: policy.status }));
+
+    await waitFor(() =>
+      expect(mocks.update).toHaveBeenCalledWith('policy', {
+        name: 'Renamed',
+        description: undefined,
+        status: sentStatus
+      })
+    );
+  });
+
   it('invalidates the original policy after navigation without changing the newly opened policy', async () => {
     const queryClient = createTestQueryClient();
     const originalKey = policyQueryKeys.detail('policy');
@@ -88,9 +114,9 @@ describe('usePolicyDetailPage', () => {
     const otherPolicy = { ...original, policy_id: 'other-policy' };
     queryClient.setQueryData(originalKey, original);
     queryClient.setQueryData(otherKey, otherPolicy);
-    let finish!: (value: IPolicy) => void;
+    let finish!: (value: IPolicyDetail) => void;
     mocks.status.mockReturnValue(
-      new Promise<IPolicy>((resolve) => {
+      new Promise<IPolicyDetail>((resolve) => {
         finish = resolve;
       })
     );
@@ -118,13 +144,13 @@ describe('usePolicyDetailPage', () => {
         submission_feature_urn: 'urn:*:*:*',
         policy_expression_id: null
       };
-      const saved: IPolicy = { ...original };
+      const saved: IPolicyDetail = { ...original };
       if (operation === 'status') {
         saved.status = PolicyStatus.APPROVED;
       } else {
         saved.statements = [statement];
       }
-      let finishRead!: (policy: IPolicy) => void;
+      let finishRead!: (policy: IPolicyDetail) => void;
       mocks.read
         .mockReturnValueOnce(
           new Promise((resolve) => {

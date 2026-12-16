@@ -16,16 +16,17 @@ import SQL from 'sql-template-strings';
 import { defaultPoolConfig, getAPIUserDBConnection, IDBConnection, initDBPool } from '../../database/db';
 import { DownloadSource } from '../../models/download';
 import { DownloadStatusEnum } from '../../models/download-status';
+import { ActivePolicyStatementWithExpression } from '../../repositories/authorization/policy-statement-repository';
 import { SecurityScopeRepository } from '../../repositories/authorization/security-scope-repository';
 import { DownloadRepository } from '../../repositories/download/download-repository';
 import { DownloadVersionRepository } from '../../repositories/download/download-version-repository';
 import { buildBroadFeatureTypeSubquery } from '../../repositories/expression-evaluation';
 import { DownloadPipelineService } from '../../services/download/download-pipeline-service';
-import { EffectiveDownloadStatement } from '../../services/download/download-pipeline-service.interface';
 import { DownloadPolicyService } from '../../services/download/download-policy-service';
 import { DownloadService } from '../../services/download/download-service';
 import { ObjectStorageService } from '../../services/object-storage/object-storage-service';
 import { SubmissionFeatureClosureService } from '../../services/submission-feature-closure-service';
+import { TicketService } from '../../services/ticket-service';
 import { CsvPropertyDefinition } from '../../utils/csv-utils';
 import { createTestUpload } from '../helpers/test-feature-property-helpers';
 import { createPolicy, createPolicyStatement, secureFeature, setupFullAccess } from '../helpers/test-rbac-helpers';
@@ -208,7 +209,7 @@ describe('Download version feature set (integration)', function () {
       downloadId: string;
       downloadVersionId: string;
       source: DownloadSource;
-      statements: EffectiveDownloadStatement[];
+      statements: ActivePolicyStatementWithExpression[];
       schemaLookup: Map<string, CsvPropertyDefinition[]>;
       /** The two feature types created for this test; the download's policy covers only these. */
       featureTypeNames: string[];
@@ -547,6 +548,36 @@ describe('Download version feature set (integration)', function () {
 
       const stored = await readStoredSet(fixture.downloadVersionId);
       expect(stored.ids, 'rb_to_array(feature_ids)').to.eql(written);
+    });
+
+    it('a ticketed version of a download with no data request is stored filtered: the ungranted secured feature is absent', async () => {
+      // A scheduled run of a self-serve download puts its version on a ticket. The store decides the
+      // filter from findDataRequestReleaseGrant, and a ticket alone does not make a data request release.
+      const fixture = await createFixture();
+      sinon
+        .stub(DownloadService.dependencies, 'publishProcessDownloadJob')
+        .resolves({ status: 'published', jobId: 'stub-job-id' });
+      const ticket = await new TicketService(connection).createTicket({
+        subject: `Feature set test ${randomUUID().slice(0, 8)}`,
+        description: null,
+        priority: 'medium'
+      });
+      const version = await downloadService.rerunDownload(fixture.downloadId, ticket.ticket_id, 'pending');
+
+      const versionTicket = await connection.sql(SQL`
+        SELECT ticket_id FROM download_version WHERE download_version_id = ${version.download_version_id};
+      `);
+      expect(versionTicket.rows[0].ticket_id, 'the version is on the ticket').to.equal(ticket.ticket_id);
+
+      await pipelineService.storeDownloadVersionFeatureSet({
+        downloadVersionId: version.download_version_id,
+        source: fixture.source,
+        statements: fixture.statements
+      });
+
+      const stored = await readStoredSet(version.download_version_id);
+      expect(stored.ids, 'the stored set of the ticketed version').to.eql(expectedIds(fixture));
+      expect(stored.ids, 'the ungranted secured feature').to.not.include(fixture.securedNotGrantedId);
     });
 
     it('AC2 a second storeDownloadVersionFeatureSet call, after another feature becomes selectable, leaves the set unchanged and returns the same number', async () => {

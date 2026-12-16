@@ -25,7 +25,9 @@ describe('administrative/data-requests', () => {
       requested_by: 1,
       requested_by_name: 'Test User',
       ticket_id: 'd4e5f6a7-b8c9-0123-def0-234567890123',
-      policy_id: 'f5f6a7b8-c9d0-1234-efab-345678901234'
+      download_id: 'e5f6a7b8-c9d0-1234-efab-345678901234',
+      policy_id: 'f5f6a7b8-c9d0-1234-efab-345678901234',
+      latest_download_version_id: null
     }
   ];
 
