@@ -24,16 +24,14 @@ export interface ScopeFeatureBitmapSqlOptions {
  * A scope's bitmap holds its anchors, the topmost current features that match its URN and are effectively secured,
  * and every available (current, closure-built) descendant of those anchors, of any feature type. The anchor rules
  * mirror `SecurityScopeRepository.buildScopeFeatureIdsQuery` in the api; they are kept here because the database
- * package cannot import api code, and migrations and seeds share this one copy.
+ * package cannot import api code. Seed 10 runs this text, and the SQL parity integration test holds it to the api's
+ * rule.
  *
- * Migration 20261203130100 runs this text, so editing it changes what that migration does on a fresh database
- * while every deployed database keeps the bitmaps it built. Change the rule with a new migration that rebuilds the
- * bitmaps, and keep this text in step with it.
+ * Migration 20261203130100 backfilled the column with its own copy of these statements, as they stood when it ran.
+ * A change to the rule takes a new migration that rebuilds the bitmaps, and the same change here.
  *
  * Only scopes with an active allow statement of an active approved policy are written; such a scope that covers no
  * feature gets an empty bitmap. Updating `feature_ids` alone fires no trigger.
- *
- * The text is indented for interpolation at four spaces inside a migration's `knex.raw` template.
  *
  * @param {ScopeFeatureBitmapTarget} target The scopes the statement updates.
  * @param {ScopeFeatureBitmapSqlOptions} [options={}] Further narrowing of the scopes the statement updates.

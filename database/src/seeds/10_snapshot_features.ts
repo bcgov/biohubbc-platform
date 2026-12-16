@@ -746,7 +746,7 @@ async function insertSecurity(
  * The migration that added the column backfilled it before any seed ran, when these scopes did not exist,
  * and no job runs during seeding, so without this step the seeded team grants would return nothing.
  *
- * The statements are the migration's (see {@link buildScopeFeatureBitmapUpdateSql}): a bitmap holds the
+ * The statements are that migration's backfill (see {@link buildScopeFeatureBitmapUpdateSql}): a bitmap holds the
  * topmost current, effectively secured features that match the scope's URN and their available closure
  * descendants. Only a scope with an active allow statement of an active approved policy is written; one
  * that grants nothing gets an empty bitmap and every other scope stays NULL. A scope that already holds a

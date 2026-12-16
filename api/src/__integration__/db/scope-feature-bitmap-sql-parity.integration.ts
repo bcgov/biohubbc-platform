@@ -2,8 +2,8 @@
 //
 // - The api builds a scope's bitmap through SecurityScopeRepository.updateSecurityScopeFeatureIdsForSubmissions,
 //   which the bitmap job runs one keyset batch of submissions at a time.
-// - Migrations and seeds build it with one UPDATE per kind of scope, from buildScopeFeatureBitmapUpdateSql in the
-//   database package, which cannot import api code.
+// - Seed 10 builds it with one UPDATE per kind of scope, from buildScopeFeatureBitmapUpdateSql in the database
+//   package, which cannot import api code.
 //
 // Each case builds the same fixture both ways and asserts identical bitmaps, plus the bitmap the case expects, so a
 // fixture that stops reaching its branch fails rather than comparing two empty results.
