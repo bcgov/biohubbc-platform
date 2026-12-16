@@ -25,7 +25,6 @@ import { PolicyExpressionService } from './access-policy/policy-expression-servi
 import { PolicyService } from './access-policy/policy-service';
 import { PolicyStatementService } from './access-policy/policy-statement-service';
 import { TeamMemberService } from './access-policy/team-member-service';
-import { TeamPolicyService } from './access-policy/team-policy-service';
 import { TeamService } from './access-policy/team-service';
 import { CodeService } from './code-service';
 import { DBService } from './db-service';
@@ -46,7 +45,6 @@ export class DataRequestService extends DBService {
   dataRequestRepository: DataRequestRepository;
   policyService: PolicyService;
   teamService: TeamService;
-  teamPolicyService: TeamPolicyService;
   teamMemberService: TeamMemberService;
   expressionTreeService: ExpressionTreeService;
   policyStatementService: PolicyStatementService;
@@ -67,7 +65,6 @@ export class DataRequestService extends DBService {
     this.dataRequestRepository = new DataRequestRepository(connection);
     this.policyService = new PolicyService(connection);
     this.teamService = new TeamService(connection);
-    this.teamPolicyService = new TeamPolicyService(connection);
     this.teamMemberService = new TeamMemberService(connection);
     this.expressionTreeService = new ExpressionTreeService(connection);
     this.policyStatementService = new PolicyStatementService(connection);
@@ -145,11 +142,8 @@ export class DataRequestService extends DBService {
   }
 
   /**
-   * Get the recipients of a data request: the members of its requesting team and of every team its policy is assigned
-   * to, each user once. These are the users who receive access when the request is approved.
-   *
-   * A request's policy is assigned to a team only for requests created before requests were fulfilled through
-   * downloads.
+   * Get the recipients of a data request: the members of its requesting team. These are the users who receive access
+   * when the request is approved.
    *
    * @param {string} dataRequestId - Data request UUID.
    * @return {Promise<DataRequestRecipient[]>} The recipients, ordered by name.
@@ -158,27 +152,14 @@ export class DataRequestService extends DBService {
    */
   async getDataRequestRecipients(dataRequestId: string): Promise<DataRequestRecipient[]> {
     const dataRequest = await this.dataRequestRepository.getDataRequestById(dataRequestId);
-    const teamIds = await this.getRecipientTeamIds(dataRequest);
+    const teamMembers = await this.teamMemberService.getTeamMembersWithUsers(dataRequest.team_id);
 
-    // A user who belongs to several of the teams is one recipient.
-    const recipientsBySystemUserId = new Map<number, DataRequestRecipient>();
-
-    const teamsMembers = await Promise.all(
-      teamIds.map((teamId) => this.teamMemberService.getTeamMembersWithUsers(teamId))
-    );
-
-    for (const teamMembers of teamsMembers) {
-      for (const teamMember of teamMembers) {
-        recipientsBySystemUserId.set(teamMember.system_user_id, {
-          system_user_id: teamMember.system_user_id,
-          user_identifier: teamMember.user_identifier,
-          display_name: teamMember.display_name,
-          email: teamMember.email
-        });
-      }
-    }
-
-    const recipients = Array.from(recipientsBySystemUserId.values());
+    const recipients: DataRequestRecipient[] = teamMembers.map((teamMember) => ({
+      system_user_id: teamMember.system_user_id,
+      user_identifier: teamMember.user_identifier,
+      display_name: teamMember.display_name,
+      email: teamMember.email
+    }));
 
     return recipients.sort((a, b) =>
       (a.display_name ?? a.user_identifier).localeCompare(b.display_name ?? b.user_identifier)
@@ -186,9 +167,8 @@ export class DataRequestService extends DBService {
   }
 
   /**
-   * Remove a recipient from a data request by ending their membership of its requesting team and of every team the
-   * request's policy is assigned to, so they no longer receive access through the request. Removing a user who is not
-   * a recipient does nothing.
+   * Remove a recipient from a data request by ending their membership of its requesting team, so they no longer
+   * receive access through the request. Removing a user who is not a recipient does nothing.
    *
    * @param {string} dataRequestId - Data request UUID.
    * @param {number} systemUserId - System user ID of the recipient to remove.
@@ -198,16 +178,11 @@ export class DataRequestService extends DBService {
    */
   async deleteDataRequestRecipient(dataRequestId: string, systemUserId: number): Promise<void> {
     const dataRequest = await this.dataRequestRepository.getDataRequestById(dataRequestId);
-    const teamIds = await this.getRecipientTeamIds(dataRequest);
 
-    await Promise.all(
-      teamIds.map((teamId) =>
-        this.teamMemberService.deleteTeamMemberByUser({
-          team_id: teamId,
-          system_user_id: systemUserId
-        })
-      )
-    );
+    await this.teamMemberService.deleteTeamMemberByUser({
+      team_id: dataRequest.team_id,
+      system_user_id: systemUserId
+    });
   }
 
   /**
@@ -456,10 +431,9 @@ export class DataRequestService extends DBService {
    * refused, so a page that is out of date cannot show a request as approved with no release, or
    * overturn another administrator's denial. Approving an approved request changes nothing.
    *
-   * Approving grants nothing in search: nothing links a request's policy to a team. A request
-   * approved before requests were fulfilled through downloads still has such a link and the search
-   * grant it gave. When it leaves `approved` the grant is withdrawn and the link is ended, so a
-   * later approval finds no linked team.
+   * Approving grants nothing in search: nothing links a request's policy to a team. TeamPolicyService
+   * refuses creating such a link (PolicyOwnershipService), and migration
+   * 20261211120000_revoke_data_request_search_access ended the ones made before it did.
    *
    * The move that stages a release is refused while the policy has a deny statement or no allow
    * statement, before anything is written: a release applies allow statements only, each by its
@@ -491,10 +465,6 @@ export class DataRequestService extends DBService {
 
     await this.policyService.updatePolicyStatus(dataRequest.policy_id, status);
 
-    if (current.status === 'approved' && status !== 'approved') {
-      await this.endPolicyTeamLinks(dataRequest.policy_id);
-    }
-
     if (status === 'denied') {
       await this.downloadScheduleService.lockActiveSchedule(dataRequest.download_id);
       await this.downloadService.withdrawDownloadVersions(dataRequest.download_id);
@@ -516,8 +486,6 @@ export class DataRequestService extends DBService {
    * finds the download or any version of it, and no decision is accepted for them afterwards.
    * The download's schedule, if it has one, is ended, so no further version is built.
    * The download's team link is left: a download with no team is readable by its link alone.
-   * Deleting the policy through `PolicyService` also rebuilds the search grants of any team the
-   * policy is still linked to (requests created before requests were fulfilled through downloads).
    *
    * The policy row is locked before anything is withdrawn, as an approval staging a release locks
    * it: an approval in flight commits its version before the withdrawal runs, and one that comes
@@ -565,21 +533,6 @@ export class DataRequestService extends DBService {
     }
 
     return excerpt ? `Data Request - ${excerpt}` : 'Data Request';
-  }
-
-  /**
-   * Get the teams whose members are a data request's recipients: its requesting team, and every team its policy is
-   * assigned to, each team once.
-   *
-   * @private
-   * @param {DataRequest} dataRequest - The data request.
-   * @return {Promise<string[]>} The team identifiers.
-   * @memberof DataRequestService
-   */
-  private async getRecipientTeamIds(dataRequest: DataRequest): Promise<string[]> {
-    const policyTeams = await this.teamPolicyService.getTeamsByPolicyId(dataRequest.policy_id);
-
-    return [...new Set([dataRequest.team_id, ...policyTeams.map((policyTeam) => policyTeam.team_id)])];
   }
 
   /**
@@ -648,28 +601,6 @@ export class DataRequestService extends DBService {
         "This request's policy has no allow statement, so its data release would be empty. Add a statement for each requested feature type before approving.",
         ['DataRequestService->assertPolicyStatementsApplyToRelease', { policyId }]
       );
-    }
-  }
-
-  /**
-   * End every active link between a policy and a team, so a later approval of the policy grants no
-   * team search access.
-   *
-   * Called after the policy has left `approved`, when its status change has already withdrawn the
-   * grants of the linked teams. Each team's grants are rebuilt again as its link is ended, from the
-   * policies it is still linked to.
-   *
-   * @private
-   * @param {string} policyId - Policy UUID.
-   * @return {Promise<void>}
-   * @memberof DataRequestService
-   */
-  private async endPolicyTeamLinks(policyId: string): Promise<void> {
-    const teamPolicies = await this.teamPolicyService.getTeamsByPolicyId(policyId);
-
-    // One at a time: each delete rebuilds a team's grants on the request's connection.
-    for (const teamPolicy of teamPolicies) {
-      await this.teamPolicyService.deleteTeamPolicy(teamPolicy.team_policy_id);
     }
   }
 

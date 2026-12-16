@@ -23,7 +23,7 @@ interface AdminDataRequestRecipientsProps {
 
 /**
  * Recipients tab of the administrative data request page: the users who receive access when the request is approved,
- * which are the members of the team the request's policy is assigned to. System administrators can remove a
+ * which are the members of its requesting team. System administrators can remove a
  * recipient, which ends that user's membership of the team.
  *
  * @param {AdminDataRequestRecipientsProps} props The data request.

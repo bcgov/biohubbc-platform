@@ -125,7 +125,7 @@ export const useDataRequestApi = (axios: AxiosInstance) => {
   };
 
   /**
-   * Gets the recipients of a data request: the members of the team its policy is assigned to, for administrators.
+   * Gets the recipients of a data request: the members of its requesting team, for administrators.
    *
    * @param {string} dataRequestId
    * @param {Pick<AxiosRequestConfig, 'signal'>} [options] Request cancellation.
@@ -144,7 +144,7 @@ export const useDataRequestApi = (axios: AxiosInstance) => {
   };
 
   /**
-   * Removes a recipient from a data request by ending their membership of the team its policy is assigned to.
+   * Removes a recipient from a data request by ending their membership of its requesting team.
    *
    * @param {string} dataRequestId
    * @param {number} systemUserId System user ID of the recipient to remove.
