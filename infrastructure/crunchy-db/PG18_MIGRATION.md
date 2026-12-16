@@ -72,9 +72,10 @@ The Crunchy image has no `roaringbitmap`, so the clusters run an image built fro
    oc exec $(primary $OLD) -c database -- psql -d $OLD -Atc "SELECT pg_size_pretty(pg_database_size(current_database()))"
    oc get resourcequota,pvc
    ```
-   The new cluster requests 5Gi volumes (`values-$ENV.yaml`): one in DEV, two in TEST and PROD. The namespace
-   quota is 32Gi. In DEV, confirm 5Gi is free; in TEST and PROD, confirm 10Gi will be free once step A5 has
-   released one of the old cluster's volumes. Raise the request before step A6 if the database is over 2Gi.
+   The new cluster's volumes are set in `values-$ENV.yaml`: one 5Gi volume in DEV, two of 5Gi in TEST and two
+   of 10Gi in PROD, where the database is about 5GB. The namespace quota is 32Gi. In DEV, confirm 5Gi is free; in
+   TEST and PROD, confirm both new volumes will fit once step A5 has released one of the old cluster's volumes.
+   Raise the request before step A6 if the database is over 2Gi in DEV or TEST, or over 6Gi in PROD.
 2. **Old cluster health and access.** `oc exec $(primary $OLD) -c database -- patronictl list` shows a running
    leader and streaming replicas. The migration copies access exactly, gaps included, so check that
    `biohub_api` can use every table it should before copying it. This returns no rows apart from `migration`,
