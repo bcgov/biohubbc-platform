@@ -8,7 +8,7 @@
 // security-scope-search.integration.ts — here we only prove the seed hooked it up.
 //
 // No writes occur; the per-test rollback is for connection hygiene only. There is no
-// mocking — the read path does not publish anchor-compute jobs.
+// mocking — the read path does not publish queue jobs.
 //
 // Run: make test-db
 // Requires: make web (seeds 07 + 10 — the Telemetry Team grant + the Boreal Moose snapshot)

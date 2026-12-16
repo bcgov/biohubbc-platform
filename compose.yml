@@ -130,6 +130,9 @@ services:
     volumes:
       - ./api:/opt/app-root/src
       - /opt/app-root/src/node_modules # prevents local node_modules overriding container node_modules
+      # The database package's SQL builders, at the same path relative to the api source as in the repo, so the
+      # integration tests that compare them with the api's own queries import them the same way here and on the host.
+      - ./database/src/utils:/opt/app-root/database/src/utils:ro
       # Private signing key ONLY; the gateway mounts the separate public-key volume instead.
       - martin_keys_private:/var/martin-keys/private:ro
     networks:
@@ -198,8 +201,6 @@ services:
       - INGESTION_CONTRIBUTOR_CODE_BATCH_SIZE=${INGESTION_CONTRIBUTOR_CODE_BATCH_SIZE}
       - INGESTION_MEDIA_BATCH_FILES=${INGESTION_MEDIA_BATCH_FILES}
       - INGESTION_MEDIA_BATCH_BYTES=${INGESTION_MEDIA_BATCH_BYTES}
-      # Security scope
-      - SECURITY_SCOPE_ANCHOR_BATCH_SIZE=${SECURITY_SCOPE_ANCHOR_BATCH_SIZE}
       # Upload pipeline (archive ingestion)
       - UPLOAD_FEATURE_BATCH_MAX_BYTES=${UPLOAD_FEATURE_BATCH_MAX_BYTES}
       - UPLOAD_ARCHIVE_MEDIA_CONCURRENCY=${UPLOAD_ARCHIVE_MEDIA_CONCURRENCY}

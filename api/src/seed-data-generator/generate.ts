@@ -1,6 +1,6 @@
 // Run-once api-context tool that produces correct seed DB rows for a dataset tar by running the
 // REAL ingestion pipeline (ingest -> index -> closure), then secures a subset of telemetry
-// deployments and computes their security-scope anchors synchronously.
+// deployments and the study areas.
 //
 // The committed deliverable is the fixture dumped from the rows this produces, not the generator
 // itself — running it requires DB + S3 (not the queue). It is intentionally NOT wired into any
@@ -14,7 +14,6 @@ import * as tar from 'tar-stream';
 import { IDBConnection } from '../database/db';
 import { SubmissionUploadReviewScope, SubmissionUploadReviewStatus } from '../models/submission-upload-review';
 import { withConnection } from '../queue/with-connection';
-import { SecurityScopeRepository } from '../repositories/authorization/security-scope-repository';
 import { SubmissionFeaturePropertyIngestionService } from '../services/ingestion/submission-feature-property-ingestion-service';
 import { SubmissionIngestionService } from '../services/ingestion/submission-ingestion-service';
 import { BucketType, ObjectStorageService } from '../services/object-storage/object-storage-service';
@@ -157,7 +156,7 @@ function assertRuleRow(rows: SecurityRuleIdRow[], ruleName: string): number {
 }
 
 /**
- * Run the full generator: stage tar -> seed FK chain -> ingest -> index -> closure -> secure -> anchors.
+ * Run the full generator: stage tar -> seed FK chain -> ingest -> index -> closure -> secure.
  *
  * Each database step runs in its own short transaction (`withConnection`) so connection hold time is
  * bounded and the steps that the reused services already commit internally are not nested inside a
@@ -226,7 +225,7 @@ export async function generateSnapshot(options: GenerateSnapshotOptions): Promis
   // Step 7: Publish the ingested features by setting record_effective_date — the real pipeline does this
   // when an upload's review is approved (feature reconciliation). Until record_effective_date is set, a
   // feature is excluded by every `record_effective_date <= now()` filter: it is invisible to search AND
-  // cannot be effectively secured, so no scope anchors are computed for it. The snapshot is a single
+  // cannot be effectively secured, so no scope grants it. The snapshot is a single
   // trusted upload per submission, so its features are published directly here. This runs after the
   // closure exists and before securing, so the secured features are already effective when securing
   // evaluates them.
@@ -241,11 +240,11 @@ export async function generateSnapshot(options: GenerateSnapshotOptions): Promis
   );
   defaultLog.info({ label: 'generateSnapshot', message: 'features effective', submissionId: chain.submissionId });
 
-  // Step 8: Secure the demo deployment subset, then compute anchors synchronously.
+  // Step 8: Secure the demo deployment subset and the study areas.
   // Securing only happens when the caller asks for it (the sampler run omits it); the Moose run
   // passes the default identifiers, or its own override.
   if (options.secureDeploymentIdentifiers !== undefined) {
-    await secureDeploymentsAndComputeAnchors(
+    await secureDeploymentsAndStudyAreas(
       chain.submissionId,
       chain.submissionUploadId,
       options.secureDeploymentIdentifiers
@@ -595,18 +594,18 @@ async function createSnapshotTicket(
 }
 
 /**
- * Secure the demo deployment subset and compute their security-scope anchors synchronously.
+ * Secure the demo deployment subset and the submission's study areas.
  *
- * Seed assignments use the upload security-review workflow, and anchors are computed
- * synchronously because run-once mode has no worker draining queued computation jobs.
- * Telemetry inherits security from its secured deployment through closure ancestry.
+ * Seed assignments use the upload security-review workflow. Telemetry inherits security from its
+ * secured deployment through closure ancestry. Scope bitmaps are not built here: the replay seed
+ * builds them from the scope URNs.
  *
  * @param {number} submissionId The submission whose deployments are secured.
  * @param {string} submissionUploadId Upload whose features are secured.
  * @param {string[]} identifiers The animal_identifier values of the deployments to secure.
  * @returns {Promise<void>}
  */
-async function secureDeploymentsAndComputeAnchors(
+async function secureDeploymentsAndStudyAreas(
   submissionId: number,
   submissionUploadId: string,
   identifiers: string[]
@@ -647,8 +646,6 @@ async function secureDeploymentsAndComputeAnchors(
         );
       }
     }
-
-    await computeAnchorsForSubmission(connection, submissionId);
   });
 }
 
@@ -796,36 +793,4 @@ async function logDeploymentTelemetryCounts(
     securedDeploymentCount: securedFeatureIds.length,
     securedTelemetryTotal
   });
-}
-
-/**
- * Compute security-scope anchors synchronously for every scope matching the submission.
- *
- * Inlines the keyset-bounded batch loop (cursor by afterId, fixed LIMIT per batch) rather than
- * importing the integration-test helper — committed tooling must not depend on `__integration__`
- * code. Each scope is resolved to its URN once, then batches advance the cursor until exhausted.
- *
- * @param {IDBConnection} connection Transaction-scoped connection.
- * @param {number} submissionId The submission whose matching scopes are computed.
- * @returns {Promise<void>}
- */
-async function computeAnchorsForSubmission(connection: IDBConnection, submissionId: number): Promise<void> {
-  const scopeRepo = new SecurityScopeRepository(connection);
-  const scopes = await scopeRepo.findScopeIdsMatchingSubmission(submissionId);
-
-  for (const scope of scopes) {
-    const urn = await scopeRepo.resolveUrnForScope(scope.security_scope_id);
-    if (!urn) {
-      continue;
-    }
-
-    let afterId = 0;
-    while (true) {
-      const batch = await scopeRepo.computeAnchorBatch(scope.security_scope_id, urn, afterId, null);
-      if (!batch) {
-        break;
-      }
-      afterId = batch.pageLastId;
-    }
-  }
 }
