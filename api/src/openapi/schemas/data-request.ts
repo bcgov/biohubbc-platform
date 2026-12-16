@@ -243,7 +243,7 @@ export const CreateDataRequestRequestSchema: OpenAPIV3.SchemaObject = {
     reason: { type: 'string', description: 'Reason for the data request' },
     system_user_ids: {
       type: 'array',
-      description: 'System user ids to add to created data-request and policy-linked teams',
+      description: 'System user ids to add to the created data-request team',
       items: { type: 'integer' }
     },
     featureTypes: {
@@ -274,7 +274,7 @@ export const CreateTicketDataRequestRequestSchema: OpenAPIV3.SchemaObject = {
     reason: { type: 'string', description: 'Reason for the data request' },
     system_user_ids: {
       type: 'array',
-      description: 'Additional collaborators to add to the created data-request and policy-linked teams',
+      description: 'System user ids of the members of the created data-request team',
       items: { type: 'integer' }
     }
   }

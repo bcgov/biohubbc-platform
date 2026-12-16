@@ -1,8 +1,5 @@
 // Regression tests for SIMSBIOHUB-1215 — rules on a data request's policy.
 //
-//   - A request approved before requests were fulfilled through downloads still has a `team_policy`
-//     row. When it leaves `approved` its search grant is withdrawn for good: the row is ended, so
-//     approving it again grants nothing in search and stages a release.
 //   - A release applies allow statements only, so a data request's policy cannot hold a deny
 //     statement.
 //   - A request created before that rule can already hold a deny statement. A release would not
@@ -31,7 +28,6 @@ import { DataRequest } from '../../models/data-request';
 import { ExpressionTree } from '../../models/expression-tree';
 import { PolicyStatus } from '../../models/policy';
 import { PolicyEffect, PolicyStatement } from '../../models/policy-statement';
-import { PolicyService } from '../../services/access-policy/policy-service';
 import { PolicyStatementService } from '../../services/access-policy/policy-statement-service';
 import { SecurityScopeService } from '../../services/access-policy/security-scope-service';
 import { TeamPolicyService } from '../../services/access-policy/team-policy-service';
@@ -39,13 +35,7 @@ import { DataRequestService } from '../../services/data-request-service';
 import { DownloadService } from '../../services/download/download-service';
 import { TagRuleEvaluationService } from '../../services/tag-rule-evaluation-service';
 import { TicketService } from '../../services/ticket-service';
-import {
-  addTeamMember,
-  createPolicy,
-  createPolicyStatement,
-  createTeam,
-  createTeamPolicy
-} from '../helpers/test-rbac-helpers';
+import { createPolicy, createPolicyStatement, createTeam } from '../helpers/test-rbac-helpers';
 import { createTestFeature, createTestSubmission } from '../helpers/test-submission-helpers';
 
 describe('Data request policy rules (integration)', function () {
@@ -152,19 +142,6 @@ describe('Data request policy rules (integration)', function () {
     return result.rows.map((row) => row.download_version_id as string);
   }
 
-  /** How many search grants (`team_security_scope` rows) a team holds through a policy's statements. */
-  async function countTeamGrantsForPolicy(teamId: string, policyId: string): Promise<number> {
-    const result = await connection.sql(SQL`
-      SELECT count(DISTINCT tss.security_scope_id)::integer AS count
-      FROM team_security_scope tss
-      JOIN policy_statement ps USING (security_scope_id)
-      WHERE tss.team_id = ${teamId}
-        AND ps.policy_id = ${policyId}
-        AND ps.record_end_date IS NULL;
-    `);
-    return result.rows[0].count;
-  }
-
   /** How many active `team_policy` rows link a policy to any team. */
   async function countActiveTeamPolicies(policyId: string): Promise<number> {
     const result = await connection.sql(SQL`
@@ -189,60 +166,6 @@ describe('Data request policy rules (integration)', function () {
     expect(resolved, `${label} should reject, but it resolved`).to.equal(false);
     expect(ensureHTTPError(error).status, `${label} should answer ${status}`).to.equal(status);
   }
-
-  // ── A request approved before the migration ──────────────────────────
-
-  describe('a request approved before requests were fulfilled through downloads', () => {
-    it('loses its search grant and its team_policy row when it leaves approved, and approving it again grants nothing in search and stages one release', async () => {
-      // Features the request's allow statement selects.
-      const surveyName = `dr-rules-legacy-${randomUUID()}`;
-      const submissionId = await createTestSubmission(connection);
-      await createTestFeature(connection, submissionId, 'survey', { name: surveyName });
-
-      const dataRequest = await createRequest({
-        type: 'expression',
-        operator: 'AND',
-        clauses: [
-          {
-            type: 'predicate',
-            feature_property_id: 31,
-            blueprint_feature_type_property_id: 70,
-            operator: 'Equals',
-            value: surveyName
-          }
-        ]
-      });
-      const policyId = dataRequest.policy_id;
-
-      // The shape the migration left an approved request in: its policy linked to a second team the
-      // requester is on, and approved, so that team holds the policy's search grant. The link is
-      // inserted while the policy is `reviewed` and the policy is then approved below the request,
-      // so the real fan-out writes the grant and no release is staged.
-      const policyService = new PolicyService(connection);
-      await policyService.updatePolicyStatus(policyId, 'reviewed');
-      const legacyTeamId = await createTeam(connection, `dr-rules-legacy-team-${randomUUID().slice(0, 8)}`);
-      await addTeamMember(connection, legacyTeamId, connection.systemUserId());
-      await createTeamPolicy(connection, legacyTeamId, policyId);
-      await policyService.updatePolicyStatus(policyId, 'approved');
-
-      expect(await countTeamGrantsForPolicy(legacyTeamId, policyId), 'the legacy search grant').to.equal(1);
-      expect(await countActiveTeamPolicies(policyId), 'the legacy team_policy row').to.equal(1);
-      expect(await versionIds(dataRequest.download_id), 'a legacy approved request has no release').to.deep.equal([]);
-
-      // Leaving approved withdraws the grant for good.
-      const reset = await moveStatus(dataRequest.data_request_id, 'reviewed');
-      expect(reset.status).to.equal('reviewed');
-      expect(await countTeamGrantsForPolicy(legacyTeamId, policyId), 'the search grant after the reset').to.equal(0);
-      expect(await countActiveTeamPolicies(policyId), 'active team_policy rows after the reset').to.equal(0);
-
-      // Approving again grants nothing in search and stages a release.
-      const approved = await moveStatus(dataRequest.data_request_id, 'approved');
-      expect(approved.status).to.equal('approved');
-      expect(await countTeamGrantsForPolicy(legacyTeamId, policyId), 'the search grant after re-approval').to.equal(0);
-      expect(await countActiveTeamPolicies(policyId), 'active team_policy rows after re-approval').to.equal(0);
-      expect(await versionIds(dataRequest.download_id), 'releases staged by the re-approval').to.have.length(1);
-    });
-  });
 
   // ── Deny statements ──────────────────────────────────────────────────
 

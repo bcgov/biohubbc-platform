@@ -1,7 +1,6 @@
 // Acceptance tests for SIMSBIOHUB-1215 — the shape the migration leaves: data_request.download_id is
 // required, data_request.policy_id is dropped, each request's download carries the request's requester
-// and is linked to the requesting team through download_team, and no team_policy row stays active for a
-// request that is not approved.
+// and is linked to the requesting team through download_team.
 //
 // Read-only: the tests observe the migrated, seeded database. They check the schema and every request in
 // it, not the backfill itself: on a fresh database data_request is empty when the migration runs, and the
@@ -92,23 +91,6 @@ describe('Data request download migration (integration)', function () {
           1
         );
       }
-    });
-
-    it('AC8 — existing requests move onto downloads: no team_policy row is active for a request whose policy is not approved', async () => {
-      const response = await connection.sql(SQL`
-        SELECT data_request.data_request_id, policy.status, team_policy.team_policy_id
-        FROM data_request
-        INNER JOIN download
-          ON download.download_id = data_request.download_id
-        INNER JOIN policy
-          ON policy.policy_id = download.policy_id
-        INNER JOIN team_policy
-          ON team_policy.policy_id = policy.policy_id
-         AND team_policy.record_end_date IS NULL
-        WHERE policy.status <> 'approved';
-      `);
-
-      expect(response.rows, 'active team_policy rows of requests that are not approved').to.deep.equal([]);
     });
   });
 });
