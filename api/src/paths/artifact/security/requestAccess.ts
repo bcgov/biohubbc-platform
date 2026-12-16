@@ -1,7 +1,7 @@
 import { RequestHandler } from 'express';
 import { Operation } from 'express-openapi';
 import { getAPIUserDBConnection, getDBConnection } from '../../../database/db';
-import { GCNotifyService } from '../../../services/gcnotify-service';
+import { ArtifactAccessRequestService } from '../../../services/artifact-access-request-service';
 import { getLogger } from '../../../utils/logger';
 
 const defaultLog = getLogger('/api/artifact/security/requestAccess');
@@ -134,7 +134,7 @@ POST.apiDoc = {
 };
 
 /**
- * Publish project data to Biohub.
+ * Email a request to access secure documents to the requester and the administrators.
  *
  * @return {*}  {RequestHandler}
  */
@@ -142,24 +142,20 @@ export function requestAccess(): RequestHandler {
   return async (req, res) => {
     const connection = req.keycloak_token ? getDBConnection(req.keycloak_token) : getAPIUserDBConnection();
 
-    const resubmitData = req.body;
-
     try {
       await connection.open();
 
-      const gcNotifyService = new GCNotifyService(connection);
-
-      const response = await gcNotifyService.sendNotificationForArtifactRequestAccess(resubmitData);
+      await new ArtifactAccessRequestService(connection).sendAccessRequestEmails(req.body);
 
       await connection.commit();
 
-      return res.status(200).json(response);
+      return res.status(200).json(true);
     } catch (error) {
-      defaultLog.error({ label: 'resubmitAttachment', message: 'error', error });
+      defaultLog.error({ label: 'requestAccess', message: 'error', error });
       await connection.rollback();
       throw error;
     } finally {
-      connection.release();
+      await connection.release();
     }
   };
 }

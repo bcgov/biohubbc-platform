@@ -21,6 +21,7 @@ const dataRequest: DataRequestResponse = {
   team_id: 'team-1',
   requested_by: 42,
   ticket_id: 'ticket-1',
+  download_id: 'download-1',
   policy_id: 'policy-1',
   status: PolicyStatus.APPROVED,
   create_date: '2026-08-30T12:00:00Z'

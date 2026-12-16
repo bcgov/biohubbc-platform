@@ -23,7 +23,7 @@ export const GET: Operation = [
 ];
 
 GET.apiDoc = {
-  description: 'Get the recipients of a data request: the members of the team its policy is assigned to.',
+  description: 'Get the recipients of a data request: the members of its requesting team.',
   tags: ['data-request'],
   security: [
     {
@@ -56,7 +56,7 @@ GET.apiDoc = {
 };
 
 /**
- * Get the recipients of a data request: the members of the team its policy is assigned to.
+ * Get the recipients of a data request: the members of its requesting team.
  *
  * @returns {RequestHandler}
  */

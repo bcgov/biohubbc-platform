@@ -643,6 +643,9 @@ describe('SubmissionRepository', () => {
       expect(sql).to.not.include("'display_name', feature_types.display_name");
       expect(sql).to.include('tab_submission_feature.submission_id = submission.submission_id');
       expect(sql).to.include('NOT (');
+      // caller_grants is declared for every caller, but the anonymous filter never reads it.
+      expect(sql.match(/caller_grants/g)).to.have.length(1);
+      expect(sql).to.not.include('FROM caller_grants');
       expect(sql).to.include('current_submission_feature.successor_submission_feature_id IS NULL');
       expect(bindings[bindings.length - 1]).to.equal(1);
     });
@@ -654,8 +657,11 @@ describe('SubmissionRepository', () => {
       await submissionRepository.getSubmissionRecordBySubmissionIdWithSecurity(1, 42);
 
       const { sql, bindings } = sqlSpy.firstCall.args[0].toSQL();
+      expect(sql).to.include('WITH caller_grants AS MATERIALIZED (');
+      expect(sql.match(/rb_or_agg/g)).to.have.length(1);
+      expect(sql).to.include('(SELECT feature_ids FROM caller_grants), tab_submission_feature.submission_feature_id)');
       expect(sql).to.include('tm.system_user_id = ?');
-      expect(bindings).to.include(42);
+      expect(bindings[0]).to.equal(42);
     });
   });
 

@@ -4,7 +4,7 @@ import { getKnex } from '../../database/db';
 import { FeatureUrn } from '../../database/urn-utils.interface';
 import { ApiExecuteSQLError, ApiNotFoundError } from '../../errors/api-error';
 import { CountResult } from '../../models/count';
-import { CreatePolicy, Policy, UpdatePolicy } from '../../models/policy';
+import { CreatePolicy, Policy, PolicyDataRequest, PolicyListRecord, UpdatePolicy } from '../../models/policy';
 import { PolicyEffect } from '../../models/policy-statement';
 import { PolicyFilters } from '../../services/access-policy/policy-service.interface';
 import { ApiPaginationOptions } from '../../zod-schema/pagination';
@@ -57,10 +57,10 @@ export class PolicyRepository extends BaseRepository {
    * access: the authorization and security scope queries apply their own end-date predicates.
    *
    * @param {string} policyId - The ID of the policy to retrieve.
-   * @return {Promise<Policy>} - The policy record.
+   * @return {Promise<PolicyListRecord>} - The policy record, with the data request it belongs to, or null.
    * @memberof PolicyRepository
    */
-  async getPolicy(policyId: string): Promise<Policy> {
+  async getPolicy(policyId: string): Promise<PolicyListRecord> {
     const response = await this.getPolicies({ policyId });
 
     if (response.length === 0) {
@@ -78,6 +78,90 @@ export class PolicyRepository extends BaseRepository {
   }
 
   /**
+   * Get an active policy by ID and lock its row until the transaction ends.
+   *
+   * A status change takes this lock before it reads the current status, so two concurrent changes
+   * to one policy are applied one after the other and the second reads what the first committed.
+   * Uses `FOR NO KEY UPDATE`, the lock a status write takes anyway: it does not block inserts of
+   * rows that reference the policy (statements, expressions).
+   *
+   * @param {string} policyId - Policy UUID.
+   * @return {Promise<Policy>} The locked policy record.
+   * @throws {ApiNotFoundError} when no active policy matches the given ID.
+   * @memberof PolicyRepository
+   */
+  async getPolicyWithLock(policyId: string): Promise<Policy> {
+    const sql = SQL`
+      SELECT
+        policy_id,
+        name,
+        description,
+        status
+      FROM policy
+      WHERE policy_id = ${policyId}
+        AND record_end_date IS NULL
+      FOR NO KEY UPDATE;
+    `;
+
+    const response = await this.connection.sql(sql, Policy);
+
+    if (response.rowCount === 0) {
+      throw new ApiNotFoundError('Policy not found', ['PolicyRepository->getPolicyWithLock', { policyId }]);
+    }
+
+    return response.rows[0];
+  }
+
+  /**
+   * Find the active data request a policy belongs to. A data request owns its policy through its
+   * download, and `download.policy_id` is unique, so a policy belongs to at most one.
+   *
+   * @param {string} policyId - Policy UUID.
+   * @return {Promise<PolicyDataRequest | null>} The data request's identifier, or null when the
+   *   policy belongs to none.
+   * @memberof PolicyRepository
+   */
+  async findPolicyDataRequest(policyId: string): Promise<PolicyDataRequest | null> {
+    const sql = SQL`
+      SELECT
+        dr.data_request_id
+      FROM data_request dr
+      INNER JOIN download d ON d.download_id = dr.download_id
+      WHERE d.policy_id = ${policyId}
+        AND dr.record_end_date IS NULL
+        AND d.record_end_date IS NULL;
+    `;
+
+    const response = await this.connection.sql(sql, PolicyDataRequest);
+
+    return response.rows[0] ?? null;
+  }
+
+  /**
+   * Find the active data requests that own any of a list of policies, in one read.
+   *
+   * @param {string[]} policyIds - Policy UUIDs.
+   * @return {Promise<PolicyDataRequest[]>} The identifier of each data request that owns one of
+   *   the policies; empty when none does.
+   * @memberof PolicyRepository
+   */
+  async findPolicyDataRequests(policyIds: string[]): Promise<PolicyDataRequest[]> {
+    const sql = SQL`
+      SELECT
+        dr.data_request_id
+      FROM data_request dr
+      INNER JOIN download d ON d.download_id = dr.download_id
+      WHERE d.policy_id = ANY(${policyIds}::uuid[])
+        AND dr.record_end_date IS NULL
+        AND d.record_end_date IS NULL;
+    `;
+
+    const response = await this.connection.sql(sql, PolicyDataRequest);
+
+    return response.rows;
+  }
+
+  /**
    * Get policies with optional search and pagination, including policies that have ended.
    *
    * Ended policies are returned with their `record_end_date` so they can be listed. Do not use this to decide access:
@@ -85,24 +169,34 @@ export class PolicyRepository extends BaseRepository {
    *
    * @param {PolicyFilters} [filters] - Optional filter set.
    * @param {ApiPaginationOptions} [pagination] - Optional pagination options.
-   * @return {Promise<Policy[]>}
+   * @return {Promise<PolicyListRecord[]>} Each policy with the data request it belongs to, or null.
    * @memberof PolicyRepository
    */
-  async getPolicies(filters?: PolicyFilters, pagination?: ApiPaginationOptions): Promise<Policy[]> {
+  async getPolicies(filters?: PolicyFilters, pagination?: ApiPaginationOptions): Promise<PolicyListRecord[]> {
     const knex = getKnex();
     const query = this.applyFilters(knex.table('policy'), filters).select([
       'policy_id',
       'name',
       'description',
       'status',
-      'record_end_date'
+      'record_end_date',
+      // The data request that owns the policy, through its download (both unique), so the list can tell
+      // a request's policy from the rest.
+      knex.raw(`(
+        SELECT dr.data_request_id
+        FROM download d
+        INNER JOIN data_request dr ON dr.download_id = d.download_id
+        WHERE d.policy_id = policy.policy_id
+          AND d.record_end_date IS NULL
+          AND dr.record_end_date IS NULL
+      ) AS data_request_id`)
     ]);
 
     if (pagination) {
       this.applyPagination(query, pagination);
     }
 
-    const response = await this.connection.knex(query, Policy);
+    const response = await this.connection.knex(query, PolicyListRecord);
     return response.rows;
   }
 

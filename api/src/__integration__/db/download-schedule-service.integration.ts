@@ -24,11 +24,13 @@ import sinon from 'sinon';
 import SQL from 'sql-template-strings';
 import { defaultPoolConfig, getAPIUserDBConnection, IDBConnection, initDBPool } from '../../database/db';
 import { ApiExecuteSQLError } from '../../errors/api-error';
+import { DownloadVersionDecision } from '../../models/download-version';
 import { DownloadScheduleRepository } from '../../repositories/download/download-schedule-repository';
 import { DownloadVersionRepository } from '../../repositories/download/download-version-repository';
 import { DownloadPolicyService } from '../../services/download/download-policy-service';
 import { DownloadScheduleService } from '../../services/download/download-schedule-service';
 import { DownloadService } from '../../services/download/download-service';
+import { TicketService } from '../../services/ticket-service';
 
 const CRON = '0 2 * * *';
 const TIMEZONE = 'America/Vancouver';
@@ -84,7 +86,7 @@ describe('DownloadScheduleService (integration)', function () {
       format: 'parquet',
       requestedBy: connection.systemUserId()
     });
-    const version = await versionRepo.createDownloadVersion(download_id);
+    const version = await versionRepo.createDownloadVersion(download_id, null, 'approved');
     return { download_id, policy_id, download_version_id: version.download_version_id };
   }
 
@@ -152,6 +154,55 @@ describe('DownloadScheduleService (integration)', function () {
       WHERE download_id = ${downloadId};
     `);
     return response.rows[0].count;
+  }
+
+  /**
+   * Insert a download_version with an explicit create_date offset, decision and ticket. Versions
+   * made in one transaction share create_date (transaction-frozen now(), immutable on UPDATE), so
+   * "newest" is only deterministic when the offset is set at INSERT time via raw SQL.
+   */
+  async function insertVersionAt(
+    downloadId: string,
+    offset: string,
+    decision: DownloadVersionDecision,
+    ticketId: string | null
+  ): Promise<string> {
+    const result = await connection.sql(SQL`
+      INSERT INTO download_version (download_id, decision, ticket_id, create_date)
+      VALUES (${downloadId}, ${decision}, ${ticketId}, now() + ${offset}::interval)
+      RETURNING download_version_id;
+    `);
+    return result.rows[0].download_version_id;
+  }
+
+  /**
+   * Helper: the decision and ticket of every version of a download other than the given ones —
+   * the version(s) a scheduler tick created.
+   */
+  async function listVersionsExcept(
+    downloadId: string,
+    existingVersionIds: string[]
+  ): Promise<{ decision: DownloadVersionDecision; ticket_id: string | null }[]> {
+    const response = await connection.sql(SQL`
+      SELECT decision, ticket_id
+      FROM download_version
+      WHERE download_id = ${downloadId}
+        AND download_version_id <> ALL(${existingVersionIds}::uuid[]);
+    `);
+    return response.rows;
+  }
+
+  /**
+   * Helper: create a ticket to link versions to.
+   */
+  async function createTicket(): Promise<string> {
+    const ticket = await new TicketService(connection).createTicket({
+      subject: `Schedule release ${randomUUID().slice(0, 8)}`,
+      description: null,
+      priority: 'medium',
+      systemUserIds: []
+    });
+    return ticket.ticket_id;
   }
 
   /**
@@ -373,6 +424,72 @@ describe('DownloadScheduleService (integration)', function () {
       );
 
       expect(publishStub.called).to.be.false;
+    });
+
+    // Every run is independent: it takes neither the ticket nor the decision of the download's
+    // newest version. Each case puts a newer version, with a different decision or ticket, on top
+    // of the approved ticketless v1 from createPolicyDownload.
+    it('creates a pending version on a new ticket when the newest version is ticketless and approved', async () => {
+      stubPublish();
+      const ticketId = await createTicket();
+      const { download_id, download_version_id } = await createPolicyDownload();
+      const olderId = await insertVersionAt(download_id, '-1 hour', 'denied', ticketId);
+      const newestId = await insertVersionAt(download_id, '1 second', 'approved', null);
+      await seedSchedule(download_id, { due: true });
+
+      await scheduleService.runDueSchedules();
+
+      const created = await listVersionsExcept(download_id, [download_version_id, olderId, newestId]);
+      expect(created).to.have.length(1);
+      expect(created[0].decision).to.equal('pending');
+      expect(created[0].ticket_id).to.be.a('string').and.not.equal(ticketId);
+    });
+
+    it("creates a pending version on a new ticket, not the newest version's ticket, when the newest version has a ticket", async () => {
+      stubPublish();
+      const ticketId = await createTicket();
+      const { download_id, download_version_id } = await createPolicyDownload();
+      const newestId = await insertVersionAt(download_id, '1 second', 'approved', ticketId);
+      await seedSchedule(download_id, { due: true });
+
+      await scheduleService.runDueSchedules();
+
+      const created = await listVersionsExcept(download_id, [download_version_id, newestId]);
+      expect(created).to.have.length(1);
+      expect(created[0].decision).to.equal('pending');
+      expect(created[0].ticket_id).to.be.a('string').and.not.equal(ticketId);
+    });
+
+    it('creates a pending version on a new ticket when the newest version is ticketless and denied', async () => {
+      stubPublish();
+      const { download_id, download_version_id } = await createPolicyDownload();
+      const newestId = await insertVersionAt(download_id, '1 second', 'denied', null);
+      await seedSchedule(download_id, { due: true });
+
+      await scheduleService.runDueSchedules();
+
+      const created = await listVersionsExcept(download_id, [download_version_id, newestId]);
+      expect(created).to.have.length(1);
+      expect(created[0].decision).to.equal('pending');
+      expect(created[0].ticket_id).to.be.a('string');
+    });
+
+    it('skips a download with no version: no version is created and the schedule still advances', async () => {
+      const publishStub = stubPublish();
+      const download_id = await createBareDownload();
+      const scheduleId = await seedSchedule(download_id, { due: true });
+
+      await scheduleService.runDueSchedules();
+
+      expect(await countVersions(download_id)).to.equal(0);
+      expect(publishStub.called).to.be.false;
+
+      const after = await connection.sql(SQL`
+        SELECT (next_run_date > now()) AS advanced
+        FROM download_schedule
+        WHERE download_schedule_id = ${scheduleId};
+      `);
+      expect(after.rows[0].advanced).to.be.true;
     });
   });
 

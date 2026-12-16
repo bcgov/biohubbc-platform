@@ -1,6 +1,6 @@
 /**
  * Shared RBAC test helpers for integration tests that need security scopes,
- * teams, policies, and anchor computation.
+ * teams, policies, and scope feature bitmaps.
  *
  * All functions accept an IDBConnection (transaction-scoped) so they participate
  * in the test's rollback isolation.
@@ -10,6 +10,8 @@ import { IDBConnection } from '../../database/db';
 import { PolicyStatus } from '../../models/policy';
 import { PolicyEffect } from '../../models/policy-statement';
 import { SecurityScopeRepository } from '../../repositories/authorization/security-scope-repository';
+import { SecurityScopeService } from '../../services/access-policy/security-scope-service';
+import { SecurityScopeUrn } from '../../services/access-policy/security-scope-service.interface';
 import { computeScopeHash } from '../../utils/scope-hash';
 
 /**
@@ -112,26 +114,48 @@ export async function createTeamPolicy(connection: IDBConnection, teamId: string
 }
 
 /**
- * Compute anchors for a scope using the split repo API (resolveUrn + batch loop).
- * No commits between batches — stays in the test's wrapping transaction for rollback isolation.
+ * Build a scope's feature bitmap (`security_scope.feature_ids`) from its stored URN, the way the bitmap job
+ * does: resolve the URN, then run a full build. Search, counts, single-feature checks and map tiles all read
+ * this bitmap.
+ *
+ * Builds nothing when the scope's URN does not resolve.
+ * No commits between batches, so it stays in the test's wrapping transaction for rollback isolation.
+ *
+ * @param {SecurityScopeRepository} scopeRepo Repository on the test's connection.
+ * @param {string} scopeId The scope to build.
+ * @return {*}  {Promise<boolean>} Whether the scope's URN resolved, and so whether a build ran.
  */
-export async function computeAnchors(scopeRepo: SecurityScopeRepository, scopeId: string): Promise<void> {
+export async function buildScopeFeatureBitmap(scopeRepo: SecurityScopeRepository, scopeId: string): Promise<boolean> {
   const urn = await scopeRepo.resolveUrnForScope(scopeId);
 
   if (!urn) {
-    return;
+    return false;
   }
 
-  let lastId = 0;
+  await buildFullScopeFeatureBitmap(new SecurityScopeService(scopeRepo.connection), scopeId, urn);
 
-  while (true) {
-    const batch = await scopeRepo.computeAnchorBatch(scopeId, urn, lastId, null);
+  return true;
+}
 
-    if (!batch) {
-      break;
-    }
+/**
+ * Run a full build of a scope's feature bitmap the way the bitmap job does (start, then every keyset
+ * batch), but on the service's one connection, so it stays in the test's wrapping transaction.
+ *
+ * @param securityScopeService Service on the test's connection.
+ * @param securityScopeId The scope to build.
+ * @param urn The scope's resolved URN.
+ */
+export async function buildFullScopeFeatureBitmap(
+  securityScopeService: SecurityScopeService,
+  securityScopeId: string,
+  urn: SecurityScopeUrn
+): Promise<void> {
+  await securityScopeService.startScopeFeatureBitmapBuild(securityScopeId);
 
-    lastId = batch.pageLastId;
+  let lastSubmissionId: number | null = 0;
+
+  while (lastSubmissionId !== null) {
+    lastSubmissionId = await securityScopeService.buildScopeFeatureBitmapBatch(securityScopeId, urn, lastSubmissionId);
   }
 }
 
@@ -139,8 +163,12 @@ export async function computeAnchors(scopeRepo: SecurityScopeRepository, scopeId
  * Set up the full scope chain for a policy statement, bypassing pg-boss:
  * 1. Create or get security_scope (deduped by scope_hash)
  * 2. Map policy_statement → security_scope
- * 3. Compute anchors synchronously
- * Returns the security_scope_id.
+ * 3. Build the scope's feature bitmap synchronously
+ *
+ * @param {SecurityScopeRepository} scopeRepo Repository on the test's connection.
+ * @param {string} policyStatementId The statement to point at the scope.
+ * @param {string} urn The scope's URN.
+ * @return {*}  {Promise<string>} The security_scope_id.
  */
 export async function setupScopeChain(
   scopeRepo: SecurityScopeRepository,
@@ -163,7 +191,7 @@ export async function setupScopeChain(
     'UPDATE policy_statement SET security_scope_id = $1 WHERE policy_statement_id = $2',
     [scopeId, policyStatementId]
   );
-  await computeAnchors(scopeRepo, scopeId);
+  await buildScopeFeatureBitmap(scopeRepo, scopeId);
 
   return scopeId;
 }

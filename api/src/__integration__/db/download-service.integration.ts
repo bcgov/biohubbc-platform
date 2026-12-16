@@ -79,7 +79,7 @@ describe('Download services (integration)', function () {
       format: 'parquet',
       requestedBy: connection.systemUserId()
     });
-    const version = await versionRepo.createDownloadVersion(download_id);
+    const version = await versionRepo.createDownloadVersion(download_id, null, 'approved');
     return { download_id, policy_id, download_version_id: version.download_version_id };
   }
 
@@ -236,7 +236,7 @@ describe('Download services (integration)', function () {
         description: 'A described policy'
       });
 
-      const record = await downloadRepo.findDownloadById(download_id);
+      const record = await downloadRepo.findDownloadById(download_id, false);
       expect(record).to.not.be.null;
       expect(record!.name).to.equal('Policy with both fields');
       expect(record!.description).to.equal('A described policy');
@@ -248,14 +248,14 @@ describe('Download services (integration)', function () {
         description: null
       });
 
-      const record = await downloadRepo.findDownloadById(download_id);
+      const record = await downloadRepo.findDownloadById(download_id, false);
       expect(record).to.not.be.null;
       expect(record!.name).to.equal('Policy without description');
       expect(record!.description).to.be.null;
     });
 
     it('returns null for an unknown downloadId', async () => {
-      const record = await downloadRepo.findDownloadById('00000000-0000-0000-0000-000000000000');
+      const record = await downloadRepo.findDownloadById('00000000-0000-0000-0000-000000000000', false);
       expect(record).to.be.null;
     });
   });
@@ -365,6 +365,44 @@ describe('Download services (integration)', function () {
     });
   });
 
+  describe('isUserAuthorizedForDownload', () => {
+    /** A team-linked download whose only version is pending, owned by the test user. */
+    async function createPendingOnlyTeamDownload(): Promise<string> {
+      const { policy_id } = await policyService.createDownloadPolicy({
+        name: `Pending only ${randomUUID().slice(0, 8)}`,
+        description: null,
+        expressionId: null
+      });
+      const { download_id } = await downloadService.createDownload({
+        policyId: policy_id,
+        format: 'parquet',
+        requestedBy: connection.systemUserId()
+      });
+      await versionRepo.createDownloadVersion(download_id, null, 'pending');
+      const teamName = `Pending only team ${randomUUID().slice(0, 8)}`;
+      await downloadService.linkDownloadToNewTeam(download_id, connection.systemUserId(), teamName, teamName);
+      return download_id;
+    }
+
+    it('returns true for a team member of a download whose only version is pending', async () => {
+      const downloadId = await createPendingOnlyTeamDownload();
+
+      // The route check does not depend on a version's decision, so a system admin is not turned
+      // away before the handler runs...
+      expect(await downloadService.isUserAuthorizedForDownload(downloadId, connection.systemUserId())).to.equal(true);
+
+      // ...and the handler's own read is what stops a non-admin (the test user holds no role).
+      expect(await downloadService.findDownloadById(downloadId)).to.be.null;
+    });
+
+    it('returns false for a non-member of a download whose only version is pending', async () => {
+      const downloadId = await createPendingOnlyTeamDownload();
+      const outsider = await createOtherUser();
+
+      expect(await downloadService.isUserAuthorizedForDownload(downloadId, outsider)).to.equal(false);
+    });
+  });
+
   describe('getDownloadsByTeamMembership', () => {
     it('returns downloads linked via team membership', async () => {
       const { download_id } = await createPolicyDownload();
@@ -398,22 +436,22 @@ describe('Download services (integration)', function () {
       const systemUserId = connection.systemUserId();
       await downloadService.linkDownloadToNewTeam(download_id, systemUserId, 'Resolve team', 'Resolve team');
 
-      const v1 = await downloadRepo.findDownloadById(download_id);
+      const v1 = await downloadRepo.findDownloadById(download_id, false);
       const firstVersionId = v1!.download_version_id;
 
       // Insert a strictly-later second version. download_version_id is a random UUID
       // and the LATERAL tiebreaks on it DESC after create_date DESC — a same-tick
       // insert would be flaky, so force create_date one second later.
       const insert = await connection.sql(SQL`
-        INSERT INTO download_version (download_id, status, create_date)
-        VALUES (${download_id}, ${DownloadStatusEnum.READY}, now() + interval '1 second')
+        INSERT INTO download_version (download_id, status, decision, create_date)
+        VALUES (${download_id}, ${DownloadStatusEnum.READY}, 'approved', now() + interval '1 second')
         RETURNING download_version_id;
       `);
       const secondVersionId = insert.rows[0].download_version_id;
       expect(secondVersionId).to.not.equal(firstVersionId);
 
       // Detail read resolves the second version, carrying its status.
-      const detail = await downloadRepo.findDownloadById(download_id);
+      const detail = await downloadRepo.findDownloadById(download_id, false);
       expect(detail!.download_version_id).to.equal(secondVersionId);
       expect(detail!.download_status).to.equal(DownloadStatusEnum.READY);
 
@@ -427,18 +465,18 @@ describe('Download services (integration)', function () {
     it('skips a soft-deleted newer version and falls back to the prior active version', async () => {
       const { download_id } = await createPolicyDownload();
 
-      const v1 = await downloadRepo.findDownloadById(download_id);
+      const v1 = await downloadRepo.findDownloadById(download_id, false);
 
       // A strictly-later but already-ended (record_end_date set) version must be
       // ignored by the active filter — resolution falls back to the original.
       const insert = await connection.sql(SQL`
-        INSERT INTO download_version (download_id, create_date, record_end_date)
-        VALUES (${download_id}, now() + interval '1 second', now())
+        INSERT INTO download_version (download_id, decision, create_date, record_end_date)
+        VALUES (${download_id}, 'approved', now() + interval '1 second', now())
         RETURNING download_version_id;
       `);
       const softDeletedVersionId = insert.rows[0].download_version_id;
 
-      const detail = await downloadRepo.findDownloadById(download_id);
+      const detail = await downloadRepo.findDownloadById(download_id, false);
       expect(detail!.download_version_id).to.equal(v1!.download_version_id);
       expect(detail!.download_version_id).to.not.equal(softDeletedVersionId);
     });

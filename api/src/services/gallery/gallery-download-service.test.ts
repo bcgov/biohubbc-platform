@@ -27,7 +27,9 @@ describe('GalleryDownloadService', () => {
 
       // Step 1: Stub the gallery guard and the download existence check to pass
       sinon.stub(GalleryRepository.prototype, 'getGalleryById').resolves(createMockGalleryRecord({ gallery_id: 3 }));
-      sinon.stub(DownloadRepository.prototype, 'getDownloadById').resolves(createMockDownloadRecord());
+      const getDownloadStub = sinon
+        .stub(DownloadRepository.prototype, 'getDownloadById')
+        .resolves(createMockDownloadRecord());
       sinon.stub(GalleryDownloadRepository.prototype, 'galleryDownloadExists').resolves(false);
       const addStub = sinon.stub(GalleryDownloadRepository.prototype, 'addDownloadToGallery').resolves();
 
@@ -40,6 +42,8 @@ describe('GalleryDownloadService', () => {
 
       // Step 4: The repo insert receives the full tuple, sort included
       expect(addStub).to.have.been.calledOnceWith(3, 'aaaa0000-0000-0000-0000-000000000042', 5);
+      // The existence check finds the download whatever its versions are decided as.
+      expect(getDownloadStub).to.have.been.calledOnceWithExactly('aaaa0000-0000-0000-0000-000000000042', false);
     });
 
     it('forwards sort as null when it is omitted', async () => {

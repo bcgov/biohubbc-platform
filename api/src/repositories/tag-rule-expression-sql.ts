@@ -65,7 +65,8 @@ export function orWhereDataRequestReferencesExpression(builder: Knex.QueryBuilde
       request_expression(expression_id) AS (
         SELECT pe.expression_id
         FROM data_request dr
-        JOIN policy_statement ps ON ps.policy_id = dr.policy_id AND ps.record_end_date IS NULL
+        JOIN download d ON d.download_id = dr.download_id AND d.record_end_date IS NULL
+        JOIN policy_statement ps ON ps.policy_id = d.policy_id AND ps.record_end_date IS NULL
         JOIN policy_expression pe ON pe.policy_expression_id = ps.policy_expression_id AND pe.record_end_date IS NULL
         WHERE dr.ticket_id = t.ticket_id
           AND dr.record_end_date IS NULL

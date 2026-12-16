@@ -86,6 +86,7 @@ export async function seed(knex: Knex): Promise<void> {
       await trx('download_version').insert({
         download_id: download.download_id,
         status: options.versionStatus,
+        decision: 'approved',
         feature_count: options.featureCount,
         completed_at: options.versionStatus === 'pending' ? null : trx.fn.now(),
         materialized_at: options.versionStatus === 'ready' ? trx.fn.now() : null,

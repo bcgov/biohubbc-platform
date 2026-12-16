@@ -41,6 +41,8 @@ describe('AdminDataRequestsPage', () => {
           requested_by: 42,
           requested_by_name: 'Robin Biologist',
           ticket_id: 'ticket-1',
+          download_id: 'download-1',
+          latest_download_version_id: null,
           policy_id: 'policy-1'
         }
       ],

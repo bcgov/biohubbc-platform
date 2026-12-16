@@ -414,7 +414,7 @@ describe('DownloadVersionExportRepository', () => {
 
       const repo = new DownloadVersionExportRepository(mockDBConnection);
 
-      const result = await repo.listDownloadVersionExports(DOWNLOAD_ID, { page: 1, limit: 10 });
+      const result = await repo.listDownloadVersionExports(DOWNLOAD_ID, false, { page: 1, limit: 10 });
 
       expect(knexStub).to.have.been.calledOnce;
       expect(result).to.eql([row]);
@@ -424,11 +424,44 @@ describe('DownloadVersionExportRepository', () => {
       const knexStub = sinon.stub().resolves(mockQueryResult([]));
       const repo = new DownloadVersionExportRepository(getMockDBConnection({ knex: knexStub }));
 
-      await repo.listDownloadVersionExports(DOWNLOAD_ID, undefined, VERSION_ID);
+      await repo.listDownloadVersionExports(DOWNLOAD_ID, false, undefined, VERSION_ID);
 
       const query = knexStub.firstCall.args[0].toSQL();
       expect(query.bindings).to.include(DOWNLOAD_ID);
       expect(query.bindings).to.include(VERSION_ID);
+    });
+  });
+
+  describe('approvedOnly', () => {
+    it('the list and count filter to exports of approved versions only when asked', async () => {
+      const knexStub = sinon.stub().resolves(mockQueryResult([]));
+      const repo = new DownloadVersionExportRepository(getMockDBConnection({ knex: knexStub }));
+
+      await repo.listDownloadVersionExports(DOWNLOAD_ID, true);
+      await repo.listDownloadVersionExports(DOWNLOAD_ID, false);
+      await repo.listDownloadVersionExportsCount(DOWNLOAD_ID, true);
+      await repo.listDownloadVersionExportsCount(DOWNLOAD_ID, false);
+
+      expect(knexStub.getCall(0).args[0].toString()).to.include(`"dv"."decision" = 'approved'`);
+      expect(knexStub.getCall(1).args[0].toString()).to.not.include('decision');
+      expect(knexStub.getCall(2).args[0].toString()).to.include(`"dv"."decision" = 'approved'`);
+      expect(knexStub.getCall(3).args[0].toString()).to.not.include('decision');
+    });
+
+    it('the batch list and the single read bind approvedOnly against the version decision', async () => {
+      const sqlStub = sinon.stub().resolves(mockQueryResult([createMockDownloadVersionExportListRow()], 1));
+      const repo = new DownloadVersionExportRepository(getMockDBConnection({ sql: sqlStub }));
+
+      await repo.listDownloadVersionExportsByDownloadIds([DOWNLOAD_ID], true);
+      await repo.getDownloadVersionExport(EXPORT_ID, true);
+
+      const batch = sqlStub.firstCall.args[0];
+      expect(batch.text).to.include("dv.decision = 'approved'");
+      expect(batch.values).to.eql([[DOWNLOAD_ID], true]);
+
+      const single = sqlStub.secondCall.args[0];
+      expect(single.text).to.include("dv.decision = 'approved'");
+      expect(single.values).to.eql([true, EXPORT_ID]);
     });
   });
 
@@ -438,7 +471,7 @@ describe('DownloadVersionExportRepository', () => {
       const mockDBConnection = getMockDBConnection({ knex: knexStub });
 
       const repo = new DownloadVersionExportRepository(mockDBConnection);
-      const result = await repo.listDownloadVersionExportsCount(DOWNLOAD_ID);
+      const result = await repo.listDownloadVersionExportsCount(DOWNLOAD_ID, false);
 
       expect(knexStub).to.have.been.calledOnce;
       expect(result).to.equal(2);
@@ -448,7 +481,7 @@ describe('DownloadVersionExportRepository', () => {
       const knexStub = sinon.stub().resolves(mockQueryResult([{ count: 1 }]));
       const repo = new DownloadVersionExportRepository(getMockDBConnection({ knex: knexStub }));
 
-      await repo.listDownloadVersionExportsCount(DOWNLOAD_ID, VERSION_ID);
+      await repo.listDownloadVersionExportsCount(DOWNLOAD_ID, false, VERSION_ID);
 
       const query = knexStub.firstCall.args[0].toSQL();
       expect(query.bindings).to.include(DOWNLOAD_ID);
@@ -468,7 +501,7 @@ describe('DownloadVersionExportRepository', () => {
       const repo = new DownloadVersionExportRepository(mockDBConnection);
 
       // Step 3: Call with an empty array
-      const result = await repo.listDownloadVersionExportsByDownloadIds([]);
+      const result = await repo.listDownloadVersionExportsByDownloadIds([], false);
 
       // Step 4: Verify the [] short-circuit and that the DB was never queried
       expect(result).to.deep.equal([]);
@@ -488,7 +521,7 @@ describe('DownloadVersionExportRepository', () => {
 
       // Step 3: Call with a non-empty id array
       const ids = [DOWNLOAD_ID, 'aaaa0000-0000-0000-0000-000000000002'];
-      await repo.listDownloadVersionExportsByDownloadIds(ids);
+      await repo.listDownloadVersionExportsByDownloadIds(ids, false);
 
       // Step 4: Verify the ANY() filter and the deterministic ordering
       const sqlText = sqlStub.firstCall.args[0].text;
@@ -593,7 +626,7 @@ describe('DownloadVersionExportRepository', () => {
       const repo = new DownloadVersionExportRepository(mockDBConnection);
 
       // Step 3: Call getDownloadVersionExport
-      await repo.getDownloadVersionExport(EXPORT_ID);
+      await repo.getDownloadVersionExport(EXPORT_ID, false);
 
       // Step 4: Verify the joins to the group and to the version→download chain
       const sqlText = sqlStub.firstCall.args[0].text;
@@ -614,7 +647,7 @@ describe('DownloadVersionExportRepository', () => {
 
       // Step 3 + 4: Call and assert it rejects with ApiNotFoundError
       try {
-        await repo.getDownloadVersionExport(EXPORT_ID);
+        await repo.getDownloadVersionExport(EXPORT_ID, false);
         expect.fail('Expected error');
       } catch (err: any) {
         expect(err).to.be.instanceOf(ApiNotFoundError);

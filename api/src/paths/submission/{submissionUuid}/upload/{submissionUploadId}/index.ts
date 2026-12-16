@@ -124,7 +124,7 @@ export const DELETE: Operation = [
 
 DELETE.apiDoc = {
   description:
-    'Soft-delete a submission upload. The bearer token must identify an active member of the submission contributor and the upload team, or a system administrator. Deletion is only allowed while the upload decision is still pending (unreviewed).',
+    'Soft-delete a submission upload. The bearer token must identify an active member of the submission contributor, the submission team and the upload team, or a system administrator. Deletion is only allowed while the upload decision is still pending (unreviewed).',
   tags: ['submission'],
   security: [{ Bearer: [] }],
   parameters: [

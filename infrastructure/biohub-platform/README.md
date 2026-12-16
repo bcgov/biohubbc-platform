@@ -179,3 +179,78 @@ Local Martin configuration is defined inline in the `martin-config` entry of the
 block in `compose.yml`, and uses the same source-publication policy and a compatible image version to
 the deployed configuration. Environment specific differences (host port exposure,
 resources, TLS mode, and the database role source) are explicit in `.env` and the values files.
+
+## BC Notify (email)
+
+The api and the queue send email through [BC Notify](https://github.com/bcgov/common-notify): the api
+for secure document access requests, the queue to tell administrators about each new ticket. The
+gateway URL and request timeout are values (`bcNotify.apiUrl` and `bcNotify.requestTimeoutMs` under both
+`biohub-platform-api.app` and `biohub-platform-queue.app` in each `values-<env>.yaml`). The API key and
+the administrators' addresses are secrets, created manually in each namespace:
+
+| Secret | Key | Read by | Holds |
+| --- | --- | --- | --- |
+| `bc-notify-api-key` | `key` | api, queue | The API key issued by the Notify tenant that serves `bcNotify.apiUrl` |
+| `bc-notify-admin-recipients` | `recipients` | api, queue | Comma-separated administrator addresses (at most 100) |
+
+Both secrets are referenced as optional, so pods start without them; a send then fails with an error
+naming the missing variable. PR previews run in `a0ec71-dev` and read its `bc-notify-api-key`, but
+`values-pr.yaml` clears the recipients secret name for both the api and the queue, so previews send no
+new-ticket email and reject secure document access requests.
+
+Create or update the secrets in `a0ec71-dev`, `a0ec71-test` and `a0ec71-prod`. Reading the values
+with `read -rs` keeps them out of the shell history:
+
+```bash
+read -rs BC_NOTIFY_API_KEY
+oc create secret generic bc-notify-api-key --from-literal=key="$BC_NOTIFY_API_KEY" -n <namespace>
+
+read -r BC_NOTIFY_ADMIN_RECIPIENTS
+oc create secret generic bc-notify-admin-recipients \
+  --from-literal=recipients="$BC_NOTIFY_ADMIN_RECIPIENTS" -n <namespace>
+```
+
+Environment variables from a secret are read when a container starts, so restart the api and queue
+deployments (`oc get deployments -n <namespace>` lists them) after creating or changing either secret:
+
+```bash
+oc rollout restart deployment/<api-deployment> deployment/<queue-deployment> -n <namespace>
+```
+
+Outside production a Notify tenant delivers only to addresses on its safelist, so a tenant's
+non-production recipients must be safelisted in the Notify UI first.
+
+### New ticket email
+
+With administrator recipients configured, creating a ticket queues a `ticket-created-notification` job
+in the same transaction, and the queue worker emails the recipients a link to the ticket. The worker
+builds the email in code (`api/src/queue/jobs/ticket-created-notification-message.ts`) and sends it
+inline; it uses no stored Notify template. The worker links to `APP_HOST`, which the queue chart sets
+from `biohub-platform-queue.app.appHost`.
+
+To keep the same email as a template in a Notify tenant, for previews or reuse, create one with these
+values:
+
+| Field | Value |
+| --- | --- |
+| Template title | `BioHub: New ticket notification` |
+| Template type | Email |
+| Subject line of the email | `BioHub: new ticket {{ticketSlug}}` |
+| Syntax type | Handlebars |
+
+Template body:
+
+```text
+A new ticket was created in BioHub.
+
+Subject: {{ticketSubject}}
+
+Created: {{createdAt}}
+
+Link: [{{ticketUrl}}]({{ticketUrl}})
+```
+
+A stored template's body is rendered as Markdown, so each line is its own paragraph and the link is
+written out. Preview values: `ticketSlug` `04900001`, `ticketSubject` `New Submission`, `createdAt`
+`2026-12-06 10:15 Pacific Time`, `ticketUrl`
+`https://biohub-platform.apps.silver.devops.gov.bc.ca/admin/tickets/00000000-0000-0000-0000-000000000000`.

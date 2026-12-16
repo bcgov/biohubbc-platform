@@ -202,17 +202,6 @@ export class SubmissionService extends DBService {
   }
 
   /**
-   * Add users to a submission's owning team without replacing existing members.
-   *
-   * @param {string} teamId Submission team identifier.
-   * @param {number[]} systemUserIds System users to add.
-   * @returns {Promise<void>}
-   */
-  async addSubmissionTeamMembers(teamId: string, systemUserIds: number[]): Promise<void> {
-    await this.teamService.addTeamMembers(teamId, systemUserIds);
-  }
-
-  /**
    * Insert a new submission record, returning the record having the matching UUID if it already exists
    * in the database.
    *

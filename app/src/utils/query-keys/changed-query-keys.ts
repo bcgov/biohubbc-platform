@@ -199,6 +199,20 @@ const downloadExport = (downloadId: string, downloadVersionId: string) => [
 ];
 
 /**
+ * A decision on a download version linked to a ticket (a data release), which changes the timeline of the ticket it
+ * belongs to and everything cached for its download: the decision each version reports, and which versions its users
+ * can reach.
+ *
+ * @param {string} ticketId The ticket the version is linked to.
+ * @param {string} downloadId The version's download.
+ * @returns The keys to refresh.
+ */
+const downloadVersionDecision = (ticketId: string, downloadId: string) => [
+  ...ticketDetail(ticketId),
+  downloadQueryKeys.download(downloadId)
+];
+
+/**
  * A ticket's tags, which the administrative ticket lists, boards included, show as chips.
  *
  * @returns The keys to refresh.
@@ -292,6 +306,7 @@ export const changedQueryKeys = {
   teamMembership,
   download,
   downloadExport,
+  downloadVersionDecision,
   ticketTags,
   boardTicket,
   tag,

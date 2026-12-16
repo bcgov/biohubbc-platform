@@ -93,11 +93,10 @@ describe('bc-basemap-protocol', () => {
     );
     vi.stubGlobal(
       'createImageBitmap',
-      vi.fn(
-        async (source: { pixels?: Uint8ClampedArray; width?: number }): Promise<IFakeBitmap> =>
-          source.width === 1
-            ? { width: 1, height: 1, close: vi.fn() }
-            : { width: TILE_SIZE, height: TILE_SIZE, pixels: source.pixels, close: vi.fn() }
+      vi.fn(async (source: { pixels?: Uint8ClampedArray; width?: number }): Promise<IFakeBitmap> =>
+        source.width === 1
+          ? { width: 1, height: 1, close: vi.fn() }
+          : { width: TILE_SIZE, height: TILE_SIZE, pixels: source.pixels, close: vi.fn() }
       )
     );
   });

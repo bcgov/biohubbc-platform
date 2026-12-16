@@ -1,16 +1,16 @@
 import { SubmissionUpload } from '../models/submission-upload';
 import { getLogger } from '../utils/logger';
-import { JobQueues } from './jobs';
+import { JobQueues, TICKET_CREATED_NOTIFICATION_QUEUE_OPTIONS } from './jobs';
 import {
   approveSubmissionUploadFailedHandler,
   approveSubmissionUploadJobHandler,
   IApproveSubmissionUploadJobData
 } from './jobs/approve-submission-upload-job';
 import {
-  computeScopeAnchorsFailedHandler,
-  computeScopeAnchorsJobHandler,
-  IComputeScopeAnchorsJobData
-} from './jobs/compute-scope-anchors-job';
+  computeScopeFeatureBitmapFailedHandler,
+  computeScopeFeatureBitmapJobHandler,
+  IComputeScopeFeatureBitmapJobData
+} from './jobs/compute-scope-feature-bitmap-job';
 import {
   computeSubmissionFeatureClosureFailedHandler,
   computeSubmissionFeatureClosureJobHandler,
@@ -60,6 +60,11 @@ import {
   submissionUploadSecurityFailedHandler,
   submissionUploadSecurityJobHandler
 } from './jobs/submission-upload-security-job';
+import {
+  ITicketCreatedNotificationJobData,
+  ticketCreatedNotificationFailedHandler,
+  ticketCreatedNotificationJobHandler
+} from './jobs/ticket-created-notification-job';
 import { getPgBoss } from './pg-boss-service';
 import { IProcessDownloadVersionExportJobData } from './publisher';
 
@@ -85,8 +90,8 @@ export interface WorkerDependencies {
   processDownloadVersionExportFailedHandler: typeof processDownloadVersionExportFailedHandler;
   indexSubmissionFeaturesJobHandler: typeof indexSubmissionFeaturesJobHandler;
   indexSubmissionFeaturesFailedHandler: typeof indexSubmissionFeaturesFailedHandler;
-  computeScopeAnchorsJobHandler: typeof computeScopeAnchorsJobHandler;
-  computeScopeAnchorsFailedHandler: typeof computeScopeAnchorsFailedHandler;
+  computeScopeFeatureBitmapJobHandler: typeof computeScopeFeatureBitmapJobHandler;
+  computeScopeFeatureBitmapFailedHandler: typeof computeScopeFeatureBitmapFailedHandler;
   computeSubmissionFeatureClosureJobHandler: typeof computeSubmissionFeatureClosureJobHandler;
   computeSubmissionFeatureClosureFailedHandler: typeof computeSubmissionFeatureClosureFailedHandler;
   pollDownloadSchedulesJobHandler: typeof pollDownloadSchedulesJobHandler;
@@ -99,6 +104,8 @@ export interface WorkerDependencies {
   evaluateTicketTagRulesFailedHandler: typeof evaluateTicketTagRulesFailedHandler;
   approveSubmissionUploadJobHandler: typeof approveSubmissionUploadJobHandler;
   approveSubmissionUploadFailedHandler: typeof approveSubmissionUploadFailedHandler;
+  ticketCreatedNotificationJobHandler: typeof ticketCreatedNotificationJobHandler;
+  ticketCreatedNotificationFailedHandler: typeof ticketCreatedNotificationFailedHandler;
 }
 
 export const workerDependencies: WorkerDependencies = {
@@ -115,8 +122,8 @@ export const workerDependencies: WorkerDependencies = {
   processDownloadVersionExportFailedHandler,
   indexSubmissionFeaturesJobHandler,
   indexSubmissionFeaturesFailedHandler,
-  computeScopeAnchorsJobHandler,
-  computeScopeAnchorsFailedHandler,
+  computeScopeFeatureBitmapJobHandler,
+  computeScopeFeatureBitmapFailedHandler,
   computeSubmissionFeatureClosureJobHandler,
   computeSubmissionFeatureClosureFailedHandler,
   pollDownloadSchedulesJobHandler,
@@ -128,7 +135,9 @@ export const workerDependencies: WorkerDependencies = {
   evaluateTicketTagRulesJobHandler,
   evaluateTicketTagRulesFailedHandler,
   approveSubmissionUploadJobHandler,
-  approveSubmissionUploadFailedHandler
+  approveSubmissionUploadFailedHandler,
+  ticketCreatedNotificationJobHandler,
+  ticketCreatedNotificationFailedHandler
 };
 
 /**
@@ -272,28 +281,28 @@ export const registerWorkers = async (): Promise<void> => {
   );
 
   // Create dead letter queue first (must exist before main queue references it)
-  await boss.createQueue(JobQueues.COMPUTE_SCOPE_ANCHORS_FAILED);
+  await boss.createQueue(JobQueues.COMPUTE_SCOPE_FEATURE_BITMAP_FAILED);
 
   // Create main queue with dead letter queue and retry configuration.
-  // policy: 'short' enforces the per-scope singletonKey used by anchor jobs.
-  await boss.createQueue(JobQueues.COMPUTE_SCOPE_ANCHORS, {
-    deadLetter: JobQueues.COMPUTE_SCOPE_ANCHORS_FAILED,
+  // policy: 'short' enforces the singletonKey used by bitmap jobs: per scope, or per scope and submission.
+  await boss.createQueue(JobQueues.COMPUTE_SCOPE_FEATURE_BITMAP, {
+    deadLetter: JobQueues.COMPUTE_SCOPE_FEATURE_BITMAP_FAILED,
     retryLimit: 3,
     retryDelay: 60,
     retryBackoff: true,
     policy: 'short'
   });
 
-  // Register compute scope anchors job handler
-  await boss.work<IComputeScopeAnchorsJobData>(
-    JobQueues.COMPUTE_SCOPE_ANCHORS,
-    workerDependencies.computeScopeAnchorsJobHandler
+  // Register compute scope feature bitmap job handler
+  await boss.work<IComputeScopeFeatureBitmapJobData>(
+    JobQueues.COMPUTE_SCOPE_FEATURE_BITMAP,
+    workerDependencies.computeScopeFeatureBitmapJobHandler
   );
 
-  // Register dead letter queue handler for failed compute scope anchors jobs
-  await boss.work<IComputeScopeAnchorsJobData>(
-    JobQueues.COMPUTE_SCOPE_ANCHORS_FAILED,
-    workerDependencies.computeScopeAnchorsFailedHandler
+  // Register dead letter queue handler for failed compute scope feature bitmap jobs
+  await boss.work<IComputeScopeFeatureBitmapJobData>(
+    JobQueues.COMPUTE_SCOPE_FEATURE_BITMAP_FAILED,
+    workerDependencies.computeScopeFeatureBitmapFailedHandler
   );
 
   // Create dead letter queue first (must exist before main queue references it)
@@ -458,6 +467,25 @@ export const registerWorkers = async (): Promise<void> => {
   await boss.work<IApproveSubmissionUploadJobData>(
     JobQueues.APPROVE_SUBMISSION_UPLOAD_FAILED,
     workerDependencies.approveSubmissionUploadFailedHandler
+  );
+
+  // Create dead letter queue first (must exist before main queue references it)
+  await boss.createQueue(JobQueues.TICKET_CREATED_NOTIFICATION_FAILED);
+
+  // The publisher creates the queue with these same options, so either process may create it first. Standard
+  // policy and the default batch size of one: each job is one ticket's email, sent once.
+  await boss.createQueue(JobQueues.TICKET_CREATED_NOTIFICATION, { ...TICKET_CREATED_NOTIFICATION_QUEUE_OPTIONS });
+
+  await boss.work<ITicketCreatedNotificationJobData>(
+    JobQueues.TICKET_CREATED_NOTIFICATION,
+    workerDependencies.ticketCreatedNotificationJobHandler
+  );
+
+  // The failure reason is the job's `output`, which pg-boss returns only with metadata.
+  await boss.work<ITicketCreatedNotificationJobData>(
+    JobQueues.TICKET_CREATED_NOTIFICATION_FAILED,
+    { includeMetadata: true },
+    workerDependencies.ticketCreatedNotificationFailedHandler
   );
 
   defaultLog.info({

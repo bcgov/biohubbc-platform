@@ -13,6 +13,12 @@ export const Policy = z.object({
 });
 export type Policy = z.infer<typeof Policy>;
 
+// A policy as the policy list returns it: with the data request it belongs to, or null.
+export const PolicyListRecord = Policy.extend({
+  data_request_id: z.guid().nullable()
+});
+export type PolicyListRecord = z.infer<typeof PolicyListRecord>;
+
 export const CreatePolicy = Policy.pick({
   name: true,
   status: true
@@ -24,3 +30,9 @@ export type CreatePolicy = z.infer<typeof CreatePolicy>;
 
 export const UpdatePolicy = CreatePolicy.partial();
 export type UpdatePolicy = z.infer<typeof UpdatePolicy>;
+
+// The data request a policy belongs to. A policy belongs to at most one, through the request's download.
+export const PolicyDataRequest = z.object({
+  data_request_id: z.guid()
+});
+export type PolicyDataRequest = z.infer<typeof PolicyDataRequest>;

@@ -81,6 +81,7 @@ export const createMockDownloadVersionStatusRecord = (
   download_version_id: 'dddd0000-0000-0000-0000-000000000001',
   download_id: 'aaaa0000-0000-0000-0000-000000000042',
   status: DownloadStatusEnum.PENDING,
+  decision: 'approved',
   feature_count: null,
   started_at: null,
   completed_at: null,

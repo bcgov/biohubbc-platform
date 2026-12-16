@@ -6,9 +6,9 @@ import { SubmissionUpload } from '../models/submission-upload';
 import { DownloadVersionRepository } from '../repositories/download/download-version-repository';
 import { SubmissionValidationService } from '../services/submission-validation-service';
 import { getLogger } from '../utils/logger';
-import { JobQueues } from './jobs';
+import { JobQueues, TICKET_CREATED_NOTIFICATION_QUEUE_OPTIONS } from './jobs';
 import { IApproveSubmissionUploadJobData } from './jobs/approve-submission-upload-job';
-import { IComputeScopeAnchorsJobData } from './jobs/compute-scope-anchors-job';
+import { IComputeScopeFeatureBitmapJobData } from './jobs/compute-scope-feature-bitmap-job';
 import { IComputeSubmissionFeatureClosureJobData } from './jobs/compute-submission-feature-closure-job';
 import { IEvaluateTicketTagRulesJobData } from './jobs/evaluate-ticket-tag-rules-job';
 import { IIndexSubmissionFeaturesJobData } from './jobs/index-submission-features-job';
@@ -16,6 +16,7 @@ import { IMalwareScanJobData } from './jobs/malware-scan-job';
 import { IProcessDownloadJobData } from './jobs/process-download-job';
 import { IReconcileSubmissionFeaturesJobData } from './jobs/reconcile-submission-features-job';
 import { ISubmissionUploadSecurityJobData } from './jobs/submission-upload-security-job';
+import { ITicketCreatedNotificationJobData } from './jobs/ticket-created-notification-job';
 import { getPgBoss } from './pg-boss-service';
 
 const defaultLog = getLogger('queue/publisher');
@@ -666,9 +667,9 @@ async function sendDelayedRecomputeJob<T extends object>(
 }
 
 /**
- * Options for compute scope anchors jobs.
+ * Options for compute scope feature bitmap jobs.
  */
-const COMPUTE_SCOPE_ANCHORS_OPTIONS: IPublishOptions = {
+const COMPUTE_SCOPE_FEATURE_BITMAP_OPTIONS: IPublishOptions = {
   retryLimit: 3,
   retryDelay: 60,
   retryBackoff: true,
@@ -676,48 +677,82 @@ const COMPUTE_SCOPE_ANCHORS_OPTIONS: IPublishOptions = {
 };
 
 /**
- * Publish a compute scope anchors job to the queue.
+ * Queue the refresh of one submission's part of a scope's bitmap, to start at once, unless one is already queued
+ * under the same singleton key. The insert runs in the caller's transaction.
  *
- * Queues async anchor computation for a security scope. Each scope gets its
- * own delayed singleton job, and each (scope, submission) pair for runs limited
- * to one submission, so a burst of policy or security-rule edits coalesces into
- * one queued recompute without dropping recomputes for other scopes or
- * submissions.
+ * @param {IDBConnection} connection Caller's transaction.
+ * @param {IComputeScopeFeatureBitmapJobData} data Job payload, used only when no job is queued for the key.
+ * @param {IPublishOptions} options Job options.
+ * @param {string} singletonKey Key identifying the scope and submission.
+ * @returns {Promise<string | null>} New job id, or null when an already-queued job absorbed this request.
+ */
+async function sendSubmissionBitmapRefreshJob(
+  connection: IDBConnection,
+  data: IComputeScopeFeatureBitmapJobData,
+  options: IPublishOptions,
+  singletonKey: string
+): Promise<string | null> {
+  const boss = publisherDependencies.getPgBoss();
+
+  await boss.createQueue(JobQueues.COMPUTE_SCOPE_FEATURE_BITMAP);
+
+  return boss.send(JobQueues.COMPUTE_SCOPE_FEATURE_BITMAP, data, {
+    ...options,
+    singletonKey,
+    db: { executeSql: (text: string, values: any[]) => connection.query(text, values) }
+  });
+}
+
+/**
+ * Publish a compute scope feature bitmap job to the queue.
+ *
+ * Queues the async rebuild of a security scope's `feature_ids` bitmap, or the
+ * refresh of one submission's part of it. Each scope gets its own singleton
+ * job, and each (scope, submission) pair for refreshes limited to one
+ * submission, so repeated requests coalesce into one queued job without
+ * dropping rebuilds for other scopes or refreshes for other submissions.
+ *
+ * A full build is delayed, so a burst of policy edits becomes one build. A
+ * refresh is not: it is cheap, and until it runs the submission's features can
+ * be missing from the bitmap.
  *
  * @param {IDBConnection} connection Database connection for transactional job insert
- * @param {IComputeScopeAnchorsJobData} data Job data containing securityScopeId
+ * @param {IComputeScopeFeatureBitmapJobData} data Job data containing securityScopeId and submissionId
  * @param {IPublishOptions} [options={}] Job options
  * @return {*}  {Promise<PublishJobResult>} Result indicating success or duplicate
  * @throws Rethrows any error from pg-boss (`boss.createQueue` / `boss.send`) after logging it;
  *         callers' surrounding transaction rolls back automatically.
  */
-export const publishComputeScopeAnchorsJob = async (
+export const publishComputeScopeFeatureBitmapJob = async (
   connection: IDBConnection,
-  data: IComputeScopeAnchorsJobData,
+  data: IComputeScopeFeatureBitmapJobData,
   options: IPublishOptions = {}
 ): Promise<PublishJobResult> => {
   try {
-    const mergedOptions = { ...COMPUTE_SCOPE_ANCHORS_OPTIONS, ...options };
+    const mergedOptions = { ...COMPUTE_SCOPE_FEATURE_BITMAP_OPTIONS, ...options };
 
-    // A whole-scope run and each submission-limited run coalesce separately: a queued run for one submission
-    // must not absorb a policy change or another submission's change, which it would not recompute.
+    // A full build and each submission-limited refresh coalesce separately: a queued refresh for one submission
+    // must not absorb a policy change or another submission's change, which it would not write.
     const singletonKey =
       data.submissionId === null
-        ? `scope-anchors-${data.securityScopeId}`
-        : `scope-anchors-${data.securityScopeId}-submission-${data.submissionId}`;
+        ? `scope-feature-bitmap-${data.securityScopeId}`
+        : `scope-feature-bitmap-${data.securityScopeId}-submission-${data.submissionId}`;
 
-    const jobId = await sendDelayedRecomputeJob(
-      connection,
-      JobQueues.COMPUTE_SCOPE_ANCHORS,
-      data,
-      mergedOptions,
-      singletonKey
-    );
+    const jobId =
+      data.submissionId === null
+        ? await sendDelayedRecomputeJob(
+            connection,
+            JobQueues.COMPUTE_SCOPE_FEATURE_BITMAP,
+            data,
+            mergedOptions,
+            singletonKey
+          )
+        : await sendSubmissionBitmapRefreshJob(connection, data, mergedOptions, singletonKey);
 
     if (jobId) {
       defaultLog.info({
-        label: 'publishComputeScopeAnchorsJob',
-        message: 'Compute scope anchors job published',
+        label: 'publishComputeScopeFeatureBitmapJob',
+        message: 'Compute scope feature bitmap job published',
         jobId,
         securityScopeId: data.securityScopeId
       });
@@ -726,7 +761,7 @@ export const publishComputeScopeAnchorsJob = async (
     }
 
     defaultLog.warn({
-      label: 'publishComputeScopeAnchorsJob',
+      label: 'publishComputeScopeFeatureBitmapJob',
       message: 'Job not published; the queued job for this key was rescheduled',
       securityScopeId: data.securityScopeId
     });
@@ -734,7 +769,7 @@ export const publishComputeScopeAnchorsJob = async (
     return { status: 'duplicate', message: 'Job already exists for this security scope' };
   } catch (error) {
     defaultLog.error({
-      label: 'publishComputeScopeAnchorsJob',
+      label: 'publishComputeScopeFeatureBitmapJob',
       message: 'Failed to publish job',
       securityScopeId: data.securityScopeId,
       error
@@ -1026,6 +1061,76 @@ export const publishApproveSubmissionUploadJob = async (
       label: 'publishApproveSubmissionUploadJob',
       message: 'Failed to publish job',
       submissionUploadId: data.submissionUploadId,
+      error
+    });
+    throw error;
+  }
+};
+
+/**
+ * How long a ticket created notification job may run before pg-boss fails it and retries.
+ *
+ * pg-boss does not stop a handler that outlives its expiry, so the expiry must exceed one send:
+ * `BC_NOTIFY_MAX_REQUEST_TIMEOUT_MS` (60 seconds) plus reading the ticket.
+ */
+export const TICKET_CREATED_NOTIFICATION_EXPIRE_SECONDS = 120;
+
+const TICKET_CREATED_NOTIFICATION_OPTIONS: IPublishOptions = {
+  retryLimit: TICKET_CREATED_NOTIFICATION_QUEUE_OPTIONS.retryLimit,
+  retryDelay: TICKET_CREATED_NOTIFICATION_QUEUE_OPTIONS.retryDelay,
+  retryBackoff: TICKET_CREATED_NOTIFICATION_QUEUE_OPTIONS.retryBackoff,
+  expireInSeconds: TICKET_CREATED_NOTIFICATION_EXPIRE_SECONDS
+};
+
+/**
+ * Publish a ticket created notification job to the queue.
+ *
+ * Queued in the transaction that creates the ticket, so the job exists exactly when the ticket is
+ * committed. Both queues are created here with the worker's options (see
+ * `TICKET_CREATED_NOTIFICATION_QUEUE_OPTIONS`). The queue keeps pg-boss's standard policy and the job
+ * carries no singleton key: a ticket is created once, so there is nothing to deduplicate, and a
+ * publish never returns without a job.
+ *
+ * @param {IDBConnection} connection Database connection for transactional job insert
+ * @param {ITicketCreatedNotificationJobData} data Job data containing ticketId
+ * @return {*}  {Promise<PublishJobResult>} The published job's id
+ * @throws Rethrows any error from pg-boss (`boss.createQueue` / `boss.send`) after logging it, and throws
+ *         if pg-boss inserts no job; callers' surrounding transaction rolls back automatically.
+ */
+export const publishTicketCreatedNotificationJob = async (
+  connection: IDBConnection,
+  data: ITicketCreatedNotificationJobData
+): Promise<PublishJobResult> => {
+  try {
+    const boss = publisherDependencies.getPgBoss();
+
+    // The dead letter queue must exist before the queue that names it.
+    await boss.createQueue(JobQueues.TICKET_CREATED_NOTIFICATION_FAILED);
+    // A copy, because pg-boss writes its defaults into the options object it is given.
+    await boss.createQueue(JobQueues.TICKET_CREATED_NOTIFICATION, { ...TICKET_CREATED_NOTIFICATION_QUEUE_OPTIONS });
+
+    const jobId = await boss.send(JobQueues.TICKET_CREATED_NOTIFICATION, data, {
+      ...TICKET_CREATED_NOTIFICATION_OPTIONS,
+      db: { executeSql: (text: string, values: any[]) => connection.query(text, values) }
+    });
+
+    if (!jobId) {
+      throw new Error('pg-boss did not insert the ticket created notification job');
+    }
+
+    defaultLog.info({
+      label: 'publishTicketCreatedNotificationJob',
+      message: 'Ticket created notification job published',
+      jobId,
+      ticketId: data.ticketId
+    });
+
+    return { status: 'published', jobId };
+  } catch (error) {
+    defaultLog.error({
+      label: 'publishTicketCreatedNotificationJob',
+      message: 'Failed to publish job',
+      ticketId: data.ticketId,
       error
     });
     throw error;

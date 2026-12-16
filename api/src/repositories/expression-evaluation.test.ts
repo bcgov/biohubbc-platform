@@ -9,7 +9,9 @@ import {
   buildBroadFeatureTypeSubquery,
   buildExpressionTreeCountFeatureIdsSubquery,
   buildExpressionTreeFeatureIdsSubquery,
-  buildUnfilteredExpressionTreeFeatureIdsSubquery
+  buildUnfilteredExpressionTreeFeatureIdsSubquery,
+  buildUrnExpressionTreeFeatureIdsSubquery,
+  buildUrnFeatureTypeSubquery
 } from './expression-evaluation';
 import { applyTaxonExpressionOperator } from './expression-predicate-sql';
 import { buildSubmissionUploadFeatureIdsSubquery } from './submission-upload-feature-search';
@@ -224,7 +226,6 @@ describe('expression-evaluation', () => {
       const sql = buildExpressionTreeFeatureIdsSubquery('survey', expressionTree, null).toString();
 
       expect(sql).to.include('p.submission_feature_id');
-      expect(sql).to.not.include('security_scope_anchor');
     });
 
     it('should apply authenticated security filtering to predicate evidence', () => {
@@ -244,7 +245,7 @@ describe('expression-evaluation', () => {
       const sql = buildExpressionTreeFeatureIdsSubquery('survey', expressionTree, 42).toString();
 
       expect(sql).to.include('p.submission_feature_id');
-      expect(sql).to.include('security_scope_anchor');
+      expect(sql).to.include('rb_contains');
       expect(sql).to.include('team_security_scope');
       expect(sql).to.include('42');
     });
@@ -267,7 +268,7 @@ describe('expression-evaluation', () => {
 
       expect(sql).to.include('"anchor_sf"."submission_feature_id"');
       expect(sql).to.include('anchor_sf.submission_feature_id');
-      expect(sql.match(/security_scope_anchor/g)).to.have.length.greaterThan(1);
+      expect(sql.match(/rb_contains/g)).to.have.length.greaterThan(1);
     });
 
     it('should narrow predicate evidence by blueprint_feature_type_property_id when provided', () => {
@@ -593,7 +594,7 @@ describe('expression-evaluation', () => {
       expect(sql).to.include('sfc.target_submission_feature_id = sf.submission_feature_id');
       expect(sql).to.include('LIMIT 1');
       expect(sql).to.include('IS TRUE');
-      expect(sql).to.include('security_scope_anchor');
+      expect(sql).to.include('rb_contains');
       expect(sql).to.include('team_security_scope');
       expect(sql).to.include('42');
     });
@@ -619,7 +620,100 @@ describe('expression-evaluation', () => {
       expect(sql).to.include('"ft"."name" = \'fish\'');
       expect(sql).not.to.include('"ft"."record_end_date" is null');
       expect(sql.toLowerCase()).to.include('not exists');
-      expect(sql).to.not.include('security_scope_anchor');
+    });
+  });
+
+  describe('buildUrnFeatureTypeSubquery', () => {
+    it('is the broad feature-type subquery when the URN names no submission and no feature', () => {
+      const sql = buildUrnFeatureTypeSubquery('fish', { submissionId: null, submissionFeatureId: null }, 42).toString();
+
+      expect(sql).to.equal(buildBroadFeatureTypeSubquery('fish', 42).toString());
+    });
+
+    it('limits the features to the submission the URN names', () => {
+      const sql = buildUrnFeatureTypeSubquery('fish', { submissionId: '14', submissionFeatureId: null }, 42).toString();
+
+      expect(sql).to.include('"ft"."name" = \'fish\'');
+      expect(sql).to.include('and "sf"."submission_id" = \'14\'::integer');
+      expect(sql).to.not.include('"sf"."submission_feature_id" =');
+    });
+
+    it('limits the features to the feature the URN names', () => {
+      const sql = buildUrnFeatureTypeSubquery('fish', { submissionId: null, submissionFeatureId: '77' }, 42).toString();
+
+      expect(sql).to.include('"ft"."name" = \'fish\'');
+      expect(sql).to.include('and "sf"."submission_feature_id" = \'77\'::integer');
+      expect(sql).to.not.include('"sf"."submission_id"');
+    });
+
+    it('applies both limits, and no access filter, for a URN naming a submission and a feature in a release', () => {
+      const sql = buildUrnFeatureTypeSubquery(
+        'fish',
+        { submissionId: '14', submissionFeatureId: '77' },
+        undefined
+      ).toString();
+
+      expect(sql).to.include('and "sf"."submission_id" = \'14\'::integer');
+      expect(sql).to.include('and "sf"."submission_feature_id" = \'77\'::integer');
+      expect(sql).to.not.include('rb_contains');
+    });
+  });
+
+  describe('buildUrnExpressionTreeFeatureIdsSubquery', () => {
+    const expressionTree: NormalizedExpressionTree = {
+      type: 'expression',
+      operator: 'AND',
+      clauses: [{ ...normalizedPredicate(47, null, { type: 'number', operator: 'GreaterThan', value: 5 }) }]
+    };
+
+    it('is the expression subquery when the URN names no submission and no feature', () => {
+      const sql = buildUrnExpressionTreeFeatureIdsSubquery(
+        'survey',
+        expressionTree,
+        { submissionId: null, submissionFeatureId: null },
+        42
+      ).toString();
+
+      expect(sql).to.equal(buildExpressionTreeFeatureIdsSubquery('survey', expressionTree, 42).toString());
+    });
+
+    it('limits the anchor features to the submission the URN names', () => {
+      const sql = buildUrnExpressionTreeFeatureIdsSubquery(
+        'survey',
+        expressionTree,
+        { submissionId: '14', submissionFeatureId: null },
+        42
+      ).toString();
+
+      expect(sql).to.include('submission_feature_property_number');
+      expect(sql).to.include('and "anchor_sf"."submission_id" = \'14\'::integer');
+      expect(sql).to.not.include('"anchor_sf"."submission_feature_id" =');
+    });
+
+    it('limits the anchor features to the feature the URN names', () => {
+      const sql = buildUrnExpressionTreeFeatureIdsSubquery(
+        'survey',
+        expressionTree,
+        { submissionId: null, submissionFeatureId: '77' },
+        42
+      ).toString();
+
+      expect(sql).to.include('submission_feature_property_number');
+      expect(sql).to.include('and "anchor_sf"."submission_feature_id" = \'77\'::integer');
+      expect(sql).to.not.include('"anchor_sf"."submission_id"');
+    });
+
+    it('applies both limits, and no access filter, for a URN naming a submission and a feature in a release', () => {
+      const sql = buildUrnExpressionTreeFeatureIdsSubquery(
+        'survey',
+        expressionTree,
+        { submissionId: '14', submissionFeatureId: '77' },
+        undefined
+      ).toString();
+
+      expect(sql).to.include('and "anchor_sf"."submission_id" = \'14\'::integer');
+      expect(sql).to.include('and "anchor_sf"."submission_feature_id" = \'77\'::integer');
+      expect(sql).to.not.include('rb_contains');
     });
   });
 
@@ -627,12 +721,58 @@ describe('expression-evaluation', () => {
     it('removes the denied set once from current features', () => {
       const sql = buildBroadFeatureTypeCountSubquery('fish', 42).toString();
 
-      expect(sql).to.include('with "denied" as');
+      // caller_grants is declared before denied, which reads it.
+      expect(sql).to.match(/^with "caller_grants" as materialized \([\s\S]*\), "denied" as \(/);
+      expect(sql.match(/rb_or_agg/g)).to.have.length(1);
       expect(sql).to.include('from "submission_feature" as "sf"');
       expect(sql).to.include('sf.successor_submission_feature_id IS NULL');
       expect(sql).to.include('denied.submission_feature_id = sf.submission_feature_id');
-      expect(sql).to.include(' except ');
+      expect(sql).to.include('rb_contains');
       expect(sql).to.not.include('self_closure');
+    });
+  });
+
+  describe('caller_grants declaration', () => {
+    const twoCrossTypePredicates: NormalizedExpressionTree = {
+      type: 'expression',
+      operator: 'AND',
+      clauses: [
+        normalizedPredicate(47, null, { type: 'number', operator: 'GreaterThan', value: 5 }),
+        normalizedPredicate(48, null, { type: 'number', operator: 'LessThan', value: 10 })
+      ]
+    };
+
+    it('builds the caller union once for a signed-in expression search, however many filters read it', () => {
+      const sql = buildExpressionTreeFeatureIdsSubquery('survey', twoCrossTypePredicates, 42).toString();
+
+      expect(sql).to.match(/^with "caller_grants" as materialized \(/);
+      expect(sql.match(/rb_or_agg/g)).to.have.length(1);
+      // Anchor filter plus a forward and a reverse evidence filter per predicate.
+      expect(sql.match(/\(SELECT feature_ids FROM caller_grants\)/g)).to.have.length(5);
+      expect(sql.match(/caller_tm\.system_user_id = 42/g)).to.have.length(1);
+    });
+
+    it('declares caller_grants once for a signed-in broad search', () => {
+      const sql = buildBroadFeatureTypeSubquery('survey', 42).toString();
+
+      expect(sql).to.match(/^with "caller_grants" as materialized \(/);
+      expect(sql.match(/rb_or_agg/g)).to.have.length(1);
+    });
+
+    it('declares no caller_grants for anonymous or internal callers', () => {
+      const queries = [
+        buildExpressionTreeFeatureIdsSubquery('survey', twoCrossTypePredicates, null),
+        buildExpressionTreeFeatureIdsSubquery('survey', twoCrossTypePredicates, undefined),
+        buildUnfilteredExpressionTreeFeatureIdsSubquery('survey', twoCrossTypePredicates),
+        buildBroadFeatureTypeSubquery('survey', null),
+        buildBroadFeatureTypeSubquery('survey', undefined),
+        buildBroadFeatureTypeCountSubquery('survey', null),
+        buildExpressionTreeCountFeatureIdsSubquery('survey', twoCrossTypePredicates, null)
+      ];
+
+      for (const query of queries) {
+        expect(query.toString()).to.not.include('caller_grants');
+      }
     });
   });
 
@@ -661,7 +801,6 @@ describe('expression-evaluation', () => {
     it('applies NO security/access filter (the candidate set before access filtering)', () => {
       const sql = buildUnfilteredExpressionTreeFeatureIdsSubquery('dataset', expressionTree).toString();
 
-      expect(sql).to.not.include('security_scope_anchor');
       expect(sql).to.not.include('team_security_scope');
       expect(sql).to.not.include('submission_feature_security');
     });
@@ -786,14 +925,15 @@ describe('expression-evaluation', () => {
       expect(sql).to.include('union');
       expect(sql).to.include('submission_feature_security');
       expect(sql).to.include('security_closure');
-      expect(sql).to.include('security_scope_anchor');
+      expect(sql).to.include('rb_contains');
+      expect(sql).to.match(/^with "caller_grants" as materialized \(/);
+      expect(sql.match(/rb_or_agg\(caller_scope\.feature_ids\)/g)).to.have.length(1);
+      expect(sql).to.include('rb_contains((SELECT feature_ids FROM caller_grants), secured.submission_feature_id)');
       expect(sql).to.include('team_security_scope');
-      expect(sql).to.include('access_closure');
-      expect(sql).to.include('"access_closure"."target_submission_feature_id" = "ssa"."anchor_submission_feature_id"');
-      expect(sql).to.include('from "team_member" as "tm"');
-      expect(sql).to.include(' except ');
-      expect(sql).to.include('anchor_self');
-      expect(sql).to.include('c.source_submission_feature_id = anchor_sf.submission_feature_id');
+      expect(sql).to.include('FROM team_member caller_tm');
+      expect(sql).to.include('caller_tm.system_user_id = 42');
+      expect(sql).to.include('secured.submission_feature_id), false)');
+      expect(sql).to.not.include(' except ');
       expect(sql).to.not.include('security_closure.source_submission_feature_id = p.submission_feature_id');
     });
 
@@ -808,7 +948,6 @@ describe('expression-evaluation', () => {
 
       expect(sql).to.include('submission_feature_security');
       expect(sql).to.include('security_closure');
-      expect(sql).to.not.include('security_scope_anchor');
       expect(sql).to.include(
         '"count_direct_self" on "count_direct_self"."source_submission_feature_id" = "p"."submission_feature_id"'
       );

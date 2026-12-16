@@ -151,7 +151,7 @@ export async function createTestFeature(
   `);
   const submissionUploadId = bridgeResult.rows[0].submission_upload_id;
 
-  // Mark the upload as approved so features are eligible for security scope anchors
+  // Record the upload's review decision as approved
   await connection.sql(SQL`
     UPDATE submission_upload
     SET decision = 'approved'
@@ -179,11 +179,9 @@ export async function createTestFeature(
  * Bulk-insert N submission_features sharing a single upload record.
  *
  * Uses generate_series for efficient insertion — ~5 queries regardless of N.
- * Designed for integration tests that need large candidate sets (e.g., testing
- * keyset-paginated anchor computation across multiple batches).
+ * Designed for integration tests that need large candidate sets.
  *
- * All features share one upload record marked 'approved', so they are immediately
- * eligible for security scope anchor computation.
+ * All features share one upload record, whose review decision is recorded as approved.
  *
  * @param connection Active database connection (transaction-scoped)
  * @param submissionId The submission to attach features to

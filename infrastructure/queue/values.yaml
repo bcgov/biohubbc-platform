@@ -16,6 +16,10 @@ app:
   nodeEnv: "" # NODE_ENV specification variable
   nodeOptions: "" # NODE_OPTIONS specification variable
   timezone: America/Vancouver # Application timezone
+  # Frontend host name without a scheme (the worker prefixes https://), used for links in notification emails.
+  # Set per environment in infrastructure/biohub-platform/values-<env>.yaml, equal to the api chart's app.appHost.
+  # Empty derives the PR preview host from the environment values, as the api chart does.
+  appHost: ""
 
   # Database
   database:
@@ -24,10 +28,10 @@ app:
     port: 5432 # Database port
     # useCrunchy: true = Crunchy Postgres (DEV/TEST/PROD). Set to false for PR environments (legacy dbHost secret).
     useCrunchy: true
-    host: "" # e.g. "<release>-primary" (biohub-platform-db-dev-primary for DEV); use primary not pgbouncer (biohub_api not in PgBouncer config)
-    appSecretName: "" # e.g. "<release>-pguser-biohub-api" (biohub-platform-db-dev-pguser-biohub-api for DEV)
-    dbNameSecretName: "" # e.g. "<release>-pguser-<cluster-name>" (biohub-platform-db-dev-pguser-biohub-platform-db-dev for DEV)
-    adminSecretName: "" # e.g. "<release>-pguser-postgres" (biohub-platform-db-dev-pguser-postgres for DEV)
+    host: "" # e.g. "<release>-primary" (biohub-platform-db-dev-pg18-primary for DEV); use primary not pgbouncer (biohub_api not in PgBouncer config)
+    appSecretName: "" # e.g. "<release>-pguser-biohub-api" (biohub-platform-db-dev-pg18-pguser-biohub-api for DEV)
+    dbNameSecretName: "" # e.g. "<release>-pguser-<cluster-name>" (biohub-platform-db-dev-pg18-pguser-biohub-platform-db-dev-pg18 for DEV)
+    adminSecretName: "" # e.g. "<release>-pguser-postgres" (biohub-platform-db-dev-pg18-pguser-postgres for DEV)
     # Secret keys default in templates: user/password/dbname (override in parent values if needed)
     # PGO root CA for TLS verification (same secret name in all envs)
     caSecretName: "pgo-root-cacert"
@@ -54,6 +58,24 @@ app:
   itisTsnLookupDelayMs: "1000"
   itisRequestTimeoutMs: "30000"
 
+  # BC Notify (email)
+  bcNotify:
+    # Base URL of the BC Notify gateway, without the /api/v1/... path BcNotifyService appends. Set per
+    # environment in infrastructure/biohub-platform/values-<env>.yaml, equal to the api chart's
+    # bcNotify.apiUrl, and to the gateway of the tenant that issued the key below.
+    apiUrl: ""
+    # Secret holding the tenant's API key under the key `key`; the same secret the api reads. Optional:
+    # without it the pod starts and sending an email fails with an error naming BC_NOTIFY_API_KEY. Read when
+    # the container starts, so restart the deployment after creating or rotating it.
+    apiKeySecret: bc-notify-api-key
+    # Longest wait for one BC Notify response, in milliseconds. A positive whole number, at most 60000, so one
+    # send always ends before its notification job expires.
+    requestTimeoutMs: "30000"
+    # Secret holding the administrators' comma-separated addresses under the key `recipients`; the same secret the
+    # api reads. Optional and read at container start. An empty name leaves BC_NOTIFY_ADMIN_RECIPIENTS unset, so
+    # no administrator is emailed about new tickets.
+    adminRecipientsSecret: bc-notify-admin-recipients
+
   # Logging
   logging:
     level: "" # Log level for logs written to the console (console transport)
@@ -70,10 +92,6 @@ app:
     contributorCodeBatchSize: null # INGESTION_CONTRIBUTOR_CODE_BATCH_SIZE: contributor codes per DB insert batch (optional, omitted when unset)
     mediaBatchBytes: null # INGESTION_MEDIA_BATCH_BYTES: max buffered media bytes before flush (optional, omitted when unset)
     mediaBatchFiles: null # INGESTION_MEDIA_BATCH_FILES: max buffered media files before flush (optional, omitted when unset)
-
-  # Security scope anchor maintenance
-  security:
-    scopeAnchorBatchSize: "5000" # SECURITY_SCOPE_ANCHOR_BATCH_SIZE: anchor rows per keyset page
 
   # Upload pipeline — archive ingest controls (queue-consumed)
   uploadIngestion:

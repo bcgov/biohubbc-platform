@@ -1,4 +1,4 @@
-import { getOptionalEnv } from './env-utils';
+import { getPositiveWholeNumberEnv } from './env-utils';
 
 /** Default lifetime of a tile token, seconds. */
 const DEFAULT_TOKEN_TTL_SECONDS = 900;
@@ -23,32 +23,6 @@ export interface MartinConfig {
 }
 
 /**
- * Read a positive whole-number environment variable.
- *
- * A value that is present but unusable throws rather than falling back: silently substituting a
- * default turns a deployment typo into a service that runs with settings nobody chose.
- *
- * @param {string} name Environment variable name.
- * @param {number} defaultValue Value used when the variable is not set.
- * @return {*}  {number}
- */
-const readPositiveWholeNumber = (name: string, defaultValue: number): number => {
-  const raw = getOptionalEnv(name);
-
-  if (raw === undefined) {
-    return defaultValue;
-  }
-
-  const value = Number(raw);
-
-  if (!Number.isSafeInteger(value) || value <= 0) {
-    throw new Error(`${name} must be a positive whole number, received: ${raw}`);
-  }
-
-  return value;
-};
-
-/**
  * Read and validate the tile configuration from the environment.
  *
  * The token and the context are two expiries over one session, and the browser stops re-minting
@@ -60,9 +34,9 @@ const readPositiveWholeNumber = (name: string, defaultValue: number): number => 
  * @return {*}  {MartinConfig}
  */
 export const getMartinConfig = (): MartinConfig => {
-  const tokenTtlSeconds = readPositiveWholeNumber('MARTIN_TOKEN_TTL_SECONDS', DEFAULT_TOKEN_TTL_SECONDS);
-  const contextTtlSeconds = readPositiveWholeNumber('MARTIN_CONTEXT_TTL_SECONDS', DEFAULT_CONTEXT_TTL_SECONDS);
-  const maxLiveContexts = readPositiveWholeNumber('MARTIN_CONTEXT_MAX_LIVE', DEFAULT_MAX_LIVE_CONTEXTS);
+  const tokenTtlSeconds = getPositiveWholeNumberEnv('MARTIN_TOKEN_TTL_SECONDS', DEFAULT_TOKEN_TTL_SECONDS);
+  const contextTtlSeconds = getPositiveWholeNumberEnv('MARTIN_CONTEXT_TTL_SECONDS', DEFAULT_CONTEXT_TTL_SECONDS);
+  const maxLiveContexts = getPositiveWholeNumberEnv('MARTIN_CONTEXT_MAX_LIVE', DEFAULT_MAX_LIVE_CONTEXTS);
 
   if (contextTtlSeconds < tokenTtlSeconds) {
     throw new Error(

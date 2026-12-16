@@ -62,10 +62,7 @@ export function listDownloadVersionExports(): RequestHandler {
       const pagination = makePaginationOptionsFromRequest(req);
 
       const exportService = new DownloadExportService(connection);
-      const [exports, count] = await Promise.all([
-        exportService.listDownloadVersionExports(downloadId, pagination),
-        exportService.listDownloadVersionExportsCount(downloadId)
-      ]);
+      const { exports, count } = await exportService.listDownloadVersionExports(downloadId, pagination);
 
       await connection.commit();
 

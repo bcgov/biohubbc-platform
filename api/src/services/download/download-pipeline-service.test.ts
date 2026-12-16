@@ -1,5 +1,6 @@
 import * as parquetjs from '@dsnp/parquetjs';
 import chai, { expect } from 'chai';
+import { Knex } from 'knex';
 import { describe } from 'mocha';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
@@ -21,6 +22,7 @@ import {
 import { DownloadRepository } from '../../repositories/download/download-repository';
 import { DownloadVersionRepository } from '../../repositories/download/download-version-repository';
 import { dependencies as expressionEvaluation } from '../../repositories/expression-evaluation';
+import { SubmissionFeatureRepository } from '../../repositories/submission-feature-repository';
 import { CsvPropertyDefinition } from '../../utils/csv-utils';
 import { PARQUET_PROPERTIES_METADATA_KEY } from '../../utils/parquet-utils';
 import { CodeService } from '../code-service';
@@ -265,6 +267,9 @@ describe('DownloadPipelineService', () => {
   // Shared test data for Parquet tests
   const TEST_DOWNLOAD_ID = 'aaaa0000-0000-0000-0000-000000000042';
   const TEST_DOWNLOAD_VERSION_ID = 'dddd0000-0000-0000-0000-000000000001';
+  const TEST_GRANT = { download_version_id: TEST_DOWNLOAD_VERSION_ID };
+  const TEST_FEATURE_IDS = Buffer.from('feature-type-bitmap');
+  const TEST_FEATURE_COUNT = 7;
   const TEST_POLICY_ID = '11111111-1111-1111-1111-111111111111';
   const TEST_SOURCE: DownloadSource = { policy_id: TEST_POLICY_ID, requested_by: 7 };
 
@@ -277,6 +282,7 @@ describe('DownloadPipelineService', () => {
     effect,
     urn_submission_id: '*',
     urn_feature_type,
+    urn_feature_id: '*',
     expression_id
   });
 
@@ -315,6 +321,9 @@ describe('DownloadPipelineService', () => {
       }
     ];
 
+    const EXPRESSION_ID = '33333333-3333-3333-3333-333333333333';
+    const OTHER_EXPRESSION_ID = '44444444-4444-4444-4444-444444444444';
+
     it('expands a submission download statement to every feature type, keeping its submission limit', async () => {
       const service = new DownloadPipelineService(getMockDBConnection());
       sinon.stub(CodeService.prototype, 'getFeatureTypeProperties').resolves(mockCodes);
@@ -326,72 +335,178 @@ describe('DownloadPipelineService', () => {
       const result = await service.resolveParquetSchema(TEST_SOURCE);
 
       expect(result.featureTypes).to.deep.equal(['observation', 'survey']);
-      expect(result.statements.map((statement) => statement.urn_submission_id)).to.deep.equal(['14', '14']);
+      expect(result.statements).to.deep.equal([
+        { ...submissionStatement, urn_feature_type: 'observation' },
+        { ...submissionStatement, urn_feature_type: 'survey' }
+      ]);
     });
 
-    it('refuses a submission-limited statement that has an expression', async () => {
+    it('returns a submission-limited statement that has an expression with its submission part and expression', async () => {
+      // Verifies: a wildcard statement limited to a submission and filtered by an expression is expanded per
+      // feature type with both kept
       const service = new DownloadPipelineService(getMockDBConnection());
       sinon.stub(CodeService.prototype, 'getFeatureTypeProperties').resolves(mockCodes);
+      const submissionStatement = { ...stmt('*', EXPRESSION_ID), urn_submission_id: '14' };
       sinon
         .stub(PolicyStatementRepository.prototype, 'getActiveStatementsWithExpressionByPolicyId')
-        .resolves([{ ...stmt('*', '33333333-3333-3333-3333-333333333333'), urn_submission_id: '14' }]);
+        .resolves([submissionStatement]);
 
-      try {
-        await service.resolveParquetSchema(TEST_SOURCE);
-        expect.fail();
-      } catch (error) {
-        expect(error).to.be.instanceOf(ApiGeneralError);
-      }
+      const result = await service.resolveParquetSchema(TEST_SOURCE);
+
+      expect(result.statements).to.deep.equal([
+        { ...submissionStatement, urn_feature_type: 'observation' },
+        { ...submissionStatement, urn_feature_type: 'survey' }
+      ]);
     });
 
-    it('refuses a submission-limited statement combined with another allow statement', async () => {
+    it("gives a statement over any feature type that names one feature that feature's type, not every type", async () => {
+      // Verifies: urn:*:*:<id> is evaluated for its feature's type only, so no other type gets a query or a file
       const service = new DownloadPipelineService(getMockDBConnection());
       sinon.stub(CodeService.prototype, 'getFeatureTypeProperties').resolves(mockCodes);
+      const featureStatement = { ...stmt('*', EXPRESSION_ID), urn_feature_id: '7' };
       sinon
         .stub(PolicyStatementRepository.prototype, 'getActiveStatementsWithExpressionByPolicyId')
-        .resolves([{ ...stmt('*'), urn_submission_id: '14' }, stmt('survey', '33333333-3333-3333-3333-333333333333')]);
+        .resolves([featureStatement]);
+      const findTypeStub = sinon
+        .stub(SubmissionFeatureRepository.prototype, 'findSubmissionFeatureTypeName')
+        .resolves({ feature_type_name: 'survey' });
 
-      try {
-        await service.resolveParquetSchema(TEST_SOURCE);
-        expect.fail();
-      } catch (error) {
-        expect(error).to.be.instanceOf(ApiGeneralError);
-      }
+      const result = await service.resolveParquetSchema(TEST_SOURCE);
+
+      expect(findTypeStub).to.have.been.calledOnceWithExactly('7');
+      expect(result.statements).to.deep.equal([{ ...featureStatement, urn_feature_type: 'survey' }]);
+      expect(result.featureTypes).to.deep.equal(['survey']);
     });
 
-    it('returns featureTypes from active policy statements alongside the schema lookup', async () => {
+    it('drops a statement over any feature type whose one feature no longer exists', async () => {
+      // Verifies: a statement whose feature is gone selects nothing, so it gets no query and no file
+      const service = new DownloadPipelineService(getMockDBConnection());
+      sinon.stub(CodeService.prototype, 'getFeatureTypeProperties').resolves(mockCodes);
+      const surveyStatement = stmt('survey');
+      sinon
+        .stub(PolicyStatementRepository.prototype, 'getActiveStatementsWithExpressionByPolicyId')
+        .resolves([{ ...stmt('*'), urn_feature_id: '7' }, surveyStatement]);
+      sinon.stub(SubmissionFeatureRepository.prototype, 'findSubmissionFeatureTypeName').resolves(null);
+
+      const result = await service.resolveParquetSchema(TEST_SOURCE);
+
+      expect(result.statements).to.deep.equal([surveyStatement]);
+      expect(result.featureTypes).to.deep.equal(['survey']);
+    });
+
+    it('reads no feature type for a statement that names its type or names no feature', async () => {
+      // Verifies: only urn:*:*:<id> is looked up
+      const service = new DownloadPipelineService(getMockDBConnection());
+      sinon.stub(CodeService.prototype, 'getFeatureTypeProperties').resolves(mockCodes);
+      sinon.stub(PolicyStatementRepository.prototype, 'getActiveStatementsWithExpressionByPolicyId').resolves([
+        { ...stmt('survey'), urn_feature_id: '7' },
+        { ...stmt('*'), urn_submission_id: '14' }
+      ]);
+      const findTypeStub = sinon.stub(SubmissionFeatureRepository.prototype, 'findSubmissionFeatureTypeName');
+
+      await service.resolveParquetSchema(TEST_SOURCE);
+
+      expect(findTypeStub).not.to.have.been.called;
+    });
+
+    it('returns a submission-limited statement beside another allow statement, each with its own submission part and expression', async () => {
+      // Verifies: an unfiltered statement limited to a submission does not stand for its feature types, so the
+      // statement beside it is kept, and a feature type with two statements is listed once
+      const service = new DownloadPipelineService(getMockDBConnection());
+      sinon.stub(CodeService.prototype, 'getFeatureTypeProperties').resolves(mockCodes);
+      const submissionStatement = { ...stmt('*'), urn_submission_id: '14' };
+      const surveyStatement = stmt('survey', EXPRESSION_ID);
+      sinon
+        .stub(PolicyStatementRepository.prototype, 'getActiveStatementsWithExpressionByPolicyId')
+        .resolves([submissionStatement, surveyStatement]);
+
+      const result = await service.resolveParquetSchema(TEST_SOURCE);
+
+      expect(result.statements).to.deep.equal([
+        { ...submissionStatement, urn_feature_type: 'observation' },
+        { ...submissionStatement, urn_feature_type: 'survey' },
+        surveyStatement
+      ]);
+      expect(result.featureTypes).to.deep.equal(['observation', 'survey']);
+    });
+
+    it('keeps a wildcard statement that names a feature to its feature, beside another statement', async () => {
+      // Verifies: an unfiltered `urn:*:*:<feature>` is not the everything statement: it takes its feature's type
+      // and keeps its feature part, and the statement beside it is kept
+      const service = new DownloadPipelineService(getMockDBConnection());
+      sinon.stub(CodeService.prototype, 'getFeatureTypeProperties').resolves(mockCodes);
+      const featureStatement = { ...stmt('*'), urn_feature_id: '77' };
+      const surveyStatement = stmt('survey', EXPRESSION_ID);
+      sinon
+        .stub(PolicyStatementRepository.prototype, 'getActiveStatementsWithExpressionByPolicyId')
+        .resolves([featureStatement, surveyStatement]);
+      sinon
+        .stub(SubmissionFeatureRepository.prototype, 'findSubmissionFeatureTypeName')
+        .resolves({ feature_type_name: 'observation' });
+
+      const result = await service.resolveParquetSchema(TEST_SOURCE);
+
+      expect(result.statements).to.deep.equal([
+        { ...featureStatement, urn_feature_type: 'observation' },
+        surveyStatement
+      ]);
+    });
+
+    it('returns the statements and their feature types alongside the schema lookup', async () => {
       const mockDBConnection = getMockDBConnection();
       const service = new DownloadPipelineService(mockDBConnection);
 
       sinon.stub(CodeService.prototype, 'getFeatureTypeProperties').resolves(mockCodes);
-      const statements = [stmt('survey'), stmt('observation', '33333333-3333-3333-3333-333333333333')];
+      const surveyStatement = stmt('survey');
+      const observationStatement = stmt('observation', EXPRESSION_ID);
       sinon
         .stub(PolicyStatementRepository.prototype, 'getActiveStatementsWithExpressionByPolicyId')
-        .resolves(statements);
+        .resolves([surveyStatement, observationStatement]);
 
       const result = await service.resolveParquetSchema(TEST_SOURCE);
 
-      expect(result.featureTypes).to.deep.equal(['survey', 'observation']);
-      expect(result.statements).to.deep.equal(statements);
+      expect(result.featureTypes).to.deep.equal(['observation', 'survey']);
+      expect(result.statements).to.deep.equal([observationStatement, surveyStatement]);
       expect(result.schemaLookup.has('survey')).to.be.true;
       expect(result.schemaLookup.has('observation')).to.be.true;
     });
 
-    it('preserves the SQL ORDER BY urn_feature_type ordering of statements', async () => {
-      // Repo layer is the source of ordering; service preserves whatever order it gets.
+    it('orders statements by feature type name, then in the order they were read', async () => {
+      // Verifies: the feature types come out sorted whatever order the statements arrive in, and the
+      // statements of one feature type keep their input order
       const mockDBConnection = getMockDBConnection();
       const service = new DownloadPipelineService(mockDBConnection);
 
       sinon.stub(CodeService.prototype, 'getFeatureTypeProperties').resolves(mockCodes);
-      // Repo returns rows in urn_feature_type ASC; service must not reorder them.
-      const statements = [stmt('a'), stmt('b'), stmt('c')];
+      const firstC = stmt('c', OTHER_EXPRESSION_ID);
+      const secondC = stmt('c', EXPRESSION_ID);
       sinon
         .stub(PolicyStatementRepository.prototype, 'getActiveStatementsWithExpressionByPolicyId')
-        .resolves(statements);
+        .resolves([firstC, stmt('a'), secondC, stmt('b')]);
 
       const result = await service.resolveParquetSchema(TEST_SOURCE);
 
+      expect(result.statements).to.deep.equal([stmt('a'), stmt('b'), firstC, secondC]);
       expect(result.featureTypes).to.deep.equal(['a', 'b', 'c']);
+    });
+
+    it('lists a feature type once in featureTypes when several statements select it', async () => {
+      // Verifies: featureTypes is the distinct feature types of the statements
+      const service = new DownloadPipelineService(getMockDBConnection());
+      sinon.stub(CodeService.prototype, 'getFeatureTypeProperties').resolves(mockCodes);
+      sinon
+        .stub(PolicyStatementRepository.prototype, 'getActiveStatementsWithExpressionByPolicyId')
+        .resolves([
+          stmt('observation', EXPRESSION_ID),
+          { ...stmt('survey'), urn_submission_id: '14' },
+          { ...stmt('survey'), urn_feature_id: '77' },
+          stmt('survey', EXPRESSION_ID)
+        ]);
+
+      const result = await service.resolveParquetSchema(TEST_SOURCE);
+
+      expect(result.statements).to.have.length(4);
+      expect(result.featureTypes).to.deep.equal(['observation', 'survey']);
     });
 
     it('expands wildcard statements into concrete sorted feature type statements', async () => {
@@ -399,7 +514,7 @@ describe('DownloadPipelineService', () => {
       const service = new DownloadPipelineService(mockDBConnection);
 
       sinon.stub(CodeService.prototype, 'getFeatureTypeProperties').resolves([...mockCodes].reverse());
-      const wildcardStatement = stmt('*', '33333333-3333-3333-3333-333333333333');
+      const wildcardStatement = stmt('*', EXPRESSION_ID);
       sinon
         .stub(PolicyStatementRepository.prototype, 'getActiveStatementsWithExpressionByPolicyId')
         .resolves([wildcardStatement]);
@@ -419,10 +534,13 @@ describe('DownloadPipelineService', () => {
 
       sinon.stub(CodeService.prototype, 'getFeatureTypeProperties').resolves(mockCodes);
       const wildcardStatement = stmt('*', null);
-      const concreteStatement = stmt('survey', '33333333-3333-3333-3333-333333333333');
       sinon
         .stub(PolicyStatementRepository.prototype, 'getActiveStatementsWithExpressionByPolicyId')
-        .resolves([wildcardStatement, concreteStatement]);
+        .resolves([
+          stmt('survey', EXPRESSION_ID),
+          { ...stmt('observation'), urn_submission_id: '14' },
+          wildcardStatement
+        ]);
 
       const result = await service.resolveParquetSchema(TEST_SOURCE);
 
@@ -433,13 +551,14 @@ describe('DownloadPipelineService', () => {
       ]);
     });
 
-    it('combines filtered wildcard and concrete allow statements for the same feature type', async () => {
+    it('returns each expression of a feature type as its own statement', async () => {
+      // Verifies: a filtered wildcard and a filtered concrete statement for one feature type are both kept
       const mockDBConnection = getMockDBConnection();
       const service = new DownloadPipelineService(mockDBConnection);
 
       sinon.stub(CodeService.prototype, 'getFeatureTypeProperties').resolves(mockCodes);
-      const wildcardStatement = stmt('*', '33333333-3333-3333-3333-333333333333');
-      const observationStatement = stmt('observation', '44444444-4444-4444-4444-444444444444');
+      const wildcardStatement = stmt('*', EXPRESSION_ID);
+      const observationStatement = stmt('observation', OTHER_EXPRESSION_ID);
       sinon
         .stub(PolicyStatementRepository.prototype, 'getActiveStatementsWithExpressionByPolicyId')
         .resolves([wildcardStatement, observationStatement]);
@@ -448,30 +567,81 @@ describe('DownloadPipelineService', () => {
 
       expect(result.featureTypes).to.deep.equal(['observation', 'survey']);
       expect(result.statements).to.deep.equal([
-        {
-          ...wildcardStatement,
-          urn_feature_type: 'observation',
-          expression_ids: ['33333333-3333-3333-3333-333333333333', '44444444-4444-4444-4444-444444444444']
-        },
+        { ...wildcardStatement, urn_feature_type: 'observation' },
+        observationStatement,
         { ...wildcardStatement, urn_feature_type: 'survey' }
       ]);
     });
 
-    it('ignores deny statements and lets broad concrete allow statements dominate filtered statements', async () => {
+    it('returns statements with the same URN and expression once, keeping the first', async () => {
+      // Verifies: a repeat is found after wildcard expansion, by submission, feature type, feature and expression
+      const service = new DownloadPipelineService(getMockDBConnection());
+      sinon.stub(CodeService.prototype, 'getFeatureTypeProperties').resolves(mockCodes);
+      const firstSurvey = stmt('survey', EXPRESSION_ID);
+      const repeatedSurvey = { ...firstSurvey, policy_statement_id: '55555555-5555-5555-5555-555555555555' };
+      const wildcardStatement = {
+        ...firstSurvey,
+        policy_statement_id: '66666666-6666-6666-6666-666666666666',
+        urn_feature_type: '*'
+      };
+      sinon
+        .stub(PolicyStatementRepository.prototype, 'getActiveStatementsWithExpressionByPolicyId')
+        .resolves([firstSurvey, repeatedSurvey, wildcardStatement]);
+
+      const result = await service.resolveParquetSchema(TEST_SOURCE);
+
+      expect(result.statements).to.deep.equal([{ ...wildcardStatement, urn_feature_type: 'observation' }, firstSurvey]);
+    });
+
+    it('keeps statements that differ in one of submission, feature or expression', async () => {
+      // Verifies: only a statement equal in every URN part and in its expression is a repeat
+      const service = new DownloadPipelineService(getMockDBConnection());
+      sinon.stub(CodeService.prototype, 'getFeatureTypeProperties').resolves(mockCodes);
+      const statements = [
+        { ...stmt('survey'), urn_submission_id: '14' },
+        { ...stmt('survey'), urn_submission_id: '15' },
+        { ...stmt('survey'), urn_feature_id: '77' },
+        { ...stmt('survey'), urn_submission_id: '14', urn_feature_id: '77' },
+        stmt('survey', EXPRESSION_ID),
+        stmt('survey', OTHER_EXPRESSION_ID),
+        { ...stmt('survey', EXPRESSION_ID), urn_submission_id: '14' }
+      ];
+      sinon
+        .stub(PolicyStatementRepository.prototype, 'getActiveStatementsWithExpressionByPolicyId')
+        .resolves(statements);
+
+      const result = await service.resolveParquetSchema(TEST_SOURCE);
+
+      expect(result.statements).to.deep.equal(statements);
+    });
+
+    it('ignores deny statements and lets an unfiltered statement over a whole feature type stand for that type alone', async () => {
+      // Verifies: `urn:*:survey:*` with no expression replaces every other survey statement, and leaves the
+      // statements of another feature type as they are
       const mockDBConnection = getMockDBConnection();
       const service = new DownloadPipelineService(mockDBConnection);
 
       sinon.stub(CodeService.prototype, 'getFeatureTypeProperties').resolves(mockCodes);
       const surveyAllow = stmt('survey');
-      const repeatedSurveyAllow = stmt('survey', '33333333-3333-3333-3333-333333333333');
+      const observationStatements = [
+        stmt('observation', EXPRESSION_ID),
+        { ...stmt('observation'), urn_submission_id: '14' }
+      ];
       sinon
         .stub(PolicyStatementRepository.prototype, 'getActiveStatementsWithExpressionByPolicyId')
-        .resolves([stmt('observation', null, PolicyEffect.DENY), surveyAllow, repeatedSurveyAllow]);
+        .resolves([
+          stmt('observation', null, PolicyEffect.DENY),
+          ...observationStatements,
+          stmt('survey', EXPRESSION_ID),
+          { ...stmt('survey'), urn_submission_id: '14' },
+          { ...stmt('survey'), urn_feature_id: '77' },
+          surveyAllow
+        ]);
 
       const result = await service.resolveParquetSchema(TEST_SOURCE);
 
-      expect(result.featureTypes).to.deep.equal(['survey']);
-      expect(result.statements).to.deep.equal([surveyAllow]);
+      expect(result.featureTypes).to.deep.equal(['observation', 'survey']);
+      expect(result.statements).to.deep.equal([...observationStatements, surveyAllow]);
     });
 
     it('returns empty featureTypes and statements for a policy with no active statements', async () => {
@@ -485,6 +655,454 @@ describe('DownloadPipelineService', () => {
 
       expect(result.featureTypes).to.deep.equal([]);
       expect(result.statements).to.deep.equal([]);
+    });
+  });
+
+  // A subquery stub that exposes toSQL() — the only surface the service uses on
+  // the returned Knex.QueryBuilder.
+  const subqueryStub = (sql = 'SELECT 1', bindings: unknown[] = []) =>
+    ({
+      toSQL: () => ({ sql, bindings })
+    } as unknown as Knex.QueryBuilder);
+
+  describe('buildDownloadFeatureIdsQuery', () => {
+    const mockTree = { type: 'expression', operator: 'AND', clauses: [] } as unknown as ExpressionTree;
+    const normalizedTree = {
+      type: 'expression',
+      operator: 'AND',
+      clauses: []
+    } as unknown as NormalizedExpressionTree;
+
+    it('returns null without building a subquery when there are no statements', async () => {
+      // Verifies: an empty statement list short-circuits to null (the caller stores the empty set)
+      const service = new DownloadPipelineService(getMockDBConnection());
+      const buildUrnStub = sinon.stub(expressionEvaluation, 'buildUrnFeatureTypeSubquery');
+      const buildUrnExpressionStub = sinon.stub(expressionEvaluation, 'buildUrnExpressionTreeFeatureIdsSubquery');
+
+      const result = await service.buildDownloadFeatureIdsQuery(TEST_SOURCE, [], null);
+
+      expect(result).to.be.null;
+      expect(buildUrnStub).to.not.have.been.called;
+      expect(buildUrnExpressionStub).to.not.have.been.called;
+    });
+
+    it('uses the expression-tree path when statement.expression_id is set', async () => {
+      // Verifies: a filtered statement is read, normalized and compiled through the expression builder
+
+      // Step 1: Stub the expression read, normalization and the two subquery builders
+      const service = new DownloadPipelineService(getMockDBConnection());
+      const readTreeStub = sinon.stub(ExpressionTreeService.prototype, 'readExpressionTree').resolves(mockTree);
+      const validateStub = sinon
+        .stub(ExpressionTreeNormalizationService.prototype, 'normalize')
+        .resolves(normalizedTree);
+      const buildUrnExpressionStub = sinon
+        .stub(expressionEvaluation, 'buildUrnExpressionTreeFeatureIdsSubquery')
+        .returns(subqueryStub('SELECT expression', ['observation']));
+      const buildUrnStub = sinon.stub(expressionEvaluation, 'buildUrnFeatureTypeSubquery');
+
+      const expressionId = '44444444-4444-4444-4444-444444444444';
+
+      // Step 2: Build the query for one filtered statement over every submission and feature
+      const result = await service.buildDownloadFeatureIdsQuery(TEST_SOURCE, [stmt('observation', expressionId)], null);
+
+      // Step 3: The expression path ran for the statement's feature type and requesting user, with no
+      // submission or feature limit
+      expect(readTreeStub).to.have.been.calledOnceWith(expressionId);
+      expect(validateStub).to.have.been.calledOnceWith(mockTree);
+      expect(buildUrnExpressionStub).to.have.been.calledOnceWithExactly(
+        'observation',
+        normalizedTree,
+        { submissionId: null, submissionFeatureId: null },
+        TEST_SOURCE.requested_by
+      );
+      expect(buildUrnStub).to.not.have.been.called;
+
+      // Step 4: A single subquery is returned compiled, as is
+      expect(result).to.deep.equal({ sql: 'SELECT expression', bindings: ['observation'] });
+    });
+
+    it('passes the submission and feature parts of a filtered statement to the expression builder', async () => {
+      // Verifies: an expression applies within the statement's URN, not over the whole feature type
+      const service = new DownloadPipelineService(getMockDBConnection());
+      sinon.stub(ExpressionTreeService.prototype, 'readExpressionTree').resolves(mockTree);
+      sinon.stub(ExpressionTreeNormalizationService.prototype, 'normalize').resolves(normalizedTree);
+      const buildUrnExpressionStub = sinon
+        .stub(expressionEvaluation, 'buildUrnExpressionTreeFeatureIdsSubquery')
+        .returns(subqueryStub('SELECT expression', []));
+
+      await service.buildDownloadFeatureIdsQuery(
+        TEST_SOURCE,
+        [
+          {
+            ...stmt('observation', '44444444-4444-4444-4444-444444444444'),
+            urn_submission_id: '14',
+            urn_feature_id: '77'
+          }
+        ],
+        null
+      );
+
+      expect(buildUrnExpressionStub).to.have.been.calledOnceWithExactly(
+        'observation',
+        normalizedTree,
+        { submissionId: '14', submissionFeatureId: '77' },
+        TEST_SOURCE.requested_by
+      );
+    });
+
+    it('uses the feature-type path when statement.expression_id is null', async () => {
+      // Verifies: an unfiltered statement selects the whole feature type without reading an expression
+      const service = new DownloadPipelineService(getMockDBConnection());
+      const readTreeStub = sinon.stub(ExpressionTreeService.prototype, 'readExpressionTree');
+      const buildUrnExpressionStub = sinon.stub(expressionEvaluation, 'buildUrnExpressionTreeFeatureIdsSubquery');
+      const buildUrnStub = sinon
+        .stub(expressionEvaluation, 'buildUrnFeatureTypeSubquery')
+        .returns(subqueryStub('SELECT broad', []));
+
+      const result = await service.buildDownloadFeatureIdsQuery(TEST_SOURCE, [stmt('observation', null)], null);
+
+      expect(readTreeStub).to.not.have.been.called;
+      expect(buildUrnExpressionStub).to.not.have.been.called;
+      expect(buildUrnStub).to.have.been.calledOnceWithExactly(
+        'observation',
+        { submissionId: null, submissionFeatureId: null },
+        TEST_SOURCE.requested_by
+      );
+      expect(result).to.deep.equal({ sql: 'SELECT broad', bindings: [] });
+    });
+
+    it('passes the submission and feature parts of an unfiltered statement to the feature-type builder', async () => {
+      // Verifies: each URN part is read on its own; `*` is no limit and an id is passed as a number
+
+      // Step 1: Return a real subquery per statement
+      const service = new DownloadPipelineService(getMockDBConnection());
+      const buildUrnStub = sinon
+        .stub(expressionEvaluation, 'buildUrnFeatureTypeSubquery')
+        .callsFake(() => getKnex().select('submission_feature_id').from('submission_feature'));
+
+      // Step 2: Build the query for a submission, a feature, and a feature within a submission
+      await service.buildDownloadFeatureIdsQuery(
+        TEST_SOURCE,
+        [
+          { ...stmt('observation'), urn_submission_id: '14' },
+          { ...stmt('observation'), urn_feature_id: '77' },
+          { ...stmt('observation'), urn_submission_id: '14', urn_feature_id: '77' }
+        ],
+        null
+      );
+
+      // Step 3: Each statement's own parts reached the builder
+      expect(buildUrnStub.getCalls().map((call) => call.args)).to.deep.equal([
+        ['observation', { submissionId: '14', submissionFeatureId: null }, TEST_SOURCE.requested_by],
+        ['observation', { submissionId: null, submissionFeatureId: '77' }, TEST_SOURCE.requested_by],
+        ['observation', { submissionId: '14', submissionFeatureId: '77' }, TEST_SOURCE.requested_by]
+      ]);
+    });
+
+    it('passes source.requested_by (the requesting user) — NOT the worker identity — through to the security filter', async () => {
+      // Verifies: visibility is judged for the download's requesting user
+      const service = new DownloadPipelineService(getMockDBConnection());
+      const buildUrnStub = sinon
+        .stub(expressionEvaluation, 'buildUrnFeatureTypeSubquery')
+        .returns(subqueryStub('SELECT broad', []));
+
+      const requestingUserId = 999;
+      const sourceWithRequester: DownloadSource = { policy_id: TEST_POLICY_ID, requested_by: requestingUserId };
+
+      await service.buildDownloadFeatureIdsQuery(sourceWithRequester, [stmt('observation', null)], null);
+
+      expect(buildUrnStub).to.have.been.calledOnceWithExactly(
+        'observation',
+        { submissionId: null, submissionFeatureId: null },
+        requestingUserId
+      );
+    });
+
+    it('passes no user to the security filter, on the feature-type and the expression path, when given a data request release grant', async () => {
+      // Verifies: a data release is built with no access filter for the requesting user
+
+      // Step 1: Stub both subquery builders and the expression read
+      const service = new DownloadPipelineService(getMockDBConnection());
+      const expressionId = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+      sinon.stub(ExpressionTreeService.prototype, 'readExpressionTree').resolves(mockTree);
+      sinon.stub(ExpressionTreeNormalizationService.prototype, 'normalize').resolves(normalizedTree);
+      const buildUrnStub = sinon
+        .stub(expressionEvaluation, 'buildUrnFeatureTypeSubquery')
+        .returns(getKnex().select('submission_feature_id').from('broad'));
+      const buildUrnExpressionStub = sinon
+        .stub(expressionEvaluation, 'buildUrnExpressionTreeFeatureIdsSubquery')
+        .returns(getKnex().select('submission_feature_id').from('filtered'));
+
+      // Step 2: Build the query for one unfiltered statement limited to a submission and one filtered
+      // statement, without the requester's filter
+      await service.buildDownloadFeatureIdsQuery(
+        TEST_SOURCE,
+        [{ ...stmt('observation', null), urn_submission_id: '14' }, stmt('survey', expressionId)],
+        TEST_GRANT
+      );
+
+      // Step 3: Neither builder received the requesting user
+      expect(buildUrnStub).to.have.been.calledOnceWithExactly(
+        'observation',
+        { submissionId: '14', submissionFeatureId: null },
+        undefined
+      );
+      expect(buildUrnExpressionStub).to.have.been.calledOnceWithExactly(
+        'survey',
+        normalizedTree,
+        { submissionId: null, submissionFeatureId: null },
+        undefined
+      );
+    });
+
+    it('combines several statements with UNION ALL, keeping their bindings in order', async () => {
+      // Verifies: one subquery per statement, combined without a de-duplication pass over the ids
+
+      // Step 1: Return a real subquery per statement
+      const service = new DownloadPipelineService(getMockDBConnection());
+      const knex = getKnex();
+      const buildUrnStub = sinon.stub(expressionEvaluation, 'buildUrnFeatureTypeSubquery');
+      buildUrnStub.onCall(0).returns(knex.select(knex.raw('?::int as submission_feature_id', [1])));
+      buildUrnStub.onCall(1).returns(knex.select(knex.raw('?::int as submission_feature_id', [2])));
+
+      // Step 2: Build the query for two statements of one feature type
+      const result = await service.buildDownloadFeatureIdsQuery(
+        TEST_SOURCE,
+        [
+          { ...stmt('survey'), urn_submission_id: '14' },
+          { ...stmt('survey'), urn_feature_id: '77' }
+        ],
+        null
+      );
+
+      // Step 3: The two are combined with UNION ALL and the bindings follow statement order
+      expect(result?.sql).to.equal(
+        '(select ?::int as submission_feature_id) union all (select ?::int as submission_feature_id)'
+      );
+      expect(result?.bindings).to.deep.equal([1, 2]);
+    });
+
+    it('combines unfiltered and filtered statements in one UNION ALL, one operand per statement', async () => {
+      // Verifies: an unfiltered statement and two filtered statements of another feature type compile to
+      // (unfiltered) UNION ALL (expression 1) UNION ALL (expression 2), with bindings in that order
+
+      // Step 1: Return a real subquery for the unfiltered statement and for each expression
+      const service = new DownloadPipelineService(getMockDBConnection());
+      const readTreeStub = sinon.stub(ExpressionTreeService.prototype, 'readExpressionTree').resolves(mockTree);
+      sinon.stub(ExpressionTreeNormalizationService.prototype, 'normalize').resolves(normalizedTree);
+
+      const knex = getKnex();
+      const buildUrnStub = sinon
+        .stub(expressionEvaluation, 'buildUrnFeatureTypeSubquery')
+        .returns(knex.select(knex.raw('?::int as broad_id', [10])));
+      const buildUrnExpressionStub = sinon.stub(expressionEvaluation, 'buildUrnExpressionTreeFeatureIdsSubquery');
+      buildUrnExpressionStub.onCall(0).returns(knex.select(knex.raw('?::int as first_expression_id', [20])));
+      buildUrnExpressionStub.onCall(1).returns(knex.select(knex.raw('?::int as second_expression_id', [30])));
+
+      const expressionIds = ['44444444-4444-4444-4444-444444444444', '55555555-5555-5555-5555-555555555555'];
+
+      // Step 2: Build the query for an unfiltered statement followed by two filtered statements
+      const result = await service.buildDownloadFeatureIdsQuery(
+        TEST_SOURCE,
+        [stmt('survey', null), stmt('observation', expressionIds[0]), stmt('observation', expressionIds[1])],
+        null
+      );
+
+      // Step 3: Each builder was called for its own statement's feature type, each expression read once
+      expect(buildUrnStub).to.have.been.calledOnceWithExactly(
+        'survey',
+        { submissionId: null, submissionFeatureId: null },
+        TEST_SOURCE.requested_by
+      );
+      expect(readTreeStub.getCalls().map((call) => call.args[0])).to.deep.equal(expressionIds);
+      expect(buildUrnExpressionStub.getCalls().map((call) => call.args[0])).to.deep.equal([
+        'observation',
+        'observation'
+      ]);
+
+      // Step 4: Every statement is one operand of the same UNION ALL
+      expect(result?.sql).to.equal(
+        '(select ?::int as broad_id) union all ' +
+          '(select ?::int as first_expression_id) union all (select ?::int as second_expression_id)'
+      );
+
+      // Step 5: The bindings follow the SQL: the unfiltered statement's, then each expression's
+      expect(result?.bindings).to.deep.equal([10, 20, 30]);
+    });
+
+    it('returns knex placeholder SQL that keeps a literal question mark escaped', async () => {
+      // Verifies: the SQL is handed on uncompiled (`?` placeholders, `\\?` for a literal question
+      // mark such as a jsonb operator), so embedding it in knex.raw binds the right values
+
+      // Step 1: Return a real subquery whose SQL holds a literal `?` operator and one binding
+      const service = new DownloadPipelineService(getMockDBConnection());
+      const knex = getKnex();
+      sinon
+        .stub(expressionEvaluation, 'buildUrnFeatureTypeSubquery')
+        .returns(knex.select('submission_feature_id').from('submission_feature').whereRaw('data \\? ?', ['key']));
+
+      // Step 2: Build the query
+      const result = await service.buildDownloadFeatureIdsQuery(TEST_SOURCE, [stmt('observation', null)], null);
+
+      // Step 3: The placeholder stays `?` and the operator stays escaped
+      expect(result?.sql).to.equal('select "submission_feature_id" from "submission_feature" where data \\? ?');
+      expect(result?.bindings).to.deep.equal(['key']);
+
+      // Step 4: Embedded in a raw statement with one more binding, the operator comes out as a plain
+      // `?` and the two bindings take positions 1 and 2
+      const compiled = knex.raw(`SELECT 1 FROM (${result?.sql}) ids LIMIT ?`, [...(result?.bindings ?? []), 5]);
+      expect(compiled.toSQL().toNative()).to.deep.equal({
+        sql: 'SELECT 1 FROM (select "submission_feature_id" from "submission_feature" where data ? $1) ids LIMIT $2',
+        bindings: ['key', 5]
+      });
+    });
+  });
+
+  describe('listDownloadVersionFileFeatureSets', () => {
+    it('returns one entry per feature type of the given types and the stored set, sorted, each with its ids', async () => {
+      // Verifies: a type only in the stored set is added, a type in both appears once with its
+      // bitmap and count, a type with a statement and no stored feature gets null ids and a count of
+      // 0, and the result is ordered by name whatever order the inputs came in
+
+      // Step 1: The stored set holds 'survey' and 'capture' features
+      const service = new DownloadPipelineService(getMockDBConnection());
+      const captureIds = Buffer.from('capture-bitmap');
+      const surveyIds = Buffer.from('survey-bitmap');
+      const listStub = sinon.stub(DownloadVersionRepository.prototype, 'listDownloadVersionFeatureIdsByType').resolves([
+        { name: 'survey', feature_ids: surveyIds, feature_count: 5 },
+        { name: 'capture', feature_ids: captureIds, feature_count: 2 }
+      ]);
+
+      // Step 2: The resolved statements cover 'survey' and 'observation'
+      const result = await service.listDownloadVersionFileFeatureSets(TEST_DOWNLOAD_VERSION_ID, [
+        'survey',
+        'observation'
+      ]);
+
+      // Step 3: The stored set is read once for the version, and the union is sorted and de-duplicated
+      expect(listStub).to.have.been.calledOnceWithExactly(TEST_DOWNLOAD_VERSION_ID);
+      expect(result).to.deep.equal([
+        { featureTypeName: 'capture', featureIds: captureIds, featureCount: 2 },
+        { featureTypeName: 'observation', featureIds: null, featureCount: 0 },
+        { featureTypeName: 'survey', featureIds: surveyIds, featureCount: 5 }
+      ]);
+    });
+
+    it('keeps a feature type that has a statement but no feature in the stored set', async () => {
+      // Verifies: an empty stored set does not drop the statements' types (they get an empty file)
+      const service = new DownloadPipelineService(getMockDBConnection());
+      sinon.stub(DownloadVersionRepository.prototype, 'listDownloadVersionFeatureIdsByType').resolves([]);
+
+      const result = await service.listDownloadVersionFileFeatureSets(TEST_DOWNLOAD_VERSION_ID, ['survey']);
+
+      expect(result).to.deep.equal([{ featureTypeName: 'survey', featureIds: null, featureCount: 0 }]);
+    });
+  });
+
+  describe('storeDownloadVersionFeatureSet', () => {
+    it('stores the compiled feature-id query on the version, then returns the stored set size', async () => {
+      // Verifies: the compiled SQL and bindings go to the store, and the returned count is read back
+      // from the stored set after the store
+
+      // Step 1: Stub the subquery builder and the two repository calls
+      const service = new DownloadPipelineService(getMockDBConnection());
+      sinon
+        .stub(expressionEvaluation, 'buildUrnFeatureTypeSubquery')
+        .returns(subqueryStub('SELECT broad WHERE type = ?', ['observation']));
+      sinon.stub(DownloadVersionRepository.prototype, 'findDataRequestReleaseGrant').resolves(null);
+      const updateStub = sinon.stub(DownloadVersionRepository.prototype, 'updateDownloadVersionFeatureIds').resolves();
+      const sizeStub = sinon
+        .stub(DownloadVersionRepository.prototype, 'findDownloadVersionFeatureSetSize')
+        .resolves(12);
+
+      // Step 2: Store the set
+      const result = await service.storeDownloadVersionFeatureSet({
+        downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
+        source: TEST_SOURCE,
+        statements: [stmt('observation', null)]
+      });
+
+      // Step 3: The store received the version, the compiled SQL and its bindings
+      expect(updateStub).to.have.been.calledOnceWithExactly(TEST_DOWNLOAD_VERSION_ID, 'SELECT broad WHERE type = ?', [
+        'observation'
+      ]);
+
+      // Step 4: The size is read for the same version, after the store
+      expect(sizeStub).to.have.been.calledOnceWithExactly(TEST_DOWNLOAD_VERSION_ID);
+      expect(sizeStub).to.have.been.calledAfter(updateStub);
+      expect(result).to.equal(12);
+    });
+
+    it("filters for the requester unless the version is a data request's release, which is stored unfiltered", async () => {
+      // Verifies: the store decides the filter from the version's data request release grant, for
+      // the version being stored; no caller passes it
+      const service = new DownloadPipelineService(getMockDBConnection());
+      const releaseStub = sinon.stub(DownloadVersionRepository.prototype, 'findDataRequestReleaseGrant');
+      releaseStub.onFirstCall().resolves(null);
+      releaseStub.onSecondCall().resolves(TEST_GRANT);
+      const buildQuerySpy = sinon.spy(service, 'buildDownloadFeatureIdsQuery');
+      const buildUrnStub = sinon
+        .stub(expressionEvaluation, 'buildUrnFeatureTypeSubquery')
+        .returns(subqueryStub('SELECT broad', []));
+      sinon.stub(DownloadVersionRepository.prototype, 'updateDownloadVersionFeatureIds').resolves();
+      sinon.stub(DownloadVersionRepository.prototype, 'findDownloadVersionFeatureSetSize').resolves(2);
+      const statements = [stmt('observation', null)];
+      const payload = { downloadVersionId: TEST_DOWNLOAD_VERSION_ID, source: TEST_SOURCE, statements };
+
+      await service.storeDownloadVersionFeatureSet(payload);
+      await service.storeDownloadVersionFeatureSet(payload);
+
+      expect(releaseStub).to.have.always.been.calledWithExactly(TEST_DOWNLOAD_VERSION_ID);
+      expect(buildQuerySpy.firstCall).to.have.been.calledWithExactly(TEST_SOURCE, statements, null);
+      expect(buildUrnStub.firstCall).to.have.been.calledWithExactly(
+        'observation',
+        { submissionId: null, submissionFeatureId: null },
+        TEST_SOURCE.requested_by
+      );
+      expect(buildQuerySpy.secondCall).to.have.been.calledWithExactly(TEST_SOURCE, statements, TEST_GRANT);
+      expect(buildUrnStub.secondCall).to.have.been.calledWithExactly(
+        'observation',
+        { submissionId: null, submissionFeatureId: null },
+        undefined
+      );
+    });
+
+    it('stores the empty set (null query, no bindings) when the download has no statements', async () => {
+      // Verifies: no statements still stores a set, so the version records "built, empty"
+      const service = new DownloadPipelineService(getMockDBConnection());
+      sinon.stub(DownloadVersionRepository.prototype, 'findDataRequestReleaseGrant').resolves(null);
+      const updateStub = sinon.stub(DownloadVersionRepository.prototype, 'updateDownloadVersionFeatureIds').resolves();
+      sinon.stub(DownloadVersionRepository.prototype, 'findDownloadVersionFeatureSetSize').resolves(0);
+
+      const result = await service.storeDownloadVersionFeatureSet({
+        downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
+        source: TEST_SOURCE,
+        statements: []
+      });
+
+      expect(updateStub).to.have.been.calledOnceWithExactly(TEST_DOWNLOAD_VERSION_ID, null, []);
+      expect(result).to.equal(0);
+    });
+
+    it('throws ApiGeneralError naming the version when no set is stored after the update', async () => {
+      // Verifies: a version with no stored set after the store is a broken invariant, not a count of 0
+      const service = new DownloadPipelineService(getMockDBConnection());
+      sinon.stub(DownloadVersionRepository.prototype, 'findDataRequestReleaseGrant').resolves(null);
+      sinon.stub(DownloadVersionRepository.prototype, 'updateDownloadVersionFeatureIds').resolves();
+      sinon.stub(DownloadVersionRepository.prototype, 'findDownloadVersionFeatureSetSize').resolves(null);
+
+      try {
+        await service.storeDownloadVersionFeatureSet({
+          downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
+          source: TEST_SOURCE,
+          statements: []
+        });
+        expect.fail('Expected error');
+      } catch (error) {
+        expect(error).to.be.instanceOf(ApiGeneralError);
+        expect((error as ApiGeneralError).message).to.equal('Download version has no stored feature set');
+        expect((error as ApiGeneralError).errors).to.deep.include({ downloadVersionId: TEST_DOWNLOAD_VERSION_ID });
+      }
     });
   });
 
@@ -522,192 +1140,37 @@ describe('DownloadPipelineService', () => {
       return { mockWriter, openStreamStub, uploadStub, insertArtifactStub, linkStub };
     };
 
-    // A subquery stub that exposes toSQL().toNative() — the only surface the
-    // service uses on the returned Knex.QueryBuilder.
-    const subqueryStub = (sql = 'SELECT 1', bindings: any[] = []) =>
-      ({
-        toSQL: () => ({ toNative: () => ({ sql, bindings }) })
-      } as any);
+    it('opens the cursor on the feature type part of the stored feature set, without evaluating the policy', async () => {
+      // Verifies: the rows come from the ids the caller passes for this feature type; the writer builds no
+      // feature-id subquery
 
-    it('uses the expression-tree path when statement.expression_id is set', async () => {
-      const mockDBConnection = getMockDBConnection();
-      const service = new DownloadPipelineService(mockDBConnection);
+      // Step 1: Stub the pipeline, the cursor and the subquery builders
+      const service = new DownloadPipelineService(getMockDBConnection());
       stubParquetPipeline();
-
-      const mockTree = { type: 'expression', operator: 'AND', clauses: [] } as unknown as ExpressionTree;
-      const normalizedTree = {
-        type: 'expression',
-        operator: 'AND',
-        clauses: []
-      } as unknown as NormalizedExpressionTree;
-      const readTreeStub = sinon.stub(ExpressionTreeService.prototype, 'readExpressionTree').resolves(mockTree);
-      const validateStub = sinon
-        .stub(ExpressionTreeNormalizationService.prototype, 'normalize')
-        .resolves(normalizedTree);
-      const buildExprSubqueryStub = sinon
-        .stub(expressionEvaluation, 'buildExpressionTreeFeatureIdsSubquery')
-        .returns(subqueryStub('SELECT expression', []));
-      const buildBroadStub = sinon.stub(expressionEvaluation, 'buildBroadFeatureTypeSubquery');
-      sinon.stub(DownloadRepository.prototype, 'streamFeatureBaseBySearchQueryAndType').returns(mockBaseCursor([]));
-
-      const expressionId = '44444444-4444-4444-4444-444444444444';
-
-      await service.writeFeatureTypeParquet({
-        downloadId: TEST_DOWNLOAD_ID,
-        downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
-        source: TEST_SOURCE,
-        properties: mockProperties,
-        featureTypeName: 'observation',
-        statement: stmt('observation', expressionId)
-      });
-
-      expect(readTreeStub).to.have.been.calledOnceWith(expressionId);
-      expect(validateStub).to.have.been.calledOnceWith(mockTree);
-      expect(buildExprSubqueryStub).to.have.been.calledOnceWith(
-        'observation',
-        normalizedTree,
-        TEST_SOURCE.requested_by
-      );
-      expect(buildBroadStub).to.not.have.been.called;
-    });
-
-    it('unions multiple expression ids for one effective feature-type statement', async () => {
-      const mockDBConnection = getMockDBConnection();
-      const service = new DownloadPipelineService(mockDBConnection);
-      stubParquetPipeline();
-
-      const mockTree = { type: 'expression', operator: 'AND', clauses: [] } as unknown as ExpressionTree;
-      const normalizedTree = {
-        type: 'expression',
-        operator: 'AND',
-        clauses: []
-      } as unknown as NormalizedExpressionTree;
-      const readTreeStub = sinon.stub(ExpressionTreeService.prototype, 'readExpressionTree').resolves(mockTree);
-      sinon.stub(ExpressionTreeNormalizationService.prototype, 'normalize').resolves(normalizedTree);
-
-      const knex = getKnex();
-      const buildExprSubqueryStub = sinon.stub(expressionEvaluation, 'buildExpressionTreeFeatureIdsSubquery');
-      buildExprSubqueryStub.onCall(0).returns(knex.select(knex.raw('?::int as submission_feature_id', [1])));
-      buildExprSubqueryStub.onCall(1).returns(knex.select(knex.raw('?::int as submission_feature_id', [2])));
-      const buildBroadStub = sinon.stub(expressionEvaluation, 'buildBroadFeatureTypeSubquery');
       const streamStub = sinon
-        .stub(DownloadRepository.prototype, 'streamFeatureBaseBySearchQueryAndType')
+        .stub(DownloadRepository.prototype, 'streamFeatureBaseByFeatureIds')
         .returns(mockBaseCursor([]));
-
-      const expressionIds = ['44444444-4444-4444-4444-444444444444', '55555555-5555-5555-5555-555555555555'];
-
-      await service.writeFeatureTypeParquet({
-        downloadId: TEST_DOWNLOAD_ID,
-        downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
-        source: TEST_SOURCE,
-        properties: mockProperties,
-        featureTypeName: 'observation',
-        statement: { ...stmt('observation', expressionIds[0]), expression_ids: expressionIds }
-      });
-
-      expect(readTreeStub.getCalls().map((call) => call.args[0])).to.deep.equal(expressionIds);
-      expect(buildExprSubqueryStub).to.have.been.calledTwice;
-      expect(buildBroadStub).to.not.have.been.called;
-      expect(streamStub.firstCall.args[1]).to.contain('union');
-    });
-
-    it('uses the broad path when statement.expression_id is null', async () => {
-      const mockDBConnection = getMockDBConnection();
-      const service = new DownloadPipelineService(mockDBConnection);
-      stubParquetPipeline();
-
       const readTreeStub = sinon.stub(ExpressionTreeService.prototype, 'readExpressionTree');
-      const buildExprSubqueryStub = sinon.stub(expressionEvaluation, 'buildExpressionTreeFeatureIdsSubquery');
-      const buildBroadStub = sinon
-        .stub(expressionEvaluation, 'buildBroadFeatureTypeSubquery')
-        .returns(subqueryStub('SELECT broad', []));
-      sinon.stub(DownloadRepository.prototype, 'streamFeatureBaseBySearchQueryAndType').returns(mockBaseCursor([]));
+      const buildUrnExpressionStub = sinon.stub(expressionEvaluation, 'buildUrnExpressionTreeFeatureIdsSubquery');
+      const buildUrnStub = sinon.stub(expressionEvaluation, 'buildUrnFeatureTypeSubquery');
 
+      // Step 2: Write one feature type
       await service.writeFeatureTypeParquet({
         downloadId: TEST_DOWNLOAD_ID,
         downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
-        source: TEST_SOURCE,
         properties: mockProperties,
         featureTypeName: 'observation',
-        statement: stmt('observation', null)
+        featureIds: TEST_FEATURE_IDS,
+        featureCount: TEST_FEATURE_COUNT
       });
 
+      // Step 3: The cursor is named by the download and the type, and reads the type's ids
+      expect(streamStub).to.have.been.calledOnceWithExactly(TEST_DOWNLOAD_ID, 'observation', TEST_FEATURE_IDS);
+
+      // Step 4: Nothing was evaluated
       expect(readTreeStub).to.not.have.been.called;
-      expect(buildExprSubqueryStub).to.not.have.been.called;
-      expect(buildBroadStub).to.have.been.calledOnceWith('observation', TEST_SOURCE.requested_by);
-    });
-
-    it('uses the submission subquery when the statement is limited to one submission', async () => {
-      const mockDBConnection = getMockDBConnection();
-      const service = new DownloadPipelineService(mockDBConnection);
-      stubParquetPipeline();
-
-      const buildBroadStub = sinon.stub(expressionEvaluation, 'buildBroadFeatureTypeSubquery');
-      const buildSubmissionStub = sinon
-        .stub(expressionEvaluation, 'buildSubmissionFeatureTypeSubquery')
-        .returns(subqueryStub('SELECT submission', [14]));
-      const streamStub = sinon
-        .stub(DownloadRepository.prototype, 'streamFeatureBaseBySearchQueryAndType')
-        .returns(mockBaseCursor([]));
-
-      await service.writeFeatureTypeParquet({
-        downloadId: TEST_DOWNLOAD_ID,
-        downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
-        source: TEST_SOURCE,
-        properties: mockProperties,
-        featureTypeName: 'observation',
-        statement: { ...stmt('observation', null), urn_submission_id: '14' }
-      });
-
-      expect(buildBroadStub).to.not.have.been.called;
-      expect(buildSubmissionStub).to.have.been.calledOnceWithExactly('observation', 14, TEST_SOURCE.requested_by);
-      expect(streamStub).to.have.been.calledOnceWith(TEST_DOWNLOAD_ID, 'SELECT submission', [14], 'observation');
-    });
-
-    it('does not limit the broad subquery to a submission when the statement covers every submission', async () => {
-      const mockDBConnection = getMockDBConnection();
-      const service = new DownloadPipelineService(mockDBConnection);
-      stubParquetPipeline();
-
-      sinon.stub(expressionEvaluation, 'buildBroadFeatureTypeSubquery').returns(subqueryStub('SELECT broad', []));
-      const buildSubmissionStub = sinon.stub(expressionEvaluation, 'buildSubmissionFeatureTypeSubquery');
-      sinon.stub(DownloadRepository.prototype, 'streamFeatureBaseBySearchQueryAndType').returns(mockBaseCursor([]));
-
-      await service.writeFeatureTypeParquet({
-        downloadId: TEST_DOWNLOAD_ID,
-        downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
-        source: TEST_SOURCE,
-        properties: mockProperties,
-        featureTypeName: 'observation',
-        statement: stmt('observation', null)
-      });
-
-      expect(buildSubmissionStub).to.not.have.been.called;
-    });
-
-    it('passes source.requested_by (the requesting user) — NOT the worker identity — through to the security filter', async () => {
-      const mockDBConnection = getMockDBConnection();
-      const service = new DownloadPipelineService(mockDBConnection);
-      stubParquetPipeline();
-
-      const buildBroadStub = sinon
-        .stub(expressionEvaluation, 'buildBroadFeatureTypeSubquery')
-        .returns(subqueryStub('SELECT broad', []));
-      sinon.stub(DownloadRepository.prototype, 'streamFeatureBaseBySearchQueryAndType').returns(mockBaseCursor([]));
-
-      const requestingUserId = 999;
-      const sourceWithRequester: DownloadSource = { policy_id: TEST_POLICY_ID, requested_by: requestingUserId };
-
-      await service.writeFeatureTypeParquet({
-        downloadId: TEST_DOWNLOAD_ID,
-        downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
-        source: sourceWithRequester,
-        properties: mockProperties,
-        featureTypeName: 'observation',
-        statement: stmt('observation', null)
-      });
-
-      expect(buildBroadStub).to.have.been.calledOnceWith('observation', requestingUserId);
+      expect(buildUrnExpressionStub).to.not.have.been.called;
+      expect(buildUrnStub).to.not.have.been.called;
     });
 
     it('streams features through the writer and uploads with deterministic S3 key', async () => {
@@ -715,7 +1178,6 @@ describe('DownloadPipelineService', () => {
       const service = new DownloadPipelineService(mockDBConnection);
       const { mockWriter, uploadStub } = stubParquetPipeline();
 
-      sinon.stub(expressionEvaluation, 'buildBroadFeatureTypeSubquery').returns(subqueryStub('SELECT broad', []));
       const baseBatch = [
         {
           submission_feature_id: 1,
@@ -725,9 +1187,7 @@ describe('DownloadPipelineService', () => {
           parent_uuid: null
         }
       ];
-      sinon
-        .stub(DownloadRepository.prototype, 'streamFeatureBaseBySearchQueryAndType')
-        .returns(mockBaseCursor([baseBatch]));
+      sinon.stub(DownloadRepository.prototype, 'streamFeatureBaseByFeatureIds').returns(mockBaseCursor([baseBatch]));
       sinon
         .stub(DownloadRepository.prototype, 'fetchTypedPropertyRows')
         .resolves([{ submission_feature_id: 1, name: 'species', value: 'moose' }]);
@@ -735,10 +1195,10 @@ describe('DownloadPipelineService', () => {
       await service.writeFeatureTypeParquet({
         downloadId: TEST_DOWNLOAD_ID,
         downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
-        source: TEST_SOURCE,
         properties: mockProperties,
         featureTypeName: 'observation',
-        statement: stmt('observation', null)
+        featureIds: TEST_FEATURE_IDS,
+        featureCount: TEST_FEATURE_COUNT
       });
 
       expect(mockWriter.appendRow).to.have.been.calledOnce;
@@ -754,16 +1214,15 @@ describe('DownloadPipelineService', () => {
       const service = new DownloadPipelineService(mockDBConnection);
       const { mockWriter } = stubParquetPipeline();
 
-      sinon.stub(expressionEvaluation, 'buildBroadFeatureTypeSubquery').returns(subqueryStub('SELECT broad', []));
-      sinon.stub(DownloadRepository.prototype, 'streamFeatureBaseBySearchQueryAndType').returns(mockBaseCursor([]));
+      sinon.stub(DownloadRepository.prototype, 'streamFeatureBaseByFeatureIds').returns(mockBaseCursor([]));
 
       await service.writeFeatureTypeParquet({
         downloadId: TEST_DOWNLOAD_ID,
         downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
-        source: TEST_SOURCE,
         properties: mockSpatialProperties,
         featureTypeName: 'observation',
-        statement: stmt('observation', null)
+        featureIds: TEST_FEATURE_IDS,
+        featureCount: TEST_FEATURE_COUNT
       });
 
       expect(mockWriter.setMetadata).to.have.been.calledTwice;
@@ -777,16 +1236,15 @@ describe('DownloadPipelineService', () => {
       const service = new DownloadPipelineService(mockDBConnection);
       const { mockWriter } = stubParquetPipeline();
 
-      sinon.stub(expressionEvaluation, 'buildBroadFeatureTypeSubquery').returns(subqueryStub('SELECT broad', []));
-      sinon.stub(DownloadRepository.prototype, 'streamFeatureBaseBySearchQueryAndType').returns(mockBaseCursor([]));
+      sinon.stub(DownloadRepository.prototype, 'streamFeatureBaseByFeatureIds').returns(mockBaseCursor([]));
 
       await service.writeFeatureTypeParquet({
         downloadId: TEST_DOWNLOAD_ID,
         downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
-        source: TEST_SOURCE,
         properties: mockProperties,
         featureTypeName: 'observation',
-        statement: stmt('observation', null)
+        featureIds: TEST_FEATURE_IDS,
+        featureCount: TEST_FEATURE_COUNT
       });
 
       expect(mockWriter.setMetadata).to.have.been.calledOnce;
@@ -799,16 +1257,15 @@ describe('DownloadPipelineService', () => {
       const service = new DownloadPipelineService(mockDBConnection);
       const { insertArtifactStub } = stubParquetPipeline();
 
-      sinon.stub(expressionEvaluation, 'buildBroadFeatureTypeSubquery').returns(subqueryStub('SELECT broad', []));
-      sinon.stub(DownloadRepository.prototype, 'streamFeatureBaseBySearchQueryAndType').returns(mockBaseCursor([]));
+      sinon.stub(DownloadRepository.prototype, 'streamFeatureBaseByFeatureIds').returns(mockBaseCursor([]));
 
       await service.writeFeatureTypeParquet({
         downloadId: TEST_DOWNLOAD_ID,
         downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
-        source: TEST_SOURCE,
         properties: mockProperties,
         featureTypeName: 'observation',
-        statement: stmt('observation', null)
+        featureIds: TEST_FEATURE_IDS,
+        featureCount: TEST_FEATURE_COUNT
       });
 
       expect(insertArtifactStub).to.have.been.calledOnce;
@@ -844,9 +1301,8 @@ describe('DownloadPipelineService', () => {
         .stub(ObjectStorageService.prototype, 'uploadStream')
         .rejects(new Error('S3 upload aborted by caller'));
 
-      sinon.stub(expressionEvaluation, 'buildBroadFeatureTypeSubquery').returns(subqueryStub('SELECT broad', []));
       sinon
-        .stub(DownloadRepository.prototype, 'streamFeatureBaseBySearchQueryAndType')
+        .stub(DownloadRepository.prototype, 'streamFeatureBaseByFeatureIds')
         .returns(mockBaseCursor([[{ submission_feature_id: 1 }]]));
       const hydrateError = new Error('hydration blew up');
       sinon.stub(DownloadPipelineService.prototype, 'hydrateFeatureBatch').rejects(hydrateError);
@@ -856,10 +1312,10 @@ describe('DownloadPipelineService', () => {
         await service.writeFeatureTypeParquet({
           downloadId: TEST_DOWNLOAD_ID,
           downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
-          source: TEST_SOURCE,
           properties: mockProperties,
           featureTypeName: 'observation',
-          statement: stmt('observation', null)
+          featureIds: TEST_FEATURE_IDS,
+          featureCount: TEST_FEATURE_COUNT
         });
       } catch (e) {
         caught = e;
@@ -893,9 +1349,8 @@ describe('DownloadPipelineService', () => {
         .stub(ObjectStorageService.prototype, 'uploadStream')
         .returns(new Promise<void>(() => undefined));
 
-      sinon.stub(expressionEvaluation, 'buildBroadFeatureTypeSubquery').returns(subqueryStub('SELECT broad', []));
       sinon
-        .stub(DownloadRepository.prototype, 'streamFeatureBaseBySearchQueryAndType')
+        .stub(DownloadRepository.prototype, 'streamFeatureBaseByFeatureIds')
         .returns(mockBaseCursor([[{ submission_feature_id: 1 }]]));
       const hydrateError = new Error('hydration blew up');
       sinon.stub(DownloadPipelineService.prototype, 'hydrateFeatureBatch').rejects(hydrateError);
@@ -909,10 +1364,10 @@ describe('DownloadPipelineService', () => {
         await service.writeFeatureTypeParquet({
           downloadId: TEST_DOWNLOAD_ID,
           downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
-          source: TEST_SOURCE,
           properties: mockProperties,
           featureTypeName: 'observation',
-          statement: stmt('observation', null)
+          featureIds: TEST_FEATURE_IDS,
+          featureCount: TEST_FEATURE_COUNT
         });
       } catch (e) {
         caught = e;
@@ -940,18 +1395,17 @@ describe('DownloadPipelineService', () => {
         .stub(ObjectStorageService.prototype, 'uploadStream')
         .rejects(new Error('S3 upload aborted by caller'));
 
-      sinon.stub(expressionEvaluation, 'buildBroadFeatureTypeSubquery').returns(subqueryStub('SELECT broad', []));
-      sinon.stub(DownloadRepository.prototype, 'streamFeatureBaseBySearchQueryAndType').returns(mockBaseCursor([]));
+      sinon.stub(DownloadRepository.prototype, 'streamFeatureBaseByFeatureIds').returns(mockBaseCursor([]));
 
       let caught: unknown;
       try {
         await service.writeFeatureTypeParquet({
           downloadId: TEST_DOWNLOAD_ID,
           downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
-          source: TEST_SOURCE,
           properties: mockProperties,
           featureTypeName: 'observation',
-          statement: stmt('observation', null)
+          featureIds: TEST_FEATURE_IDS,
+          featureCount: TEST_FEATURE_COUNT
         });
       } catch (e) {
         caught = e;
@@ -962,163 +1416,35 @@ describe('DownloadPipelineService', () => {
       expect(uploadStub).to.have.been.calledOnce;
     });
 
-    it('does not start the upload when readExpressionTree fails before upload setup', async () => {
-      // The stricter form of the same fix: every cheap precondition that *can* throw
-      // (expression read, semantic validation, subquery build) runs BEFORE upload
-      // creation, so a thrown precondition leaves the worker with zero S3 state to
-      // clean up. This test pins that ordering — uploadStream is never called.
-      const mockDBConnection = getMockDBConnection();
-      const service = new DownloadPipelineService(mockDBConnection);
-
-      const treeError = new Error('expression tree gone');
-      sinon.stub(ExpressionTreeService.prototype, 'readExpressionTree').rejects(treeError);
-
-      const uploadStub = sinon.stub(ObjectStorageService.prototype, 'uploadStream');
-      sinon.stub(parquetjs.ParquetWriter, 'openStream');
-      sinon.stub(expressionEvaluation, 'buildExpressionTreeFeatureIdsSubquery');
-
-      let caught: unknown;
-      try {
-        await service.writeFeatureTypeParquet({
-          downloadId: TEST_DOWNLOAD_ID,
-          downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
-          source: TEST_SOURCE,
-          properties: mockProperties,
-          featureTypeName: 'observation',
-          statement: stmt('observation', '44444444-4444-4444-4444-444444444444')
-        });
-      } catch (e) {
-        caught = e;
-      }
-
-      expect(caught).to.equal(treeError);
-      expect(uploadStub).to.not.have.been.called;
-    });
-
     it('links the artifact to the download version (not the download) after the artifact row is created', async () => {
       // Verifies: the produced artifact is linked via createDownloadVersionArtifact against the
-      // version id — keyed by feature type — and that the link write happens after the artifact
-      // row exists (the FK requires the artifact first).
+      // version id — keyed by feature type, with the payload's feature count — and that the link
+      // write happens after the artifact row exists (the FK requires the artifact first).
       const mockDBConnection = getMockDBConnection();
       const service = new DownloadPipelineService(mockDBConnection);
       const { insertArtifactStub, linkStub } = stubParquetPipeline();
 
-      sinon.stub(expressionEvaluation, 'buildBroadFeatureTypeSubquery').returns(subqueryStub('SELECT broad', []));
-      sinon.stub(DownloadRepository.prototype, 'streamFeatureBaseBySearchQueryAndType').returns(mockBaseCursor([]));
+      sinon.stub(DownloadRepository.prototype, 'streamFeatureBaseByFeatureIds').returns(mockBaseCursor([]));
 
       await service.writeFeatureTypeParquet({
         downloadId: TEST_DOWNLOAD_ID,
         downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
-        source: TEST_SOURCE,
         properties: mockProperties,
         featureTypeName: 'observation',
-        statement: stmt('observation', null)
+        featureIds: TEST_FEATURE_IDS,
+        featureCount: TEST_FEATURE_COUNT
       });
 
       expect(insertArtifactStub).to.have.been.calledOnce;
       expect(linkStub).to.have.been.calledOnce;
-      // (downloadVersionId, artifact_id, featureTypeName) — version-keyed, not download-keyed.
-      expect(linkStub.firstCall.args[0]).to.equal(TEST_DOWNLOAD_VERSION_ID);
-      expect(linkStub.firstCall.args[1]).to.equal('bbbb0000-0000-0000-0000-000000000001');
-      expect(linkStub.firstCall.args[2]).to.equal('observation');
+      // (downloadVersionId, artifact_id, featureTypeName, featureCount) — version-keyed, not download-keyed.
+      expect(linkStub).to.have.been.calledOnceWithExactly(
+        TEST_DOWNLOAD_VERSION_ID,
+        'bbbb0000-0000-0000-0000-000000000001',
+        'observation',
+        TEST_FEATURE_COUNT
+      );
       expect(linkStub).to.have.been.calledAfter(insertArtifactStub);
-    });
-
-    // Minimal hydrated feature for the row-count tests — shape matches what
-    // hydrateFeatureBatch assembles (ParquetFeatureData).
-    const hydratedFeature = (id: number) => ({
-      submission_feature_id: id,
-      uuid: `uuid-${id}`,
-      feature_type_name: 'observation',
-      data: { species: 'moose' },
-      parent_uuid: null
-    });
-
-    it('returns the accumulated hydrated row count across cursor batches', async () => {
-      // Verifies: the count is accumulated during the streaming write (2 batches → 2 + 1
-      // hydrated rows → 3) so the caller can persist the version's total at materialization
-      // time instead of computing a live COUNT later.
-      const mockDBConnection = getMockDBConnection();
-      const service = new DownloadPipelineService(mockDBConnection);
-      const { mockWriter } = stubParquetPipeline();
-
-      sinon.stub(expressionEvaluation, 'buildBroadFeatureTypeSubquery').returns(subqueryStub('SELECT broad', []));
-      sinon
-        .stub(DownloadRepository.prototype, 'streamFeatureBaseBySearchQueryAndType')
-        .returns(
-          mockBaseCursor([[{ submission_feature_id: 1 }, { submission_feature_id: 2 }], [{ submission_feature_id: 3 }]])
-        );
-
-      const hydrateStub = sinon.stub(DownloadPipelineService.prototype, 'hydrateFeatureBatch');
-      hydrateStub.onCall(0).resolves([hydratedFeature(1), hydratedFeature(2)]);
-      hydrateStub.onCall(1).resolves([hydratedFeature(3)]);
-
-      const result = await service.writeFeatureTypeParquet({
-        downloadId: TEST_DOWNLOAD_ID,
-        downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
-        source: TEST_SOURCE,
-        properties: mockProperties,
-        featureTypeName: 'observation',
-        statement: stmt('observation', null)
-      });
-
-      expect(result).to.equal(3);
-      expect(mockWriter.appendRow).to.have.been.calledThrice;
-    });
-
-    it('counts HYDRATED rows, not base cursor rows', async () => {
-      // Verifies: the count reflects what actually lands in the Parquet file — the hydrated
-      // rows written through appendRow — not the raw base cursor batch size.
-      const mockDBConnection = getMockDBConnection();
-      const service = new DownloadPipelineService(mockDBConnection);
-      const { mockWriter } = stubParquetPipeline();
-
-      sinon.stub(expressionEvaluation, 'buildBroadFeatureTypeSubquery').returns(subqueryStub('SELECT broad', []));
-      // Base batch has 3 rows...
-      sinon
-        .stub(DownloadRepository.prototype, 'streamFeatureBaseBySearchQueryAndType')
-        .returns(
-          mockBaseCursor([[{ submission_feature_id: 1 }, { submission_feature_id: 2 }, { submission_feature_id: 3 }]])
-        );
-      // ...but hydration resolves only 2.
-      sinon
-        .stub(DownloadPipelineService.prototype, 'hydrateFeatureBatch')
-        .resolves([hydratedFeature(1), hydratedFeature(2)]);
-
-      const result = await service.writeFeatureTypeParquet({
-        downloadId: TEST_DOWNLOAD_ID,
-        downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
-        source: TEST_SOURCE,
-        properties: mockProperties,
-        featureTypeName: 'observation',
-        statement: stmt('observation', null)
-      });
-
-      expect(result).to.equal(2);
-      expect(mockWriter.appendRow).to.have.been.calledTwice;
-    });
-
-    it('returns 0 (not undefined/NaN) for an empty cursor', async () => {
-      // Verifies: a feature type with no visible rows still reports an explicit numeric 0 so
-      // the caller's sum stays a number.
-      const mockDBConnection = getMockDBConnection();
-      const service = new DownloadPipelineService(mockDBConnection);
-      const { mockWriter } = stubParquetPipeline();
-
-      sinon.stub(expressionEvaluation, 'buildBroadFeatureTypeSubquery').returns(subqueryStub('SELECT broad', []));
-      sinon.stub(DownloadRepository.prototype, 'streamFeatureBaseBySearchQueryAndType').returns(mockBaseCursor([]));
-
-      const result = await service.writeFeatureTypeParquet({
-        downloadId: TEST_DOWNLOAD_ID,
-        downloadVersionId: TEST_DOWNLOAD_VERSION_ID,
-        source: TEST_SOURCE,
-        properties: mockProperties,
-        featureTypeName: 'observation',
-        statement: stmt('observation', null)
-      });
-
-      expect(result).to.equal(0);
-      expect(mockWriter.appendRow).to.not.have.been.called;
     });
   });
 

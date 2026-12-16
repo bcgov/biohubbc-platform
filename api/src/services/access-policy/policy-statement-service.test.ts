@@ -3,13 +3,14 @@ import { describe } from 'mocha';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import { getMockDBConnection } from '../../__mocks__/db';
-import { ApiValidationError } from '../../errors/api-error';
+import { ApiConflictError, ApiValidationError } from '../../errors/api-error';
 import {
   CreatePolicyStatement,
   PolicyEffect,
   PolicyStatement,
   UpdatePolicyStatement
 } from '../../models/policy-statement';
+import { PolicyRepository } from '../../repositories/authorization/policy-repository';
 import { PolicyStatementRepository } from '../../repositories/authorization/policy-statement-repository';
 import { TeamPolicyRepository } from '../../repositories/authorization/team-policy-repository';
 import { PolicyExpressionRepository } from '../../repositories/policy-expression-repository';
@@ -36,6 +37,193 @@ describe('PolicyStatementService', () => {
 
   afterEach(() => {
     sinon.restore();
+  });
+
+  const DENY_REFUSAL =
+    "A data request's policy cannot have a deny statement. Narrow it with allow statements and expressions.";
+  const policyDataRequest = { data_request_id: '66666666-6666-6666-6666-666666666666' };
+
+  describe('deny statements on a data request’s policy', () => {
+    const policyId = '22222222-2222-2222-2222-222222222222';
+    const statementOf = (effect: PolicyEffect): PolicyStatement => ({
+      policy_statement_id: '11111111-1111-1111-1111-111111111111',
+      policy_id: policyId,
+      effect,
+      submission_feature_urn: 'urn:1:survey:1',
+      security_scope_id: '55555555-5555-5555-5555-555555555555',
+      policy_expression_id: null
+    });
+
+    it('createPolicyStatement refuses a deny statement before anything is written', async () => {
+      const findDataRequestStub = sinon
+        .stub(PolicyRepository.prototype, 'findPolicyDataRequest')
+        .resolves(policyDataRequest);
+      const insertStub = sinon.stub(PolicyStatementRepository.prototype, 'insertPolicyStatement');
+      const refreshStub = sinon.stub(SecurityScopeService.prototype, 'refreshAccessForPolicy');
+
+      try {
+        await service.createPolicyStatement({
+          policy_id: policyId,
+          effect: PolicyEffect.DENY,
+          submission_feature_urn: 'urn:1:survey:1'
+        });
+        expect.fail();
+      } catch (error) {
+        expect(error).to.be.instanceOf(ApiConflictError);
+        expect((error as ApiConflictError).message).to.equal(DENY_REFUSAL);
+      }
+
+      expect(findDataRequestStub).to.have.been.calledOnceWithExactly(policyId);
+      expect(insertStub).not.to.have.been.called;
+      expect(refreshStub).not.to.have.been.called;
+    });
+
+    it('createPolicyStatement stores a deny statement on a policy no data request owns', async () => {
+      sinon.stub(PolicyRepository.prototype, 'findPolicyDataRequest').resolves(null);
+      const insertStub = sinon
+        .stub(PolicyStatementRepository.prototype, 'insertPolicyStatement')
+        .resolves(statementOf(PolicyEffect.DENY));
+      sinon.stub(SecurityScopeService.prototype, 'refreshAccessForPolicy').resolves();
+
+      const result = await service.createPolicyStatement({
+        policy_id: policyId,
+        effect: PolicyEffect.DENY,
+        submission_feature_urn: 'urn:1:survey:1'
+      });
+
+      expect(result.effect).to.equal(PolicyEffect.DENY);
+      expect(insertStub).to.have.been.calledOnce;
+    });
+
+    it('createPolicyStatement does not look for a data request when the effect is allow', async () => {
+      const findDataRequestStub = sinon.stub(PolicyRepository.prototype, 'findPolicyDataRequest');
+      sinon
+        .stub(PolicyStatementRepository.prototype, 'insertPolicyStatement')
+        .resolves(statementOf(PolicyEffect.ALLOW));
+      sinon.stub(SecurityScopeService.prototype, 'refreshAccessForPolicy').resolves();
+
+      await service.createPolicyStatement({
+        policy_id: policyId,
+        effect: PolicyEffect.ALLOW,
+        submission_feature_urn: 'urn:*:survey:*'
+      });
+
+      expect(findDataRequestStub).not.to.have.been.called;
+    });
+
+    for (const storedEffect of [PolicyEffect.ALLOW, PolicyEffect.DENY]) {
+      it(`updatePolicyStatement refuses a payload that sets deny on a stored ${storedEffect} statement, before anything is written`, async () => {
+        sinon.stub(PolicyStatementRepository.prototype, 'getPolicyStatement').resolves(statementOf(storedEffect));
+        const findDataRequestStub = sinon
+          .stub(PolicyRepository.prototype, 'findPolicyDataRequest')
+          .resolves(policyDataRequest);
+        const updateStub = sinon.stub(PolicyStatementRepository.prototype, 'updatePolicyStatement');
+        const refreshStub = sinon.stub(SecurityScopeService.prototype, 'refreshAccessForPolicy');
+
+        try {
+          await service.updatePolicyStatement('11111111-1111-1111-1111-111111111111', { effect: PolicyEffect.DENY });
+          expect.fail();
+        } catch (error) {
+          expect(error).to.be.instanceOf(ApiConflictError);
+          expect((error as ApiConflictError).message).to.equal(DENY_REFUSAL);
+        }
+
+        expect(findDataRequestStub).to.have.been.calledOnceWithExactly(policyId);
+        expect(updateStub).not.to.have.been.called;
+        expect(refreshStub).not.to.have.been.called;
+      });
+    }
+
+    it('updatePolicyStatement saves an update that does not include the effect of a stored deny statement, without looking for a data request', async () => {
+      const stored = statementOf(PolicyEffect.DENY);
+      sinon.stub(PolicyStatementRepository.prototype, 'getPolicyStatement').resolves(stored);
+      const findDataRequestStub = sinon
+        .stub(PolicyRepository.prototype, 'findPolicyDataRequest')
+        .resolves(policyDataRequest);
+      const updateStub = sinon.stub(PolicyStatementRepository.prototype, 'updatePolicyStatement').resolves(stored);
+
+      const result = await service.updatePolicyStatement(stored.policy_statement_id, { policy_expression_id: null });
+
+      expect(result).to.eql(stored);
+      expect(findDataRequestStub).not.to.have.been.called;
+      expect(updateStub).to.have.been.calledOnce;
+    });
+
+    it('updatePolicyStatement does not look for a data request when the payload sets allow', async () => {
+      const stored = statementOf(PolicyEffect.DENY);
+      sinon.stub(PolicyStatementRepository.prototype, 'getPolicyStatement').resolves(stored);
+      const findDataRequestStub = sinon.stub(PolicyRepository.prototype, 'findPolicyDataRequest');
+      sinon
+        .stub(PolicyStatementRepository.prototype, 'updatePolicyStatement')
+        .resolves(statementOf(PolicyEffect.ALLOW));
+      sinon.stub(SecurityScopeService.prototype, 'refreshAccessForPolicy').resolves();
+
+      await service.updatePolicyStatement(stored.policy_statement_id, { effect: PolicyEffect.ALLOW });
+
+      expect(findDataRequestStub).not.to.have.been.called;
+    });
+  });
+
+  describe('allow statements naming a submission or a feature on a data request’s policy', () => {
+    const policyId = '22222222-2222-2222-2222-222222222222';
+    const securityScopeId = '55555555-5555-5555-5555-555555555555';
+    const statementOf = (urn: string): PolicyStatement => ({
+      policy_statement_id: '11111111-1111-1111-1111-111111111111',
+      policy_id: policyId,
+      effect: PolicyEffect.ALLOW,
+      submission_feature_urn: urn,
+      security_scope_id: securityScopeId,
+      policy_expression_id: null
+    });
+
+    for (const urn of ['urn:42:*:*', 'urn:42:survey:*', 'urn:*:survey:7', 'urn:42:survey:7']) {
+      it(`createPolicyStatement stores an allow statement for ${urn}`, async () => {
+        // A data request owns the policy.
+        sinon.stub(PolicyRepository.prototype, 'findPolicyDataRequest').resolves(policyDataRequest);
+        const insertStub = sinon
+          .stub(PolicyStatementRepository.prototype, 'insertPolicyStatement')
+          .resolves(statementOf(urn));
+        const refreshStub = sinon.stub(SecurityScopeService.prototype, 'refreshAccessForPolicy').resolves();
+
+        await service.createPolicyStatement({
+          policy_id: policyId,
+          effect: PolicyEffect.ALLOW,
+          submission_feature_urn: urn
+        });
+
+        expect(SecurityScopeService.prototype.ensureSecurityScope).to.have.been.calledOnceWithExactly(urn);
+        expect(insertStub).to.have.been.calledOnceWithExactly({
+          policy_id: policyId,
+          effect: PolicyEffect.ALLOW,
+          security_scope_id: securityScopeId,
+          policy_expression_id: undefined
+        });
+        expect(refreshStub).to.have.been.calledOnceWithExactly(policyId);
+      });
+
+      it(`updatePolicyStatement saves a payload that sets the URN to ${urn}`, async () => {
+        const stored = statementOf('urn:*:survey:*');
+        sinon.stub(PolicyStatementRepository.prototype, 'getPolicyStatement').resolves(stored);
+        // A data request owns the policy.
+        sinon.stub(PolicyRepository.prototype, 'findPolicyDataRequest').resolves(policyDataRequest);
+        const updateStub = sinon
+          .stub(PolicyStatementRepository.prototype, 'updatePolicyStatement')
+          .resolves(statementOf(urn));
+        const refreshStub = sinon.stub(SecurityScopeService.prototype, 'refreshAccessForPolicy').resolves();
+
+        await service.updatePolicyStatement(stored.policy_statement_id, { submission_feature_urn: urn });
+
+        expect(SecurityScopeService.prototype.ensureSecurityScope).to.have.been.calledOnceWithExactly(urn);
+        expect(updateStub).to.have.been.calledOnceWithExactly(stored.policy_statement_id, {
+          policy_id: undefined,
+          effect: undefined,
+          security_scope_id: securityScopeId,
+          policy_expression_id: undefined,
+          record_end_date: undefined
+        });
+        expect(refreshStub).to.have.been.calledOnceWithExactly(policyId);
+      });
+    }
   });
 
   describe('createPolicyStatement', () => {
@@ -145,6 +333,7 @@ describe('PolicyStatementService', () => {
           policy_statement_id: '11111111-1111-1111-1111-111111111111',
           urn_submission_id: '*',
           urn_feature_type: 'survey',
+          urn_feature_id: '*',
           effect: PolicyEffect.ALLOW,
           expression_id: null
         },
@@ -152,6 +341,7 @@ describe('PolicyStatementService', () => {
           policy_statement_id: '22222222-2222-2222-2222-222222222222',
           urn_submission_id: '*',
           urn_feature_type: 'observation',
+          urn_feature_id: '*',
           effect: PolicyEffect.ALLOW,
           expression_id: '33333333-3333-3333-3333-333333333333'
         }
@@ -179,6 +369,8 @@ describe('PolicyStatementService', () => {
       };
       const stub = sinon.stub(PolicyStatementRepository.prototype, 'updatePolicyStatement').resolves(mockStatement);
       sinon.stub(PolicyStatementRepository.prototype, 'getPolicyStatement').resolves(mockStatement);
+      // No data request owns the policy, so a deny effect is not refused.
+      sinon.stub(PolicyRepository.prototype, 'findPolicyDataRequest').resolves(null);
       const refreshStub = sinon.stub(SecurityScopeService.prototype, 'refreshAccessForPolicy').resolves();
 
       const updateData: UpdatePolicyStatement = {

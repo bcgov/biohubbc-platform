@@ -13,19 +13,22 @@ import { BaseRepository } from '../base-repository';
 /**
  * Row shape for an active policy statement joined to its (optional) linked expression.
  *
- * The download pipeline reads one row per active statement on a policy and uses it to
- * decide, per feature type, whether to evaluate an expression tree (`expression_id` set)
- * or fall back to a broad "all features of this type" projection (`expression_id` null).
+ * The download pipeline reads one row per active statement on a policy. The three URN
+ * parts say which features the statement covers: `urn_submission_id` and `urn_feature_id`
+ * are `*` or the id of one submission or one feature, and `urn_feature_type` is `*` or a
+ * feature type name. `expression_id` says whether an expression tree narrows them (set)
+ * or every feature the URN covers is selected (null).
  *
  * The link is a LEFT JOIN because not every statement has a linked expression: a
- * statement without one means "everything of this feature type that the policy creator
- * can see at export time".
+ * statement without one means "everything its URN covers that the policy creator can see
+ * at export time".
  */
 export const ActivePolicyStatementWithExpression = z.object({
   policy_statement_id: z.guid(),
   effect: z.nativeEnum(PolicyEffect),
   urn_submission_id: z.string(),
   urn_feature_type: z.string(),
+  urn_feature_id: z.string(),
   expression_id: z.guid().nullable()
 });
 export type ActivePolicyStatementWithExpression = z.infer<typeof ActivePolicyStatementWithExpression>;
@@ -164,15 +167,16 @@ export class PolicyStatementRepository extends BaseRepository {
    * linked expression id.
    *
    * Single roundtrip used by the download pipeline to decide what to export:
-   * each row drives one Parquet file, and `expression_id` selects between an
-   * expression-tree evaluation (set) and a broad "everything of this feature
-   * type" projection (null).
+   * each row selects the features its URN covers, and `expression_id` selects
+   * between an expression-tree evaluation within the URN (set) and everything
+   * the URN covers (null).
    *
    * The join is a LEFT JOIN because the absence of an expression link is a
    * legitimate, distinct semantic state — not a missing-row error. Returns `[]`
    * for a policy with no active statements.
    *
-   * `urn_submission_id` is `*` unless the statement is limited to one submission's features.
+   * `urn_submission_id` is `*` unless the statement is limited to one submission's features,
+   * and `urn_feature_id` is `*` unless it is limited to one feature.
    *
    * Ordered by `urn_feature_type` and statement id so the caller's downstream
    * loop produces a stable sequence of Parquet files.
@@ -190,6 +194,7 @@ export class PolicyStatementRepository extends BaseRepository {
         'ps.effect',
         'ss.urn_submission_id',
         'ss.urn_feature_type',
+        'ss.urn_feature_id',
         'pe.expression_id'
       )
       .join('security_scope as ss', 'ss.security_scope_id', 'ps.security_scope_id')

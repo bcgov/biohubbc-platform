@@ -193,8 +193,7 @@ const appTheme = createTheme({
           const { main, dark, contrastText } = {
             ...theme.palette.primary,
             ...(theme.palette[ownerState.color as keyof typeof theme.palette] as
-              | { main: string; dark?: string; contrastText?: string }
-              | undefined)
+              { main: string; dark?: string; contrastText?: string } | undefined)
           };
 
           return {

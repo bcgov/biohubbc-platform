@@ -3,21 +3,19 @@ import { ExpressionTreeExpression } from 'interfaces/expression.interface';
 import { cleanup, fireEvent, render, waitFor } from 'test-helpers/test-utils';
 import { PolicyExpressionDialog } from './PolicyExpressionDialog';
 
-const mockExpression = vi.hoisted(
-  (): ExpressionTreeExpression => ({
-    type: 'expression',
-    operator: 'AND',
-    clauses: [
-      {
-        type: 'predicate',
-        feature_property_id: 1,
-        blueprint_feature_type_property_id: null,
-        operator: 'Equals',
-        value: 'north'
-      }
-    ]
-  })
-);
+const mockExpression = vi.hoisted((): ExpressionTreeExpression => ({
+  type: 'expression',
+  operator: 'AND',
+  clauses: [
+    {
+      type: 'predicate',
+      feature_property_id: 1,
+      blueprint_feature_type_property_id: null,
+      operator: 'Equals',
+      value: 'north'
+    }
+  ]
+}));
 
 vi.mock('components/expression-builder/PolicyExpressionBuilder', () => ({
   PolicyExpressionBuilder: ({

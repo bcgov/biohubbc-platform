@@ -106,7 +106,9 @@ describe('SearchRepository', () => {
 
       const { sql } = knexStub.firstCall.args[0].toSQL();
       expect(sql).to.include('NOT (');
-      expect(sql).to.not.include('tm.system_user_id = ?');
+      // caller_grants is declared for every caller, but the anonymous filter never reads it.
+      expect(sql.match(/caller_grants/g)).to.have.length(1);
+      expect(sql).to.not.include('FROM caller_grants');
     });
 
     it('counts features reachable through the caller team scopes for authenticated callers', async () => {
@@ -116,8 +118,11 @@ describe('SearchRepository', () => {
       await repo.findFeatureSummary({ keyword: 'moose' }, 42);
 
       const { sql, bindings } = knexStub.firstCall.args[0].toSQL();
+      expect(sql).to.include('WITH caller_grants AS MATERIALIZED (');
+      expect(sql.match(/rb_or_agg/g)).to.have.length(1);
+      expect(sql).to.include('(SELECT feature_ids FROM caller_grants), sf.submission_feature_id)');
       expect(sql).to.include('tm.system_user_id = ?');
-      expect(bindings).to.include(42);
+      expect(bindings[0]).to.equal(42);
     });
   });
 

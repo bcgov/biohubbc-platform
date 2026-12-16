@@ -222,16 +222,16 @@ export class UserService extends DBService {
   }
 
   /**
-   * Returns if the current system user is a system admin
+   * Whether the caller holds the System Administrator role, and only that role: a data
+   * administrator is not one. An anonymous request runs as the API user, which holds no role.
    *
-   * @return {*}  {Promise<boolean>}
+   * @return {Promise<boolean>} True when the connection's user is a system administrator.
    * @memberof UserService
    */
-  async isSystemUserAdmin(): Promise<boolean> {
+  async isSystemAdministrator(): Promise<boolean> {
     const user = await this.getUserById(this.connection.systemUserId());
-    return [SYSTEM_ROLE.SYSTEM_ADMIN, SYSTEM_ROLE.DATA_ADMINISTRATOR].some((systemRole) =>
-      user.role_names.includes(systemRole)
-    );
+
+    return user.role_names.includes(SYSTEM_ROLE.SYSTEM_ADMIN);
   }
 
   /**

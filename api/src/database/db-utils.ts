@@ -1,5 +1,12 @@
 import { z } from 'zod';
-import { ApiExecuteSQLError } from '../errors/api-error';
+import { ApiConflictError, ApiExecuteSQLError } from '../errors/api-error';
+
+/**
+ * PostgreSQL error codes for a statement that lost a contest for a lock: it waited longer than
+ * `lock_timeout` (55P03, lock_not_available), or was chosen to break a deadlock (40P01,
+ * deadlock_detected). The transaction is aborted and nothing it did is kept, so the caller can retry.
+ */
+const LOCK_CONTENTION_ERROR_CODES = new Set(['55P03', '40P01']);
 
 /**
  * An asynchronous wrapper function that will catch any exceptions thrown by the wrapped function
@@ -48,6 +55,12 @@ const parseError = (error: any) => {
     // error thrown by DB trigger based on revision_count
     // will be thrown if two updates to the same record are made concurrently
     throw new ApiExecuteSQLError('Failed to update stale data', [error]);
+  }
+
+  if (LOCK_CONTENTION_ERROR_CODES.has(error.code)) {
+    // Another transaction holds a row this one needs. Answered as a conflict (409) the caller can retry,
+    // not as a server error.
+    throw new ApiConflictError('Another change to the same data is in progress. Try again in a moment.', [error]);
   }
 
   // Generic error thrown if not captured above

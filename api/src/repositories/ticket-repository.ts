@@ -95,6 +95,10 @@ export class TicketRepository extends BaseRepository {
    * The caller must hold {@link lockTicketSlugGeneration} in the same transaction until the ticket is
    * inserted, which guarantees uniqueness without retries.
    *
+   * The day's highest slug is read as a range on the unique slug index, newest first, so the read
+   * does not grow with the number of tickets. It runs while the slug lock is held, and a scheduler
+   * tick runs it once per due schedule.
+   *
    * @returns {Promise<string>} Next ticket slug.
    * @throws {ApiExecuteSQLError} If slug generation fails.
    * @memberof TicketRepository
@@ -106,9 +110,18 @@ export class TicketRepository extends BaseRepository {
       ),
       latest AS (
         SELECT
-          COALESCE(MAX(RIGHT(ticket_slug, 5)::integer), -1) AS last_value
-        FROM ticket, day_context
-        WHERE ticket_slug LIKE day_context.day_of_year || '%'
+          COALESCE(
+            (
+              SELECT RIGHT(ticket_slug, 5)::integer
+              FROM ticket
+              WHERE ticket_slug >= day_context.day_of_year || '00000'
+                AND ticket_slug <= day_context.day_of_year || '99999'
+              ORDER BY ticket_slug DESC
+              LIMIT 1
+            ),
+            -1
+          ) AS last_value
+        FROM day_context
       ),
       next_value AS (
         SELECT
@@ -197,6 +210,22 @@ export class TicketRepository extends BaseRepository {
     }
 
     return response.rows[0];
+  }
+
+  /**
+   * Find a single active ticket by UUID.
+   *
+   * @param {string} ticketId - Ticket UUID.
+   * @returns {Promise<Ticket | null>} The ticket, or null if it does not exist or is deleted.
+   * @memberof TicketRepository
+   */
+  async findTicketById(ticketId: string): Promise<Ticket | null> {
+    const knex = getKnex();
+    const query = knex.table('ticket').select(TICKET_COLUMNS).where('ticket_id', ticketId).whereNull('record_end_date');
+
+    const response = await this.connection.knex(query, Ticket);
+
+    return response.rows[0] ?? null;
   }
 
   /**

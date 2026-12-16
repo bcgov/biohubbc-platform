@@ -147,10 +147,11 @@ export function listDownloadVersionExports(): RequestHandler {
 
       await downloadService.getDownloadVersion(req.params.downloadId, req.params.downloadVersionId);
 
-      const [exports, count] = await Promise.all([
-        exportService.listDownloadVersionExports(req.params.downloadId, pagination, req.params.downloadVersionId),
-        exportService.listDownloadVersionExportsCount(req.params.downloadId, req.params.downloadVersionId)
-      ]);
+      const { exports, count } = await exportService.listDownloadVersionExports(
+        req.params.downloadId,
+        pagination,
+        req.params.downloadVersionId
+      );
       await connection.commit();
       return res.status(200).json({ exports, pagination: makePaginationResponse(count, pagination) });
     } catch (error) {

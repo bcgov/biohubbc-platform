@@ -3,19 +3,20 @@ import { Knex } from 'knex';
 import fs from 'node:fs';
 import path from 'node:path';
 import { insertSubmissionTeamPolicy } from '../seed-utils';
+import { buildScopeFeatureBitmapUpdateSql } from '../utils/scope-feature-bitmap';
 
 /**
  * Replay committed golden-snapshot fixtures into the real feature tables (pure knex, no `api` import).
  *
  * The fixtures under `fixtures/seed-features/` were produced once by the api-context generator
- * (`api/src/seed-data-generator/`), which ran the real ingestion pipeline (ingest -> index -> closure),
- * secured a subset of telemetry deployments, and computed security-scope anchors, then dumped every row
- * keyed by a stable natural key (uuid / object_key / scope_hash / resolved name) rather than by the
- * volatile identity/serial columns. This seed rebuilds each submission with fresh ids, remaps every FK
- * through the natural keys, and asserts per-table row counts so an incomplete replay fails loudly.
+ * (`api/src/seed-data-generator/`), which ran the real ingestion pipeline (ingest -> index -> closure)
+ * and secured a subset of telemetry deployments, then dumped every row keyed by a stable natural key
+ * (uuid / object_key / resolved name) rather than by the volatile identity/serial columns. This seed
+ * rebuilds each submission with fresh ids, remaps every FK through the natural keys, and asserts
+ * per-table row counts so an incomplete replay fails loudly.
  *
  * Ordering: this runs after `07_access_policy` (filename `07` < `10`), which creates the `security_scope`
- * rows the anchor remap binds against by `scope_hash`.
+ * rows whose feature bitmaps this seed builds from their URNs.
  */
 
 const FIXTURE_DIR = path.join(__dirname, 'fixtures', 'seed-features');
@@ -100,11 +101,6 @@ interface SnapshotSecurity {
   security_rule_name: string;
 }
 
-interface SnapshotAnchor {
-  feature_uuid: string;
-  scope_hash: string;
-}
-
 interface SnapshotCounts {
   features: number;
   property_string: number;
@@ -120,7 +116,6 @@ interface SnapshotCounts {
   feature_feature: number;
   artifact: number;
   security: number;
-  anchors: number;
 }
 
 interface SnapshotFixture {
@@ -139,7 +134,6 @@ interface SnapshotFixture {
   feature_feature: SnapshotFeatureFeatureEdge[];
   artifact: SnapshotArtifact[];
   security: SnapshotSecurity[];
-  anchors: SnapshotAnchor[];
   counts: SnapshotCounts;
 }
 
@@ -183,11 +177,16 @@ export async function seed(knex: Knex): Promise<void> {
       await insertClosureAndEdges(trx, fixture, idMap);
       await insertArtifactLinks(trx, fixture, idMap, chain, context);
       await insertSecurity(trx, fixture, idMap, context);
-      await insertAnchors(trx, fixture, idMap);
 
       await assertReplayedCounts(trx, fixture, chain.submissionId);
     });
   }
+
+  // A wildcard scope covers every fixture, so its bitmap is built once every fixture is in place.
+  await knex.transaction(async (trx) => {
+    await trx.raw(`SET SCHEMA 'biohub'; SET SEARCH_PATH = 'biohub','public';`);
+    await buildScopeFeatureBitmaps(trx);
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -495,7 +494,12 @@ async function createArtifacts(
  * insert order is independent of the parent/child ordering in the fixture. `record_effective_date` is
  * set to now and `record_end_date` left null on every row: the fixture deliberately omits these dates,
  * and without them the pipeline's `record_effective_date <= now()` filter would exclude every feature —
- * making the seeded data invisible to search and leaving it unsecured (no anchors resolve).
+ * making the seeded data invisible to search and leaving every scope bitmap empty.
+ *
+ * "Now" is the database's `now()` (the seed transaction's start), not the Node clock: a Node timestamp
+ * taken after the transaction began is later than `now()` for the rest of that transaction, so
+ * `buildScopeFeatureBitmaps`, which applies the same `record_effective_date <= now()` filter in this
+ * transaction, would see no current feature and build every bitmap empty.
  */
 async function insertFeatures(
   knex: Knex,
@@ -503,8 +507,6 @@ async function insertFeatures(
   chain: FkChain,
   context: SeedContext
 ): Promise<Map<string, number>> {
-  const effectiveDate = new Date().toISOString();
-
   const rows = fixture.features.map((feature) => ({
     uuid: feature.uuid,
     submission_id: chain.submissionId,
@@ -517,7 +519,7 @@ async function insertFeatures(
     parent_submission_feature_id: null,
     // Synthetic outcomes populate validation review without changing the captured feature data.
     reconciliation: faker.helpers.arrayElement(['new', 'unmodified', 'modified']),
-    record_effective_date: effectiveDate
+    record_effective_date: knex.fn.now()
   }));
 
   const inserted = await knex
@@ -561,7 +563,7 @@ async function remapFeatureParents(knex: Knex, fixture: SnapshotFixture, idMap: 
  * (`contributor_codeset_code_id`; and the ITIS taxon surrogate PK, not the stable `itis_tsn`), not stable
  * natural keys, so a pure replay has nothing to rebind them to. The dump therefore emits them empty, the
  * fixture carries no such rows, and assertReplayedCounts asserts both at 0 as a guard. Every value-bearing
- * table — geometry, timestamp, closure, security, anchors across all ~7,716 telemetry features — is
+ * table — geometry, timestamp, closure, security across all ~7,716 telemetry features — is
  * replayed. Restoring code/taxon would need a dump that captures the natural keys (`itis_tsn`, codeset
  * name) plus the referenced taxa seeded into `taxon` first.
  */
@@ -657,7 +659,7 @@ async function insertFeatureProperty(
 }
 
 // ---------------------------------------------------------------------------
-// Closure, content edges, artifacts, security, anchors
+// Closure, content edges, artifacts, security, scope bitmaps
 // ---------------------------------------------------------------------------
 
 /** Insert the reachability closure and content edges, remapping both endpoints of every edge. */
@@ -738,24 +740,29 @@ async function insertSecurity(
 }
 
 /**
- * Insert the security-scope anchors, rebinding each to this run's live scope by `scope_hash`.
+ * Build `security_scope.feature_ids` for the seeded scopes from their URNs.
  *
- * The global `security_scope_id` is regenerated on every replay (07 recreates the scopes), so anchors
- * are bound to the live scope via `scope_hash` (sha256 of the scope URN, its stable natural key) plus the
- * `uuid -> feature id` remap. An anchor whose scope_hash has no live scope fails the seed rather than
- * inserting a dangling reference.
+ * Search, counts, single-feature checks and map tiles grant a secured feature through its scope's bitmap.
+ * The migration that added the column backfilled it before any seed ran, when these scopes did not exist,
+ * and no job runs during seeding, so without this step the seeded team grants would return nothing.
+ *
+ * The statements are that migration's backfill (see {@link buildScopeFeatureBitmapUpdateSql}): a bitmap holds the
+ * topmost current, effectively secured features that match the scope's URN and their available closure
+ * descendants. Only a scope with an active allow statement of an active approved policy is written; one
+ * that grants nothing gets an empty bitmap and every other scope stays NULL. A scope that already holds a
+ * bitmap is left alone: the api's compute-scope-feature-bitmap jobs own it from then on. It runs once, after
+ * every fixture is replayed, so a scope covering more than one fixture is built from all of them.
+ *
+ * @param {Knex} knex The seed transaction.
+ * @return {*}  {Promise<void>}
  */
-async function insertAnchors(knex: Knex, fixture: SnapshotFixture, idMap: Map<string, number>): Promise<void> {
-  if (fixture.anchors.length === 0) {
-    return;
-  }
-
-  const scopes = await knex('security_scope').select('security_scope_id', 'scope_hash');
-  const scopeIdByHash = new Map<string, string>(scopes.map((scope) => [scope.scope_hash, scope.security_scope_id]));
-
-  const rows = remapAnchorRows(fixture.anchors, idMap, scopeIdByHash);
-
-  await knex.batchInsert('security_scope_anchor', rows, BATCH_SIZE);
+async function buildScopeFeatureBitmaps(knex: Knex): Promise<void> {
+  await knex.raw(
+    [
+      buildScopeFeatureBitmapUpdateSql('scopes-naming-a-submission', { onlyUnbuilt: true }),
+      buildScopeFeatureBitmapUpdateSql('scopes-covering-every-submission', { onlyUnbuilt: true })
+    ].join(';\n')
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -790,18 +797,6 @@ function resolveBlueprintFeatureTypePropertyId(
 ): number {
   const key = featureTypePropertyNaturalKey(property.feature_type_name, property.property_name);
   return resolveOrThrow(context.blueprintFeatureTypePropertyIdByNaturalKey, key, 'blueprint feature_type/property');
-}
-
-/** Remap anchor rows to live scope ids + feature ids, throwing on any unresolved scope_hash or uuid. */
-export function remapAnchorRows(
-  anchors: SnapshotAnchor[],
-  idMap: Map<string, number>,
-  scopeIdByHash: Map<string, string>
-): { security_scope_id: string; anchor_submission_feature_id: number }[] {
-  return anchors.map((anchor) => ({
-    security_scope_id: resolveOrThrow(scopeIdByHash, anchor.scope_hash, 'anchor scope_hash'),
-    anchor_submission_feature_id: resolveOrThrow(idMap, anchor.feature_uuid, 'anchor feature')
-  }));
 }
 
 /**
@@ -845,12 +840,6 @@ const COUNT_QUERIES: { table: keyof SnapshotCounts; sql: string }[] = [
     sql: `SELECT count(*)::int AS count FROM submission_feature_security s
           JOIN submission_feature sf ON sf.submission_feature_id = s.submission_feature_id
           WHERE sf.submission_id = ? AND s.record_end_date IS NULL`
-  },
-  {
-    table: 'anchors',
-    sql: `SELECT count(*)::int AS count FROM security_scope_anchor an
-          JOIN submission_feature sf ON sf.submission_feature_id = an.anchor_submission_feature_id
-          WHERE sf.submission_id = ?`
   }
 ];
 

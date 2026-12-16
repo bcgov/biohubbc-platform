@@ -11,6 +11,7 @@
 
 import { expect } from 'chai';
 import { randomUUID } from 'node:crypto';
+import sinon from 'sinon';
 import SQL from 'sql-template-strings';
 import { defaultPoolConfig, getAPIUserDBConnection, IDBConnection, initDBPool } from '../../database/db';
 import { Ticket } from '../../models/ticket';
@@ -22,6 +23,16 @@ describe('Ticket slug generation (integration)', function () {
   const createdTickets: Ticket[] = [];
 
   before(() => initDBPool(defaultPoolConfig));
+
+  beforeEach(() => {
+    // Ticket notifications are covered by ticket-created-notification.integration.ts; here no recipients are
+    // configured whatever the environment holds, so creating a ticket queues nothing.
+    sinon.stub(TicketService.dependencies, 'getBcNotifyAdminRecipients').returns([]);
+  });
+
+  afterEach(() => {
+    sinon.restore();
+  });
 
   after(async () => {
     const connection = getAPIUserDBConnection();

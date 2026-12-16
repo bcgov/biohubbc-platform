@@ -2,6 +2,7 @@ import Icon from '@mdi/react';
 import { CustomTimeline, ICustomTimelineItem } from 'components/timeline/CustomTimeline';
 import { DATE_FORMAT } from 'constants/dateTimeFormats';
 import { TICKET_TIMELINE_ICONS } from 'constants/icon';
+import { UpdateDataRequestStatusRequest } from 'interfaces/useDataRequestApi.interface';
 import { PolicyStatus } from 'interfaces/usePoliciesApi.interface';
 import { ITicketTagEvent } from 'interfaces/useTagsApi.interface';
 import {
@@ -9,11 +10,13 @@ import {
   ICreateSubmissionUploadReviewRequest,
   ITicketExtended,
   SubmissionUploadReviewScope,
+  TicketDownloadVersion,
   TicketSubmissionUploadResponse
 } from 'interfaces/useTicketsApi.interface';
 import { getRelativeTimeLabel } from 'utils/date';
 import {
   CommentEvent,
+  DataReleaseEvent,
   DataRequestEvent,
   StatusEvent,
   TagEvent,
@@ -21,6 +24,7 @@ import {
   UploadEvent
 } from '../TicketTimeline.interface';
 import { TicketTimelineCommentItem } from './comment/TicketTimelineCommentItem';
+import { TicketTimelineDataReleaseItem } from './data-release/TicketTimelineDataReleaseItem';
 import { TicketTimelineDataRequestItem } from './data-request/TicketTimelineDataRequestItem';
 import { TicketTimelineStatusItem } from './status/TicketTimelineStatusItem';
 import { TicketTimelineTagItem } from './tag/TicketTimelineTagItem';
@@ -35,8 +39,11 @@ interface ITicketTimelineItemsProps {
   onEditComment: (ticketCommentId: string) => void;
   onDeleteComment: (ticketCommentId: string) => void;
   onViewRequest: (dataRequestId: string) => void;
-  onConfirmDataRequestStatusUpdate: (dataRequestId: string, policyId: string, policyStatus: PolicyStatus) => void;
-  onConfirmResetToReviewed: (dataRequestId: string, policyId: string, currentStatus: PolicyStatus) => void;
+  onConfirmDataRequestStatusUpdate: (
+    dataRequestId: string,
+    policyStatus: UpdateDataRequestStatusRequest['status']
+  ) => void;
+  onConfirmResetToReviewed: (dataRequestId: string, currentStatus: PolicyStatus) => void;
   canViewSubmissionUploadStatusHistory: boolean;
   onCreateSubmissionUploadReview: (
     upload: TicketSubmissionUploadResponse,
@@ -49,6 +56,11 @@ interface ITicketTimelineItemsProps {
     status: 'approved' | 'denied'
   ) => void;
   onConfirmSubmissionUploadDecisionReset: (upload: TicketSubmissionUploadResponse) => void;
+  onConfirmDownloadVersionDecisionUpdate: (
+    downloadVersion: TicketDownloadVersion,
+    decision: 'approved' | 'denied'
+  ) => void;
+  onConfirmDownloadVersionDecisionReset: (downloadVersion: TicketDownloadVersion) => void;
 }
 
 /**
@@ -72,53 +84,51 @@ export const TicketTimelineItems = (props: ITicketTimelineItemsProps) => {
     onCreateSubmissionUploadReview,
     onOpenSubmissionUploadReview,
     onConfirmSubmissionUploadDecisionUpdate,
-    onConfirmSubmissionUploadDecisionReset
+    onConfirmSubmissionUploadDecisionReset,
+    onConfirmDownloadVersionDecisionUpdate,
+    onConfirmDownloadVersionDecisionReset
   } = props;
 
   const timelineEvents: TimelineEvent[] = [
-    ...ticket.statuses.map(
-      (status): StatusEvent => ({
-        kind: 'status',
-        id: status.ticket_status_id,
-        create_date: status.create_date,
-        user_identifier: status.user_identifier,
-        status: status.status
-      })
-    ),
-    ...ticket.comments.map(
-      (comment): CommentEvent => ({
-        kind: 'comment',
-        id: comment.ticket_comment_id,
-        create_date: comment.create_date,
-        user_identifier: comment.user_identifier,
-        comment: comment.comment,
-        artifacts: comment.artifacts
-      })
-    ),
-    ...ticket.data_requests.map(
-      (dataRequest): DataRequestEvent => ({
-        kind: 'data_request',
-        id: dataRequest.data_request_id,
-        create_date: dataRequest.create_date ?? '',
-        data_request: dataRequest
-      })
-    ),
-    ...ticket.submission_uploads.map(
-      (upload): UploadEvent => ({
-        kind: 'upload',
-        id: `${upload.submission_id}-${upload.submission_upload_id}`,
-        create_date: upload.create_date,
-        upload
-      })
-    ),
-    ...tagEvents.map(
-      (tagEvent): TagEvent => ({
-        kind: 'tag',
-        id: `${tagEvent.ticket_tag_id}-${tagEvent.action}`,
-        create_date: tagEvent.event_date,
-        tag_event: tagEvent
-      })
-    )
+    ...ticket.statuses.map((status): StatusEvent => ({
+      kind: 'status',
+      id: status.ticket_status_id,
+      create_date: status.create_date,
+      user_identifier: status.user_identifier,
+      status: status.status
+    })),
+    ...ticket.comments.map((comment): CommentEvent => ({
+      kind: 'comment',
+      id: comment.ticket_comment_id,
+      create_date: comment.create_date,
+      user_identifier: comment.user_identifier,
+      comment: comment.comment,
+      artifacts: comment.artifacts
+    })),
+    ...ticket.data_requests.map((dataRequest): DataRequestEvent => ({
+      kind: 'data_request',
+      id: dataRequest.data_request_id,
+      create_date: dataRequest.create_date ?? '',
+      data_request: dataRequest
+    })),
+    ...ticket.submission_uploads.map((upload): UploadEvent => ({
+      kind: 'upload',
+      id: `${upload.submission_id}-${upload.submission_upload_id}`,
+      create_date: upload.create_date,
+      upload
+    })),
+    ...ticket.download_versions.map((downloadVersion): DataReleaseEvent => ({
+      kind: 'data_release',
+      id: downloadVersion.download_version_id,
+      create_date: downloadVersion.create_date,
+      download_version: downloadVersion
+    })),
+    ...tagEvents.map((tagEvent): TagEvent => ({
+      kind: 'tag',
+      id: `${tagEvent.ticket_tag_id}-${tagEvent.action}`,
+      create_date: tagEvent.event_date,
+      tag_event: tagEvent
+    }))
   ].toSorted((a, b) => new Date(a.create_date).getTime() - new Date(b.create_date).getTime());
 
   if (!timelineEvents.length) {
@@ -130,7 +140,14 @@ export const TicketTimelineItems = (props: ITicketTimelineItemsProps) => {
 
   const timelineItems: ICustomTimelineItem[] = timelineEvents.map((item, index) => {
     switch (item.kind) {
-      case 'data_request':
+      case 'data_request': {
+        // The request's release is the newest version of its download (the server sends versions oldest first). The
+        // server sends releases to system administrators only, so every viewer who has one can open it.
+        const release =
+          ticket.download_versions.findLast(
+            (downloadVersion) => downloadVersion.download_id === item.data_request.download_id
+          ) ?? null;
+
         return {
           id: item.id,
           icon: <Icon path={TICKET_TIMELINE_ICONS.data_request} size={0.75} />,
@@ -144,19 +161,15 @@ export const TicketTimelineItems = (props: ITicketTimelineItemsProps) => {
                 }) ?? ''
               }
               isUpdating={updatingDataRequestId === item.data_request.data_request_id}
+              release={release}
               onViewRequest={onViewRequest}
-              onApprove={(dataRequestId) =>
-                onConfirmDataRequestStatusUpdate(dataRequestId, item.data_request.policy_id, PolicyStatus.APPROVED)
-              }
-              onDeny={(dataRequestId) =>
-                onConfirmDataRequestStatusUpdate(dataRequestId, item.data_request.policy_id, PolicyStatus.DENIED)
-              }
-              onResetToReviewed={(dataRequestId) =>
-                onConfirmResetToReviewed(dataRequestId, item.data_request.policy_id, item.data_request.status)
-              }
+              onApprove={(dataRequestId) => onConfirmDataRequestStatusUpdate(dataRequestId, PolicyStatus.APPROVED)}
+              onDeny={(dataRequestId) => onConfirmDataRequestStatusUpdate(dataRequestId, PolicyStatus.DENIED)}
+              onResetToReviewed={(dataRequestId) => onConfirmResetToReviewed(dataRequestId, item.data_request.status)}
             />
           )
         };
+      }
 
       case 'upload':
         return {
@@ -180,6 +193,36 @@ export const TicketTimelineItems = (props: ITicketTimelineItemsProps) => {
             />
           )
         };
+
+      case 'data_release': {
+        // The server sends versions oldest first, so the newest release of a download is its last one.
+        const newestRelease = ticket.download_versions.findLast(
+          (downloadVersion) => downloadVersion.download_id === item.download_version.download_id
+        );
+
+        return {
+          id: item.id,
+          icon: <Icon path={TICKET_TIMELINE_ICONS.data_release} size={0.75} />,
+          children: (
+            <TicketTimelineDataReleaseItem
+              downloadVersion={item.download_version}
+              isNewestRelease={newestRelease?.download_version_id === item.download_version.download_version_id}
+              hasDataRequestOnTicket={ticket.data_requests.some(
+                (dataRequest) => dataRequest.download_id === item.download_version.download_id
+              )}
+              dateLabel={
+                getRelativeTimeLabel(item.create_date, {
+                  maxRelativeDays: 30,
+                  absoluteFormat: DATE_FORMAT.ShortMediumDateFormat
+                }) ?? ''
+              }
+              onApprove={(downloadVersion) => onConfirmDownloadVersionDecisionUpdate(downloadVersion, 'approved')}
+              onDeny={(downloadVersion) => onConfirmDownloadVersionDecisionUpdate(downloadVersion, 'denied')}
+              onResetDecision={onConfirmDownloadVersionDecisionReset}
+            />
+          )
+        };
+      }
 
       case 'comment':
         return {

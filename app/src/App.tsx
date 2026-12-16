@@ -8,6 +8,7 @@ import { AuthContext, AuthProvider, AuthProviderProps } from 'react-oidc-context
 import { BrowserRouter } from 'react-router-dom';
 import appTheme from 'themes/appTheme';
 import { QueryClientContextProvider } from 'contexts/queryClientContext';
+import { isAuthInitializing } from 'utils/authUtils';
 import { buildUrl, getPostLoginReturnTo, stripOidcParams } from 'utils/Utils';
 
 /**
@@ -38,6 +39,9 @@ const App = () => {
               post_logout_redirect_uri: logoutRedirectUri,
               // Automatically load additional user profile information
               loadUserInfo: true,
+              // Renew the access token shortly before it expires. AuthStateContextProvider ends the session when Keycloak
+              // refuses the renewal.
+              automaticSilentRenew: true,
               userStore: new WebStorageStateStore({ store: window.localStorage }),
               onSigninCallback: (user): void => {
                 // See https://github.com/authts/react-oidc-context#getting-started
@@ -69,7 +73,7 @@ const App = () => {
                       <AuthStateContextProvider>
                         <AuthStateContext.Consumer>
                           {(authState) => {
-                            if (!authState || authState.auth.isLoading) {
+                            if (!authState || isAuthInitializing(authState.auth)) {
                               return <CircularProgress className="pageProgress" size={40} />;
                             }
                             return (

@@ -2,9 +2,9 @@
 // cursor + hydration path that reads from submission_feature_property_* tables
 // and resolves code labels, taxon names, geometry GeoJSON, and JSONB fallback.
 //
-// Tests the search-query cursor + hydration helper that powers
+// Tests the stored-feature-set cursor + hydration helper that powers
 // `DownloadPipelineService.writeFeatureTypeParquet`:
-//   streamFeatureBaseBySearchQueryAndType  →  fetchTypedPropertyRows
+//   streamFeatureBaseByFeatureIds  →  fetchTypedPropertyRows
 //
 // Also covers: status transitions and the writeFeatureTypeParquet artifact contract
 // (one artifact + one download_version_artifact row per feature type, idempotent on retry).
@@ -20,7 +20,7 @@ import { randomInt, randomUUID } from 'node:crypto';
 import sinon from 'sinon';
 import SQL from 'sql-template-strings';
 import { defaultPoolConfig, getAPIUserDBConnection, IDBConnection, initDBPool } from '../../database/db';
-import { ApiConflictError } from '../../errors/api-error';
+import { ApiConflictError, ApiValidationError } from '../../errors/api-error';
 import { DATETIME_DATE_SUFFIX, DATETIME_TIME_SUFFIX } from '../../models/datetime-column';
 import { ParquetFeatureData } from '../../models/download';
 import { DownloadStatusEnum } from '../../models/download-status';
@@ -30,6 +30,8 @@ import { SecurityScopeRepository } from '../../repositories/authorization/securi
 import { BaseFeatureRow, DownloadRepository } from '../../repositories/download/download-repository';
 import { DownloadVersionRepository } from '../../repositories/download/download-version-repository';
 import { buildBroadFeatureTypeSubquery } from '../../repositories/expression-evaluation';
+import { PolicyService } from '../../services/access-policy/policy-service';
+import { PolicyStatementService } from '../../services/access-policy/policy-statement-service';
 import { BlueprintCompositionService } from '../../services/blueprint-composition-service';
 import { BlueprintFeatureTypeService } from '../../services/blueprint-feature-type-service';
 import { BlueprintVersionService } from '../../services/blueprint-version-service';
@@ -38,8 +40,12 @@ import { DownloadPolicyService } from '../../services/download/download-policy-s
 import { DownloadService } from '../../services/download/download-service';
 import { ObjectStorageService } from '../../services/object-storage/object-storage-service';
 import { SubmissionFeatureClosureService } from '../../services/submission-feature-closure-service';
+import { TicketService } from '../../services/ticket-service';
 import { CsvPropertyDefinition } from '../../utils/csv-utils';
+import { allOf, predicate } from '../helpers/test-expression-helpers';
 import {
+  addPropertyValue,
+  createAssignedFeatureProperty,
   createBlueprintFeatureTypeProperty,
   createTestUpload,
   getBlueprintFeatureTypePropertyId,
@@ -187,7 +193,7 @@ describe('Download Parquet pipeline (integration)', function () {
    * there is no stored current-version pointer to set.
    */
   async function createDownloadVersionFor(downloadId: string): Promise<string> {
-    const version = await downloadVersionRepo.createDownloadVersion(downloadId);
+    const version = await downloadVersionRepo.createDownloadVersion(downloadId, null, 'approved');
     return version.download_version_id;
   }
 
@@ -439,13 +445,13 @@ describe('Download Parquet pipeline (integration)', function () {
   }
 
   /**
-   * Helper: stream base feature rows via the search-query path (filtered by
-   * submission_id), then hydrate with typed property values.
+   * Helper: stream base feature rows from a download version's stored feature set
+   * (the features of one submission), then hydrate with typed property values.
    *
-   * The legacy cursor is gone — every download flow now resolves features through
-   * an expression-evaluator subquery. For these tests we substitute a simple
-   * "all features for this submission" subquery so each test's fixture set is
-   * the unit under hydration; the typed-table joins are what we actually verify.
+   * Every file is written from the version's stored set. For these tests we store a
+   * simple "all features for this submission" set on a fresh version, as the build
+   * stores the policy's set, so each test's fixture set is the unit under hydration;
+   * the typed-table joins are what we actually verify.
    */
   async function streamAndHydrateBySubmission(
     submissionId: number,
@@ -453,17 +459,43 @@ describe('Download Parquet pipeline (integration)', function () {
     properties: CsvPropertyDefinition[],
     cursorScopeId: string
   ): Promise<ParquetFeatureData[]> {
-    const searchSql = 'SELECT submission_feature_id FROM submission_feature WHERE submission_id = $1';
+    const featureIdsSql = 'SELECT submission_feature_id FROM submission_feature WHERE submission_id = ?';
+    const downloadVersionId = await createDownloadVersionFor(await createPolicyDownload());
+    await downloadVersionRepo.updateDownloadVersionFeatureIds(downloadVersionId, featureIdsSql, [submissionId]);
+
     return hydrateFromStream(
-      downloadRepo.streamFeatureBaseBySearchQueryAndType(
+      downloadRepo.streamFeatureBaseByFeatureIds(
         cursorScopeId,
-        searchSql,
-        [submissionId],
         featureTypeName,
+        await featureIdsOfType(downloadVersionId, featureTypeName),
         100
       ),
       properties
     );
+  }
+
+  /**
+   * Helper: the part of a download version's stored feature set that holds one feature type, with
+   * its feature count, as the job reads it before writing that type's file. The ids are null and
+   * the count 0 when the version has no such feature.
+   */
+  async function fileFeatureSetOfType(
+    downloadVersionId: string,
+    featureTypeName: string
+  ): Promise<{ featureIds: Buffer | null; featureCount: number }> {
+    const fileFeatureSets = await pipelineService.listDownloadVersionFileFeatureSets(downloadVersionId, [
+      featureTypeName
+    ]);
+    const fileFeatureSet = fileFeatureSets.find((set) => set.featureTypeName === featureTypeName);
+
+    return { featureIds: fileFeatureSet?.featureIds ?? null, featureCount: fileFeatureSet?.featureCount ?? 0 };
+  }
+
+  /**
+   * Helper: the ids alone of `fileFeatureSetOfType`. Null when the version has no such feature.
+   */
+  async function featureIdsOfType(downloadVersionId: string, featureTypeName: string): Promise<Buffer | null> {
+    return (await fileFeatureSetOfType(downloadVersionId, featureTypeName)).featureIds;
   }
 
   /**
@@ -992,8 +1024,8 @@ describe('Download Parquet pipeline (integration)', function () {
 
     /**
      * Build an `ActivePolicyStatementWithExpression` row shape for the broad path —
-     * `expression_id: null` makes `writeFeatureTypeParquet` use
-     * `buildBroadFeatureTypeSubquery`, which projects every feature of the type.
+     * `expression_id: null` makes `storeDownloadVersionFeatureSet` use
+     * `buildBroadFeatureTypeSubquery`, which selects every feature of the type.
      * The stub policy_statement_id never lands in the database, so its value is
      * arbitrary as long as the type-checker accepts it.
      */
@@ -1002,6 +1034,7 @@ describe('Download Parquet pipeline (integration)', function () {
       effect: PolicyEffect.ALLOW,
       urn_submission_id: '*',
       urn_feature_type,
+      urn_feature_id: '*',
       expression_id: null
     });
 
@@ -1014,13 +1047,18 @@ describe('Download Parquet pipeline (integration)', function () {
       const downloadVersionId = await createDownloadVersionFor(downloadId);
       const source = await downloadRepo.getDownloadSource(downloadId);
 
+      // Store the version's feature set first, as the job does: the file is written from it.
+      await pipelineService.storeDownloadVersionFeatureSet({
+        downloadVersionId,
+        source,
+        statements: [broadStatement('survey')]
+      });
       await pipelineService.writeFeatureTypeParquet({
         downloadId,
         downloadVersionId,
-        source,
         properties: emptyProperties,
         featureTypeName: 'survey',
-        statement: broadStatement('survey')
+        ...(await fileFeatureSetOfType(downloadVersionId, 'survey'))
       });
 
       const artifactRows = await connection.sql(SQL`
@@ -1069,14 +1107,20 @@ describe('Download Parquet pipeline (integration)', function () {
       const downloadVersionId = await createDownloadVersionFor(downloadId);
       const source = await downloadRepo.getDownloadSource(downloadId);
 
+      // Store the version's feature set first, as the job does: both calls write from it.
+      await pipelineService.storeDownloadVersionFeatureSet({
+        downloadVersionId,
+        source,
+        statements: [broadStatement('survey')]
+      });
+
       // Call 1
       await pipelineService.writeFeatureTypeParquet({
         downloadId,
         downloadVersionId,
-        source,
         properties: emptyProperties,
         featureTypeName: 'survey',
-        statement: broadStatement('survey')
+        ...(await fileFeatureSetOfType(downloadVersionId, 'survey'))
       });
 
       const afterFirst = await connection.sql(SQL`
@@ -1095,10 +1139,9 @@ describe('Download Parquet pipeline (integration)', function () {
       await pipelineService.writeFeatureTypeParquet({
         downloadId,
         downloadVersionId,
-        source,
         properties: emptyProperties,
         featureTypeName: 'survey',
-        statement: broadStatement('survey')
+        ...(await fileFeatureSetOfType(downloadVersionId, 'survey'))
       });
 
       const afterSecond = await connection.sql(SQL`
@@ -1125,21 +1168,25 @@ describe('Download Parquet pipeline (integration)', function () {
       const downloadVersionId = await createDownloadVersionFor(downloadId);
       const source = await downloadRepo.getDownloadSource(downloadId);
 
-      await pipelineService.writeFeatureTypeParquet({
-        downloadId,
+      // Store the version's feature set first, as the job does: both files are written from it.
+      await pipelineService.storeDownloadVersionFeatureSet({
         downloadVersionId,
         source,
-        properties: emptyProperties,
-        featureTypeName: 'survey',
-        statement: broadStatement('survey')
+        statements: [broadStatement('survey'), broadStatement('capture')]
       });
       await pipelineService.writeFeatureTypeParquet({
         downloadId,
         downloadVersionId,
-        source,
+        properties: emptyProperties,
+        featureTypeName: 'survey',
+        ...(await fileFeatureSetOfType(downloadVersionId, 'survey'))
+      });
+      await pipelineService.writeFeatureTypeParquet({
+        downloadId,
+        downloadVersionId,
         properties: emptyProperties,
         featureTypeName: 'capture',
-        statement: broadStatement('capture')
+        ...(await fileFeatureSetOfType(downloadVersionId, 'capture'))
       });
 
       const artifactRows = await connection.sql(SQL`
@@ -1163,6 +1210,98 @@ describe('Download Parquet pipeline (integration)', function () {
       // The two artifact_ids are distinct
       expect(artifactRows.rows[0].artifact_id).to.not.equal(artifactRows.rows[1].artifact_id);
     });
+
+    it("stores on each artifact link the number of features of its type in the version's stored set", async () => {
+      stubParquetAndUpload();
+
+      const submissionId = await createTestSubmission(connection);
+      await createTestFeature(connection, submissionId, 'survey', { name: 'Count survey 1' });
+      await createTestFeature(connection, submissionId, 'survey', { name: 'Count survey 2' });
+      await createTestFeature(connection, submissionId, 'survey', { name: 'Count survey 3' });
+      await createTestFeature(connection, submissionId, 'capture', { comment: 'Count capture 1' });
+      await createTestFeature(connection, submissionId, 'capture', { comment: 'Count capture 2' });
+      const downloadId = await createPolicyDownload();
+      const downloadVersionId = await createDownloadVersionFor(downloadId);
+      const source = await downloadRepo.getDownloadSource(downloadId);
+
+      // No feature of this type exists, so its statement resolves to an empty file.
+      const emptyFeatureType = 'observation_subcount_measurement';
+      const emptyTypeFeatures = await connection.sql(SQL`
+        SELECT count(*)::integer AS feature_count
+        FROM submission_feature sf
+        INNER JOIN feature_type ft ON ft.feature_type_id = sf.feature_type_id
+        WHERE ft.name = ${emptyFeatureType};
+      `);
+      expect(emptyTypeFeatures.rows[0].feature_count, 'precondition: no feature of the empty type').to.equal(0);
+
+      // Build the version's files as the job does: store the set, split it once, write each file
+      // with the count the split gave it.
+      const statements = [broadStatement('survey'), broadStatement('capture'), broadStatement(emptyFeatureType)];
+      await pipelineService.storeDownloadVersionFeatureSet({
+        downloadVersionId,
+        source,
+        statements
+      });
+      const fileFeatureSets = await pipelineService.listDownloadVersionFileFeatureSets(
+        downloadVersionId,
+        statements.map((statement) => statement.urn_feature_type)
+      );
+      for (const { featureTypeName, featureIds, featureCount } of fileFeatureSets) {
+        await pipelineService.writeFeatureTypeParquet({
+          downloadId,
+          downloadVersionId,
+          properties: emptyProperties,
+          featureTypeName,
+          featureIds,
+          featureCount
+        });
+      }
+
+      // The features of each type in the stored set, counted by membership rather than by the
+      // build's own split.
+      const storedSetCounts = await connection.sql(SQL`
+        SELECT ft.name, count(*)::integer AS feature_count
+        FROM submission_feature sf
+        INNER JOIN feature_type ft ON ft.feature_type_id = sf.feature_type_id
+        WHERE rb_contains(
+          (SELECT feature_ids FROM download_version WHERE download_version_id = ${downloadVersionId}),
+          sf.submission_feature_id
+        )
+        GROUP BY ft.name;
+      `);
+      const expectedCountByType = new Map<string, number>(
+        storedSetCounts.rows.map((row: { name: string; feature_count: number }) => [row.name, row.feature_count])
+      );
+      // The set holds at least the features created above, and nothing of the empty type.
+      expect(expectedCountByType.get('survey'), 'surveys in the stored set').to.be.at.least(3);
+      expect(expectedCountByType.get('capture'), 'captures in the stored set').to.be.at.least(2);
+      expect(expectedCountByType.has(emptyFeatureType)).to.equal(false);
+
+      const linkRows = await connection.sql(SQL`
+        SELECT feature_type_name, feature_count
+        FROM download_version_artifact
+        WHERE download_version_id = ${downloadVersionId}
+          AND record_end_date IS NULL
+        ORDER BY feature_type_name;
+      `);
+      expect(linkRows.rows).to.deep.equal([
+        { feature_type_name: 'capture', feature_count: expectedCountByType.get('capture') },
+        { feature_type_name: emptyFeatureType, feature_count: 0 },
+        { feature_type_name: 'survey', feature_count: expectedCountByType.get('survey') }
+      ]);
+
+      // Together the files hold every feature in the set.
+      const setSize = await connection.sql(SQL`
+        SELECT rb_cardinality(feature_ids)::integer AS set_size
+        FROM download_version
+        WHERE download_version_id = ${downloadVersionId};
+      `);
+      const storedCountTotal = linkRows.rows.reduce(
+        (total: number, row: { feature_count: number }) => total + row.feature_count,
+        0
+      );
+      expect(storedCountTotal).to.equal(setSize.rows[0].set_size);
+    });
   });
 
   describe('export security filter — requested_by drives feature visibility', () => {
@@ -1170,8 +1309,8 @@ describe('Download Parquet pipeline (integration)', function () {
      * Run the feature-selection subquery the broad (no-expression) parquet path
      * uses, and return the produced submission_feature_id set.
      *
-     * `writeFeatureTypeParquet` builds `buildBroadFeatureTypeSubquery(featureTypeName,
-     * source.requested_by)` and streams its rows into the Parquet file. Driving the
+     * The build stores `buildBroadFeatureTypeSubquery(featureTypeName, source.requested_by)`
+     * as the version's feature set and streams that set into the Parquet file. Driving the
      * same builder with `source.requested_by` is the load-bearing assertion: whatever
      * this set excludes never reaches the file. Asserting the id set directly avoids
      * stubbing the Parquet writer + S3 just to peek at what was streamed.
@@ -1226,6 +1365,114 @@ describe('Download Parquet pipeline (integration)', function () {
       expect(ids.has(securedId)).to.equal(false);
     });
 
+    it("AC5 — only a data request's release holds what the requester cannot see: a ticket alone keeps the access filter", async () => {
+      // Same fixture as the anonymous case above: two same-type features under a shared upload, one
+      // secured, the closure rebuilt after securing, and a source whose requested_by has no grant.
+      const submissionId = await createTestSubmission(connection);
+      const uploadId = await createTestUpload(connection, submissionId);
+      const unsecuredId = await insertFeatureRow({
+        submissionId,
+        submissionUploadId: uploadId,
+        featureTypeName: 'survey'
+      });
+      const securedId = await insertFeatureRow({
+        submissionId,
+        submissionUploadId: uploadId,
+        featureTypeName: 'survey'
+      });
+      await secureFeature(connection, securedId);
+
+      await new SubmissionFeatureClosureService(connection).computeClosureForUpload(uploadId);
+
+      // Two downloads over the same selection, each with its own policy (a policy has one download).
+      const createSourceDownload = async () => {
+        const { policy_id } = await policyService.createDownloadPolicy({
+          name: `pq-sec-release-${Date.now()}-${randomUUID().slice(0, 8)}`,
+          description: null,
+          expressionId: null
+        });
+        const { download_id } = await downloadService.createDownload({
+          policyId: policy_id,
+          format: 'parquet',
+          requestedBy: null
+        });
+        return download_id;
+      };
+      const download_id = await createSourceDownload();
+      const requestDownloadId = await createSourceDownload();
+      const source = await downloadRepo.getDownloadSource(download_id);
+      expect(source.requested_by).to.be.null;
+
+      // Broad path: every survey, subject only to the access filter.
+      const statements: ActivePolicyStatementWithExpression[] = [
+        {
+          policy_statement_id: '00000000-0000-0000-0000-000000000001',
+          effect: PolicyEffect.ALLOW,
+          urn_submission_id: '*',
+          urn_feature_type: 'survey',
+          urn_feature_id: '*',
+          expression_id: null
+        }
+      ];
+
+      // A data request owns the second download, on its own ticket.
+      const ticket = await new TicketService(connection).createTicket({
+        subject: `pq-sec-release ${randomUUID().slice(0, 8)}`,
+        description: null,
+        priority: 'medium'
+      });
+      await connection.sql(SQL`
+        INSERT INTO data_request (reason, team_id, requested_by, ticket_id, download_id, create_user)
+        VALUES (
+          'Parquet release test',
+          ${ticket.team_id},
+          ${connection.systemUserId()},
+          ${ticket.ticket_id},
+          ${requestDownloadId},
+          ${connection.systemUserId()}
+        );
+      `);
+
+      // A self-serve version, a ticketed version of the download no request owns (a scheduled run
+      // put up for review), and the request's release. Each is stored from the same source and statements.
+      const selfServeVersionId = await createDownloadVersionFor(download_id);
+      const ticketedVersionId = (
+        await downloadVersionRepo.createDownloadVersion(download_id, ticket.ticket_id, 'pending')
+      ).download_version_id;
+      const releaseVersionId = (
+        await downloadVersionRepo.createDownloadVersion(requestDownloadId, ticket.ticket_id, 'pending')
+      ).download_version_id;
+
+      for (const downloadVersionId of [selfServeVersionId, ticketedVersionId, releaseVersionId]) {
+        await pipelineService.storeDownloadVersionFeatureSet({ downloadVersionId, source, statements });
+      }
+
+      // Membership of the two fixture features in each version's stored set.
+      const storedMembership = async (downloadVersionId: string) => {
+        const result = await connection.sql(SQL`
+          SELECT
+            rb_contains(feature_ids, ${unsecuredId}::integer) AS has_unsecured,
+            rb_contains(feature_ids, ${securedId}::integer) AS has_secured
+          FROM download_version
+          WHERE download_version_id = ${downloadVersionId};
+        `);
+        return result.rows[0];
+      };
+
+      expect(await storedMembership(selfServeVersionId), 'self-serve version').to.deep.equal({
+        has_unsecured: true,
+        has_secured: false
+      });
+      expect(await storedMembership(ticketedVersionId), 'ticketed version with no data request').to.deep.equal({
+        has_unsecured: true,
+        has_secured: false
+      });
+      expect(await storedMembership(releaseVersionId), "the data request's release").to.deep.equal({
+        has_unsecured: true,
+        has_secured: true
+      });
+    });
+
     it('authenticated export with grants includes the secured feature (authenticated path unchanged)', async () => {
       // AC #5 — a user with a scope grant to the secured feature still gets it in
       // their export. Same fixture as the anon case, but the export is built with the
@@ -1233,7 +1480,7 @@ describe('Download Parquet pipeline (integration)', function () {
       //
       // The closure rebuild is load-bearing here too: it makes isEffectivelySecured recognise
       // securedId as secured (Branch 1 fails), so visibility now hinges on the scope grant (Branch 2's
-      // closure-anchor probe). WITHOUT the rebuild this test would pass spuriously — an empty closure
+      // scope bitmap check). WITHOUT the rebuild this test would pass spuriously — an empty closure
       // reads securedId as unsecured, so it would be "visible" regardless of any grant.
       const submissionId = await createTestSubmission(connection);
       const uploadId = await createTestUpload(connection, submissionId);
@@ -1313,8 +1560,8 @@ describe('Download Parquet pipeline (integration)', function () {
     }
 
     /**
-     * Create a submission download through the service, write its `survey` file, and return the ids of the surveys
-     * the file holds, by running the feature query the writer streams.
+     * Create a submission download through the service, store the feature set its `survey` statement selects on a
+     * version, as the job does, and return the ids of the surveys in that set.
      *
      * @param {number} submissionId - Submission to download.
      * @param {number | null} requestedBy - Requester the export is filtered for (null = anonymous).
@@ -1331,19 +1578,17 @@ describe('Download Parquet pipeline (integration)', function () {
 
       expect(surveyStatement).to.include({ urn_submission_id: String(submissionId), expression_id: null });
 
-      stubParquetAndUpload();
-      const streamSpy = sinon.spy(DownloadRepository.prototype, 'streamFeatureBaseBySearchQueryAndType');
       const downloadVersionId = await createDownloadVersionFor(download_id);
-      await pipelineService.writeFeatureTypeParquet({
-        downloadId: download_id,
+      await pipelineService.storeDownloadVersionFeatureSet({
         downloadVersionId,
         source,
-        properties: [],
-        featureTypeName: 'survey',
-        statement: surveyStatement!
+        statements: [surveyStatement!]
       });
-      const [, searchSql, searchBindings] = streamSpy.firstCall.args;
-      const selected = await connection.query<{ submission_feature_id: number }>(searchSql, searchBindings);
+      const selected = await connection.sql<{ submission_feature_id: number }>(SQL`
+        SELECT unnest(rb_to_array(feature_ids)) AS submission_feature_id
+        FROM download_version
+        WHERE download_version_id = ${downloadVersionId};
+      `);
 
       return selected.rows.map((row) => row.submission_feature_id).sort((a, b) => a - b);
     }
@@ -1361,6 +1606,352 @@ describe('Download Parquet pipeline (integration)', function () {
 
       expect(await exportedSurveyIds(submissionA, userId)).to.deep.equal([unsecuredA, securedA].sort((a, b) => a - b));
     });
+  });
+
+  describe('release — a statement selects what its whole URN selects (SIMSBIOHUB-1247)', () => {
+    /** One allow statement to put on the policy: its URN and, optionally, an expression of the policy. */
+    interface StatementInput {
+      urn: string;
+      policyExpressionId?: string;
+    }
+
+    /** The two-submission fixture. */
+    interface UrnFixture {
+      submissionA: number;
+      submissionB: number;
+      /** Survey of A that satisfies the fixture's expression. */
+      surveyA1: number;
+      /** Survey of A that does not satisfy it. */
+      surveyA2: number;
+      /** A feature of A of another type. */
+      captureA: number;
+      /** Survey of B that satisfies the fixture's expression. */
+      surveyB1: number;
+      /** Survey of B that does not satisfy it. */
+      surveyB2: number;
+      /** String property assigned to `survey`; `surveyA1` and `surveyB1` hold `matchingValue` under it. */
+      featurePropertyId: number;
+      matchingValue: string;
+    }
+
+    /**
+     * Seed two submissions: A holds two surveys and one capture, B holds two surveys. One survey of each submission
+     * holds a value, unique to the test, that the fixture's expression matches. Closures are rebuilt, as the
+     * release's selection reads them.
+     *
+     * @return {Promise<UrnFixture>} The submissions, their features and the property the expression reads.
+     */
+    async function seedUrnFixture(): Promise<UrnFixture> {
+      const submissionA = await createTestSubmission(connection);
+      const uploadA = await createTestUpload(connection, submissionA);
+      const surveyA1 = await insertFeatureRow({
+        submissionId: submissionA,
+        submissionUploadId: uploadA,
+        featureTypeName: 'survey'
+      });
+      const surveyA2 = await insertFeatureRow({
+        submissionId: submissionA,
+        submissionUploadId: uploadA,
+        featureTypeName: 'survey'
+      });
+      const captureA = await insertFeatureRow({
+        submissionId: submissionA,
+        submissionUploadId: uploadA,
+        featureTypeName: 'capture'
+      });
+
+      const submissionB = await createTestSubmission(connection);
+      const uploadB = await createTestUpload(connection, submissionB);
+      const surveyB1 = await insertFeatureRow({
+        submissionId: submissionB,
+        submissionUploadId: uploadB,
+        featureTypeName: 'survey'
+      });
+      const surveyB2 = await insertFeatureRow({
+        submissionId: submissionB,
+        submissionUploadId: uploadB,
+        featureTypeName: 'survey'
+      });
+
+      const { featurePropertyId, assignments } = await createAssignedFeatureProperty(connection, 'string', ['survey']);
+      const matchingValue = `urn-release-match-${randomUUID()}`;
+      const otherValue = `urn-release-other-${randomUUID()}`;
+      await addPropertyValue(connection, 'string', surveyA1, assignments.survey, matchingValue);
+      await addPropertyValue(connection, 'string', surveyB1, assignments.survey, matchingValue);
+      await addPropertyValue(connection, 'string', surveyA2, assignments.survey, otherValue);
+      await addPropertyValue(connection, 'string', surveyB2, assignments.survey, otherValue);
+
+      const closureService = new SubmissionFeatureClosureService(connection);
+      await closureService.computeClosureForUpload(uploadA);
+      await closureService.computeClosureForUpload(uploadB);
+
+      return {
+        submissionA,
+        submissionB,
+        surveyA1,
+        surveyA2,
+        captureA,
+        surveyB1,
+        surveyB2,
+        featurePropertyId,
+        matchingValue
+      };
+    }
+
+    /**
+     * Create an approved policy with no statement.
+     *
+     * @return {Promise<string>} The policy id.
+     */
+    async function createEmptyPolicy(): Promise<string> {
+      const policy = await new PolicyService(connection).createPolicyWithStatements(
+        { name: `pq-urn-release-${Date.now()}-${randomUUID().slice(0, 8)}`, status: 'approved' },
+        []
+      );
+      return policy.policy_id;
+    }
+
+    /**
+     * Save on the policy the expression that matches `surveyA1` and `surveyB1` of the fixture.
+     *
+     * @param {string} policyId - Policy to hold the expression.
+     * @param {UrnFixture} fixture - The fixture whose matching value the expression reads.
+     * @return {Promise<string>} The policy expression id, for a statement to reference.
+     */
+    async function createMatchingPolicyExpression(policyId: string, fixture: UrnFixture): Promise<string> {
+      const policyExpression = await new PolicyService(connection).createPolicyExpression(policyId, {
+        name: `urn-release-expression-${randomUUID().slice(0, 8)}`,
+        description: null,
+        expression: allOf(predicate(fixture.featurePropertyId, 'Equals', fixture.matchingValue))
+      });
+      return policyExpression.policy_expression_id;
+    }
+
+    /**
+     * Save allow statements on the policy, in order, through the statement service.
+     *
+     * @param {string} policyId - Policy to hold the statements.
+     * @param {StatementInput[]} statements - The statements to save.
+     * @return {Promise<void>}
+     */
+    async function addAllowStatements(policyId: string, statements: StatementInput[]): Promise<void> {
+      const statementService = new PolicyStatementService(connection);
+      for (const statement of statements) {
+        await statementService.createPolicyStatement({
+          policy_id: policyId,
+          effect: PolicyEffect.ALLOW,
+          submission_feature_urn: statement.urn,
+          policy_expression_id: statement.policyExpressionId ?? null
+        });
+      }
+    }
+
+    /**
+     * Build a release's feature set for the policy, as the job does: resolve the policy's statements, store the set
+     * every one of them selects on a new release of a data request (stored with no requester filter), and read the
+     * stored set back.
+     *
+     * @param {string} policyId - Policy the download is created for.
+     * @return {Promise<{ storedIds: number[]; storedSize: number; featureTypes: string[] }>} The stored set's ids,
+     *   ascending and as stored (not de-duplicated here); the size the build reported; and the feature types
+     *   `resolveParquetSchema` listed.
+     */
+    async function buildRelease(
+      policyId: string
+    ): Promise<{ storedIds: number[]; storedSize: number; featureTypes: string[] }> {
+      const { download_id } = await downloadService.createDownload({
+        policyId,
+        format: 'parquet',
+        requestedBy: null
+      });
+      const source = await downloadRepo.getDownloadSource(download_id);
+      const { statements, featureTypes } = await pipelineService.resolveParquetSchema(source);
+
+      // A data request owns the download, on its own ticket, so the store builds its release unfiltered.
+      const ticket = await new TicketService(connection).createTicket({
+        subject: `pq-urn-release ${randomUUID().slice(0, 8)}`,
+        description: null,
+        priority: 'medium'
+      });
+      await connection.sql(SQL`
+        INSERT INTO data_request (reason, team_id, requested_by, ticket_id, download_id, create_user)
+        VALUES (
+          'Parquet URN release test',
+          ${ticket.team_id},
+          ${connection.systemUserId()},
+          ${ticket.ticket_id},
+          ${download_id},
+          ${connection.systemUserId()}
+        );
+      `);
+      const { download_version_id: downloadVersionId } = await downloadVersionRepo.createDownloadVersion(
+        download_id,
+        ticket.ticket_id,
+        'pending'
+      );
+      const storedSize = await pipelineService.storeDownloadVersionFeatureSet({
+        downloadVersionId,
+        source,
+        statements
+      });
+
+      const stored = await connection.sql<{ submission_feature_id: number }>(SQL`
+        SELECT unnest(rb_to_array(feature_ids)) AS submission_feature_id
+        FROM download_version
+        WHERE download_version_id = ${downloadVersionId};
+      `);
+
+      return {
+        storedIds: stored.rows.map((row) => row.submission_feature_id).sort((a, b) => a - b),
+        storedSize,
+        featureTypes
+      };
+    }
+
+    /** Ascending copy of the ids, to compare with a stored set. */
+    function ascending(ids: number[]): number[] {
+      return [...ids].sort((a, b) => a - b);
+    }
+
+    it('AC2 — urn:<A>:*:* releases every feature of submission A, of any type, and nothing of B', async () => {
+      const fixture = await seedUrnFixture();
+      const policyId = await createEmptyPolicy();
+      await addAllowStatements(policyId, [{ urn: `urn:${fixture.submissionA}:*:*` }]);
+
+      const { storedIds } = await buildRelease(policyId);
+
+      expect(storedIds).to.deep.equal(ascending([fixture.surveyA1, fixture.surveyA2, fixture.captureA]));
+    });
+
+    it('AC2 — urn:*:survey:<featureA1> releases that one feature only', async () => {
+      const fixture = await seedUrnFixture();
+      const policyId = await createEmptyPolicy();
+      await addAllowStatements(policyId, [{ urn: `urn:*:survey:${fixture.surveyA1}` }]);
+
+      const { storedIds } = await buildRelease(policyId);
+
+      expect(storedIds).to.deep.equal([fixture.surveyA1]);
+    });
+
+    it("AC2 — urn:*:*:<featureA1> releases that one feature only, in its own type's file only", async () => {
+      const fixture = await seedUrnFixture();
+      const policyId = await createEmptyPolicy();
+      await addAllowStatements(policyId, [{ urn: `urn:*:*:${fixture.surveyA1}` }]);
+
+      const { storedIds, featureTypes } = await buildRelease(policyId);
+
+      expect(storedIds).to.deep.equal([fixture.surveyA1]);
+      expect(featureTypes, 'one file, for the feature type of the one feature').to.deep.equal(['survey']);
+    });
+
+    it("AC2 — urn:<A>:survey:* releases submission A's surveys only", async () => {
+      const fixture = await seedUrnFixture();
+      const policyId = await createEmptyPolicy();
+      await addAllowStatements(policyId, [{ urn: `urn:${fixture.submissionA}:survey:*` }]);
+
+      const { storedIds } = await buildRelease(policyId);
+
+      expect(storedIds).to.deep.equal(ascending([fixture.surveyA1, fixture.surveyA2]));
+    });
+
+    it("AC2 — urn:<A>:survey:* with an expression releases only submission A's survey that satisfies it", async () => {
+      const fixture = await seedUrnFixture();
+      const policyId = await createEmptyPolicy();
+      const policyExpressionId = await createMatchingPolicyExpression(policyId, fixture);
+      await addAllowStatements(policyId, [{ urn: `urn:${fixture.submissionA}:survey:*`, policyExpressionId }]);
+
+      const { storedIds } = await buildRelease(policyId);
+
+      // surveyB1 satisfies the expression too, but is outside the URN; surveyA2 is in the URN but does not satisfy it.
+      expect(storedIds).to.deep.equal([fixture.surveyA1]);
+    });
+
+    it('AC3 — overlapping statements release the union of what each selects, each feature once, in one survey file', async () => {
+      const fixture = await seedUrnFixture();
+      const policyId = await createEmptyPolicy();
+      const policyExpressionId = await createMatchingPolicyExpression(policyId, fixture);
+      await addAllowStatements(policyId, [
+        { urn: `urn:${fixture.submissionA}:survey:*` },
+        { urn: 'urn:*:survey:*', policyExpressionId }
+      ]);
+
+      const { storedIds, storedSize, featureTypes } = await buildRelease(policyId);
+
+      // surveyA1 is selected by both statements.
+      expect(storedIds).to.deep.equal(ascending([fixture.surveyA1, fixture.surveyA2, fixture.surveyB1]));
+      expect(storedIds, 'stored ids hold no feature twice').to.have.lengthOf(new Set(storedIds).size);
+      expect(storedSize, 'size of the stored set').to.equal(new Set(storedIds).size);
+      expect(
+        featureTypes.filter((featureTypeName) => featureTypeName === 'survey'),
+        'survey among the feature types'
+      ).to.have.length(1);
+    });
+
+    it('AC2 — urn:<A>:survey:<featureA1> releases that one feature only', async () => {
+      const fixture = await seedUrnFixture();
+      const policyId = await createEmptyPolicy();
+      await addAllowStatements(policyId, [{ urn: `urn:${fixture.submissionA}:survey:${fixture.surveyA1}` }]);
+
+      const { storedIds } = await buildRelease(policyId);
+
+      expect(storedIds).to.deep.equal([fixture.surveyA1]);
+    });
+
+    // The security_scope URN validation trigger refuses these when the statement's scope is stored, on any policy.
+    const refusedUrns: {
+      title: string;
+      urn: (fixture: UrnFixture) => string;
+      reason: (fixture: UrnFixture) => string;
+    }[] = [
+      {
+        title: 'a submission that does not exist (urn:999999999:survey:*)',
+        urn: () => 'urn:999999999:survey:*',
+        reason: () => 'submission_id 999999999 does not exist'
+      },
+      {
+        title: 'a submission part that is not a number (urn:abc:survey:*)',
+        urn: () => 'urn:abc:survey:*',
+        reason: () =>
+          'its submission and feature parts must each be * or a number from 1 to 2147483647 with no leading zero'
+      },
+      {
+        title: 'a submission written with a leading zero (urn:0<A>:survey:*)',
+        urn: (fixture) => `urn:0${fixture.submissionA}:survey:*`,
+        reason: () =>
+          'its submission and feature parts must each be * or a number from 1 to 2147483647 with no leading zero'
+      },
+      {
+        title: 'a feature that does not exist (urn:*:survey:999999999)',
+        urn: () => 'urn:*:survey:999999999',
+        reason: () => 'submission_feature_id 999999999 does not exist'
+      },
+      {
+        title: 'a feature that is not in the named submission (urn:<B>:survey:<featureA1>)',
+        urn: (fixture) => `urn:${fixture.submissionB}:survey:${fixture.surveyA1}`,
+        reason: (fixture) =>
+          `submission_feature_id ${fixture.surveyA1} does not belong to submission_id ${fixture.submissionB} or feature_type survey`
+      }
+    ];
+
+    for (const refused of refusedUrns) {
+      it(`an allow statement naming ${refused.title} is refused on save with the reason`, async () => {
+        const fixture = await seedUrnFixture();
+        const policyId = await createEmptyPolicy();
+        const urn = refused.urn(fixture);
+
+        let error: unknown;
+        try {
+          await addAllowStatements(policyId, [{ urn }]);
+        } catch (caught) {
+          error = caught;
+        }
+
+        expect(error, 'the save should be refused').to.be.instanceOf(ApiValidationError);
+        expect((error as ApiValidationError).message).to.equal(
+          `The URN ${urn} cannot be saved: ${refused.reason(fixture)}.`
+        );
+      });
+    }
   });
 
   describe('schema and values are independent of Blueprint configuration', () => {

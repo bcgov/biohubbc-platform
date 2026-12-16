@@ -3,6 +3,7 @@ import { ITicketTagEvent } from 'interfaces/useTagsApi.interface';
 import {
   ITicketArtifact,
   ITicketExtended,
+  TicketDownloadVersion,
   TicketStatus,
   TicketSubmissionUploadResponse
 } from 'interfaces/useTicketsApi.interface';
@@ -17,7 +18,7 @@ export interface ITicketTimelineProps {
 }
 
 export interface TimelineEventBase {
-  kind: 'status' | 'comment' | 'data_request' | 'upload' | 'tag';
+  kind: 'status' | 'comment' | 'data_request' | 'upload' | 'data_release' | 'tag';
   id: string;
   create_date: string;
 }
@@ -45,9 +46,14 @@ export interface UploadEvent extends TimelineEventBase {
   upload: TicketSubmissionUploadResponse;
 }
 
+export interface DataReleaseEvent extends TimelineEventBase {
+  kind: 'data_release';
+  download_version: TicketDownloadVersion;
+}
+
 export interface TagEvent extends TimelineEventBase {
   kind: 'tag';
   tag_event: ITicketTagEvent;
 }
 
-export type TimelineEvent = StatusEvent | CommentEvent | DataRequestEvent | UploadEvent | TagEvent;
+export type TimelineEvent = StatusEvent | CommentEvent | DataRequestEvent | UploadEvent | DataReleaseEvent | TagEvent;

@@ -87,7 +87,8 @@ GET.apiDoc = {
               download_version_id: {
                 type: 'string',
                 format: 'uuid',
-                description: 'The most-recent materialized version of this download.'
+                description:
+                  'The most recent version of this download. For a caller who is not a system administrator, the most recent approved one.'
               },
               status: {
                 type: 'string',

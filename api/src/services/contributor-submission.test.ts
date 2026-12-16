@@ -7,6 +7,7 @@ import { ApiNotFoundError, ApiValidationError } from '../errors/api-error';
 import { HTTP403 } from '../errors/http-error';
 import { SystemUserExtended } from '../models/system-user';
 import { CreateSubmissionUploadRequestSchema, SubmissionUploadRequestSchema } from '../openapi/schemas/upload';
+import { TeamService } from './access-policy/team-service';
 import { ContributorService } from './contributor-service';
 import { SubmissionService } from './submission-service';
 import { UploadIngestionService } from './upload/upload-ingestion-service';
@@ -243,7 +244,7 @@ describe('Submission owner access', () => {
         .resolves({ is_member: false });
       sinon.stub(submissionService.userService, 'getUserById').resolves(systemUserWithRoles([]));
       sinon.stub(uploads, 'getSubmissionUploadBySubmissionUuid').resolves({ submission_id: 1 } as any);
-      const addMembers = sinon.stub(ingestion.submissionService, 'addSubmissionTeamMembers');
+      const addMembers = sinon.stub(TeamService.prototype, 'addTeamMembers');
       const start = sinon.stub(ingestion, '_startArchiveUploadForSubmission');
       const remove = sinon.stub(uploads.submissionUploadRepository, 'deleteSubmissionUpload');
       let failure: unknown;

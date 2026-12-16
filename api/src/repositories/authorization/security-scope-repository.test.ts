@@ -3,6 +3,7 @@ import { describe } from 'mocha';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import { getMockDBConnection, mockQueryResult } from '../../__mocks__/db';
+import { SECURITY_SCOPE_BITMAP_BATCH_SIZE } from '../../constants/security';
 import { SecurityScopeRepository } from './security-scope-repository';
 
 chai.use(sinonChai);
@@ -123,117 +124,6 @@ describe('SecurityScopeRepository', () => {
     });
   });
 
-  describe('deleteStaleAnchorBatch', () => {
-    it('deletes stale anchors and returns pageLastId when stale anchors are found', async () => {
-      const queryStub = sinon.stub();
-
-      // Call 0: Batch query — returns 2 stale anchors
-      queryStub.onCall(0).resolves({
-        rows: [
-          { anchor_submission_feature_id: 101, page_last_id: 200 },
-          { anchor_submission_feature_id: 150, page_last_id: 200 }
-        ],
-        rowCount: 2
-      });
-
-      // Call 1: DELETE batch
-      queryStub.onCall(1).resolves({ rows: [], rowCount: 2 });
-
-      const mockDBConnection = getMockDBConnection({ query: queryStub });
-
-      const repository = new SecurityScopeRepository(mockDBConnection);
-      const result = await repository.deleteStaleAnchorBatch('scope-uuid-1', 0, null);
-
-      expect(result).to.eql({ pageLastId: 200 });
-      expect(queryStub.getCall(0).args[0]).to.include('NOT EXISTS');
-      expect(queryStub.getCall(0).args[0]).to.include('closure_ready.source_submission_feature_id');
-      expect(queryStub.getCall(1).args[0]).to.include('DELETE FROM security_scope_anchor');
-      expect(queryStub.getCall(1).args[1]).to.include.deep.members(['scope-uuid-1', [101, 150]]);
-    });
-
-    it('advances keyset via boundary query when all anchors in batch are valid', async () => {
-      const queryStub = sinon.stub();
-
-      // Call 0: Batch query — empty (no stale anchors)
-      queryStub.onCall(0).resolves({ rows: [], rowCount: 0 });
-
-      // Call 1: Boundary query — returns max ID
-      queryStub.onCall(1).resolves({ rows: [{ last_id: 5000 }], rowCount: 1 });
-
-      const mockDBConnection = getMockDBConnection({ query: queryStub });
-
-      const repository = new SecurityScopeRepository(mockDBConnection);
-      const result = await repository.deleteStaleAnchorBatch('scope-uuid-1', 0, null);
-
-      expect(result).to.eql({ pageLastId: 5000 });
-      expect(queryStub.getCall(1).args[0]).to.include('SELECT MAX');
-    });
-
-    it('returns null when no more anchors exist', async () => {
-      const queryStub = sinon.stub();
-
-      // Call 0: Batch query — empty
-      queryStub.onCall(0).resolves({ rows: [], rowCount: 0 });
-
-      // Call 1: Boundary query — null (no more anchors)
-      queryStub.onCall(1).resolves({ rows: [{ last_id: null }], rowCount: 1 });
-
-      const mockDBConnection = getMockDBConnection({ query: queryStub });
-
-      const repository = new SecurityScopeRepository(mockDBConnection);
-      const result = await repository.deleteStaleAnchorBatch('scope-uuid-1', 0, null);
-
-      expect(result).to.be.null;
-    });
-
-    it('passes afterId to the batch query', async () => {
-      const queryStub = sinon.stub();
-
-      queryStub.onCall(0).resolves({ rows: [], rowCount: 0 });
-      queryStub.onCall(1).resolves({ rows: [{ last_id: null }], rowCount: 1 });
-
-      const mockDBConnection = getMockDBConnection({ query: queryStub });
-
-      const repository = new SecurityScopeRepository(mockDBConnection);
-      await repository.deleteStaleAnchorBatch('scope-uuid-1', 5000, null);
-
-      // afterId=5000, securityScopeId, BATCH_SIZE=5000
-      expect(queryStub.getCall(0).args[1]).to.eql(['scope-uuid-1', 5000, 5000]);
-    });
-
-    it('limits the batch and boundary scans to one submission when a submission is given', async () => {
-      const queryStub = sinon.stub();
-
-      queryStub.onCall(0).resolves({ rows: [], rowCount: 0 });
-      queryStub.onCall(1).resolves({ rows: [{ last_id: null }], rowCount: 1 });
-
-      const mockDBConnection = getMockDBConnection({ query: queryStub });
-
-      const repository = new SecurityScopeRepository(mockDBConnection);
-      await repository.deleteStaleAnchorBatch('scope-uuid-1', 0, 42);
-
-      for (const call of [queryStub.getCall(0), queryStub.getCall(1)]) {
-        expect(call.args[0]).to.include('scoped_anchor.submission_id = $4::integer');
-        expect(call.args[1]).to.eql(['scope-uuid-1', 0, 5000, 42]);
-      }
-    });
-
-    it('scans every anchor of the scope when no submission is given', async () => {
-      const queryStub = sinon.stub();
-
-      queryStub.onCall(0).resolves({ rows: [], rowCount: 0 });
-      queryStub.onCall(1).resolves({ rows: [{ last_id: null }], rowCount: 1 });
-
-      const mockDBConnection = getMockDBConnection({ query: queryStub });
-
-      const repository = new SecurityScopeRepository(mockDBConnection);
-      await repository.deleteStaleAnchorBatch('scope-uuid-1', 0, null);
-
-      expect(queryStub.getCall(0).args[0]).not.to.include('scoped_anchor');
-      expect(queryStub.getCall(1).args[0]).not.to.include('scoped_anchor');
-    });
-  });
-
   describe('resolveUrnForScope', () => {
     it('returns URN components when a matching policy statement exists', async () => {
       const urnRow = { urn_submission_id: '*', urn_feature_type: 'telemetry', urn_feature_id: '*' };
@@ -259,132 +149,356 @@ describe('SecurityScopeRepository', () => {
     });
   });
 
-  describe('computeAnchorBatch', () => {
-    const urn = { urn_submission_id: '*', urn_feature_type: 'telemetry', urn_feature_id: '*' };
+  describe('updateSecurityScopeFeatureIdsToEmptyIfNull', () => {
+    it('sets an empty bitmap only where the scope has none, in one statement', async () => {
+      const sqlStub = sinon.stub().resolves(mockQueryResult([]));
+      const mockDBConnection = getMockDBConnection({ sql: sqlStub });
 
-    it('inserts anchors and returns pageLastId when candidates are found', async () => {
-      const queryStub = sinon.stub();
+      const repository = new SecurityScopeRepository(mockDBConnection);
+      await repository.updateSecurityScopeFeatureIdsToEmptyIfNull('scope-uuid-1');
 
-      // Call 0: Keyset batch — returns 2 anchors (after pruning)
-      queryStub.onCall(0).resolves({
-        rows: [
-          { submission_feature_id: 101, page_last_id: 102 },
-          { submission_feature_id: 102, page_last_id: 102 }
-        ],
-        rowCount: 2
+      expect(sqlStub).to.have.been.calledOnce;
+      const sqlStatement = sqlStub.firstCall.args[0];
+      expect(sqlStatement.text).to.include("SET feature_ids = rb_build('{}'::integer[])");
+      expect(sqlStatement.text).to.include('AND feature_ids IS NULL');
+      expect(sqlStatement.values).to.eql(['scope-uuid-1']);
+    });
+  });
+
+  describe('findSubmissionIdsForFeatureIdsBuild', () => {
+    it('returns the submissions of the page', async () => {
+      const mockDBConnection = getMockDBConnection({
+        sql: async () => mockQueryResult([{ submission_id: 3 }, { submission_id: 7 }])
       });
 
-      // Call 1: INSERT batch
-      queryStub.onCall(1).resolves({ rows: [], rowCount: 2 });
+      const repository = new SecurityScopeRepository(mockDBConnection);
+      const result = await repository.findSubmissionIdsForFeatureIdsBuild(0);
 
+      expect(result).to.eql([{ submission_id: 3 }, { submission_id: 7 }]);
+    });
+
+    it('pages by submission id after the cursor, one batch at a time', async () => {
+      const sqlStub = sinon.stub().resolves(mockQueryResult([]));
+      const mockDBConnection = getMockDBConnection({ sql: sqlStub });
+
+      const repository = new SecurityScopeRepository(mockDBConnection);
+      await repository.findSubmissionIdsForFeatureIdsBuild(7);
+
+      const sqlStatement = sqlStub.firstCall.args[0];
+      expect(sqlStatement.text).to.include('WHERE submission_id > $1');
+      expect(sqlStatement.text).to.include('ORDER BY submission_id');
+      expect(sqlStatement.values).to.eql([7, SECURITY_SCOPE_BITMAP_BATCH_SIZE]);
+    });
+  });
+
+  describe('updateSecurityScopeFeatureIdsForSubmissions', () => {
+    const urn = { urn_submission_id: '*', urn_feature_type: 'telemetry', urn_feature_id: '*' };
+
+    it("replaces the submissions' ids in the stored bitmap in one statement", async () => {
+      const queryStub = sinon.stub().resolves({ rows: [], rowCount: 1 });
       const mockDBConnection = getMockDBConnection({ query: queryStub });
 
       const repository = new SecurityScopeRepository(mockDBConnection);
-      const result = await repository.computeAnchorBatch('scope-uuid-1', urn, 0, null);
+      await repository.updateSecurityScopeFeatureIdsForSubmissions('scope-uuid-1', urn, [42]);
 
-      expect(result).to.eql({ pageLastId: 102 });
-      const batchSql = queryStub.getCall(0).args[0];
-      expect(batchSql).to.include('closure_ready.source_submission_feature_id');
-      expect(batchSql).to.include('JOIN submission_feature_closure ancestry');
-      expect(batchSql).to.include('ancestry.is_ancestor = true');
-      expect(batchSql).to.include('ancestry.target_submission_feature_id <> b.submission_feature_id');
-      expect(batchSql).not.to.include('ancestor_walk');
-      expect(batchSql).not.to.include('parent_submission_feature_id');
-      expect(batchSql).not.to.include('WITH RECURSIVE');
-      expect(queryStub.getCall(1).args[0]).to.include('INSERT INTO security_scope_anchor');
-      expect(queryStub.getCall(1).args[1]).to.include.deep.members(['scope-uuid-1', [101, 102]]);
+      expect(queryStub).to.have.been.calledOnce;
+      const sqlText: string = queryStub.firstCall.args[0];
+      expect(sqlText).to.include('UPDATE security_scope ss');
+      expect(sqlText).to.include(
+        'SET feature_ids = rb_runoptimize(rb_or(rb_andnot(ss.feature_ids, part.submission_ids), part.fresh_ids))'
+      );
+      expect(sqlText).to.include('WHERE ss.security_scope_id = $1');
+      expect(sqlText).not.to.include('RETURNING');
+      expect(queryStub.firstCall.args[1]).to.eql(['scope-uuid-1', '*', 'telemetry', '*', [42]]);
     });
 
-    it('advances keyset via boundary query when all candidates are pruned', async () => {
-      const queryStub = sinon.stub();
-
-      // Call 0: Keyset batch — empty (all candidates pruned)
-      queryStub.onCall(0).resolves({ rows: [], rowCount: 0 });
-
-      // Call 1: Boundary query — returns max ID
-      queryStub.onCall(1).resolves({ rows: [{ last_id: 5000 }], rowCount: 1 });
-
+    it('removes every feature id of the submissions, current or not', async () => {
+      const queryStub = sinon.stub().resolves({ rows: [], rowCount: 1 });
       const mockDBConnection = getMockDBConnection({ query: queryStub });
 
       const repository = new SecurityScopeRepository(mockDBConnection);
-      const result = await repository.computeAnchorBatch('scope-uuid-1', urn, 0, null);
+      await repository.updateSecurityScopeFeatureIdsForSubmissions('scope-uuid-1', urn, [42]);
 
-      expect(result).to.eql({ pageLastId: 5000 });
-      expect(queryStub.getCall(1).args[0]).to.include('SELECT MAX');
+      const sqlText: string = queryStub.firstCall.args[0];
+      expect(sqlText).to.include('SELECT rb_build_agg(sf.submission_feature_id)');
+      expect(sqlText).to.include('WHERE sf.submission_id = ANY($5::integer[])');
+      // No lifecycle test on the removed ids: superseded and ended features must leave the bitmap.
+      expect(sqlText).not.to.include('sf.successor_submission_feature_id');
+      expect(sqlText).not.to.include('sf.record_end_date');
     });
 
-    it('returns null when no more candidates exist', async () => {
-      const queryStub = sinon.stub();
-
-      // Call 0: Keyset batch — empty
-      queryStub.onCall(0).resolves({ rows: [], rowCount: 0 });
-
-      // Call 1: Boundary query — null (no more candidates)
-      queryStub.onCall(1).resolves({ rows: [{ last_id: null }], rowCount: 1 });
-
+    it('limits the anchors to the submissions with an indexable predicate', async () => {
+      const queryStub = sinon.stub().resolves({ rows: [], rowCount: 1 });
       const mockDBConnection = getMockDBConnection({ query: queryStub });
 
       const repository = new SecurityScopeRepository(mockDBConnection);
-      const result = await repository.computeAnchorBatch('scope-uuid-1', urn, 0, null);
+      await repository.updateSecurityScopeFeatureIdsForSubmissions('scope-uuid-1', urn, [42, 43]);
 
-      expect(result).to.be.null;
+      expect(queryStub.firstCall.args[0]).to.include('AND anchor.submission_id = ANY($5::integer[])');
+      expect(queryStub.firstCall.args[1]).to.eql(['scope-uuid-1', '*', 'telemetry', '*', [42, 43]]);
     });
 
-    it('passes afterId and URN components to the batch query', async () => {
-      const queryStub = sinon.stub();
-
-      queryStub.onCall(0).resolves({ rows: [], rowCount: 0 });
-      queryStub.onCall(1).resolves({ rows: [{ last_id: null }], rowCount: 1 });
-
+    it('derives anchors with the scope-anchor candidate and ancestor rules', async () => {
+      const queryStub = sinon.stub().resolves({ rows: [], rowCount: 1 });
       const mockDBConnection = getMockDBConnection({ query: queryStub });
 
       const repository = new SecurityScopeRepository(mockDBConnection);
-      await repository.computeAnchorBatch('scope-uuid-1', urn, 5000, null);
+      await repository.updateSecurityScopeFeatureIdsForSubmissions('scope-uuid-1', urn, [42]);
 
-      // afterId=5000, urn components, BATCH_SIZE=5000
-      expect(queryStub.getCall(0).args[1]).to.eql([5000, '*', 'telemetry', '*', 5000]);
+      const sqlText: string = queryStub.firstCall.args[0];
+
+      // Anchor is a candidate: current, self-looped, URN match, effectively secured.
+      expect(sqlText).to.include('anchor.successor_submission_feature_id IS NULL');
+      expect(sqlText).to.include('closure_ready.target_submission_feature_id = anchor.submission_feature_id');
+      expect(sqlText).to.include("($2 = anchor.submission_id::text OR $2 = '*')");
+      expect(sqlText).to.include("($3 = anchor_ft.name OR $3 = '*')");
+      expect(sqlText).to.include("($4 = anchor.submission_feature_id::text OR $4 = '*')");
+      expect(sqlText).to.include('c.source_submission_feature_id = anchor.submission_feature_id');
+
+      // No candidate proper ancestor: URN match and effectively secured, with no lifecycle test.
+      expect(sqlText).to.include('ancestry.target_submission_feature_id <> anchor.submission_feature_id');
+      expect(sqlText).to.include('ancestry.is_ancestor = true');
+      expect(sqlText).to.include("($2 = ancestor.submission_id::text OR $2 = '*')");
+      expect(sqlText).to.include("($3 = ancestor_ft.name OR $3 = '*')");
+      expect(sqlText).to.include("($4 = ancestor.submission_feature_id::text OR $4 = '*')");
+      expect(sqlText).to.include('c.source_submission_feature_id = ancestor.submission_feature_id');
+      expect(sqlText).not.to.include('ancestor.successor_submission_feature_id');
     });
 
-    it('adds an indexable submission predicate to the batch and boundary scans when a submission is given', async () => {
-      const queryStub = sinon.stub();
-
-      queryStub.onCall(0).resolves({ rows: [], rowCount: 0 });
-      queryStub.onCall(1).resolves({ rows: [{ last_id: null }], rowCount: 1 });
-
+    it('collects the anchor and its descendants, limited to current features with a closure self-loop', async () => {
+      const queryStub = sinon.stub().resolves({ rows: [], rowCount: 1 });
       const mockDBConnection = getMockDBConnection({ query: queryStub });
 
       const repository = new SecurityScopeRepository(mockDBConnection);
-      await repository.computeAnchorBatch('scope-uuid-1', urn, 0, 42);
+      await repository.updateSecurityScopeFeatureIdsForSubmissions('scope-uuid-1', urn, [42]);
 
-      for (const call of [queryStub.getCall(0), queryStub.getCall(1)]) {
-        expect(call.args[0]).to.include('AND candidate.submission_id = $6::integer');
-        expect(call.args[1]).to.eql([0, '*', 'telemetry', '*', 5000, 42]);
-      }
+      const sqlText: string = queryStub.firstCall.args[0];
+      expect(sqlText).to.include('reach.target_submission_feature_id = anchor.submission_feature_id');
+      expect(sqlText).to.include('reach.is_ancestor = true');
+      expect(sqlText).to.include('member.submission_feature_id = reach.source_submission_feature_id');
+      expect(sqlText).to.include('member.successor_submission_feature_id IS NULL');
+      expect(sqlText).to.include('member_ready.target_submission_feature_id = member.submission_feature_id');
+      // Members are granted by ancestry alone: no URN or security test on them.
+      expect(sqlText).not.to.include('= member.submission_id::text');
+      expect(sqlText).not.to.include('c.source_submission_feature_id = member.submission_feature_id');
     });
 
-    it('omits the submission predicate when no submission is given', async () => {
-      const queryStub = sinon.stub();
-
-      queryStub.onCall(0).resolves({ rows: [], rowCount: 0 });
-      queryStub.onCall(1).resolves({ rows: [{ last_id: null }], rowCount: 1 });
-
+    it('skips a bitmap that was never built and a bitmap the refresh would not change', async () => {
+      const queryStub = sinon.stub().resolves({ rows: [], rowCount: 1 });
       const mockDBConnection = getMockDBConnection({ query: queryStub });
 
       const repository = new SecurityScopeRepository(mockDBConnection);
-      await repository.computeAnchorBatch('scope-uuid-1', urn, 0, null);
+      await repository.updateSecurityScopeFeatureIdsForSubmissions('scope-uuid-1', urn, [42]);
 
-      expect(queryStub.getCall(0).args[0]).not.to.include('candidate.submission_id = $6');
-      expect(queryStub.getCall(1).args[0]).not.to.include('candidate.submission_id = $6');
+      const sqlText: string = queryStub.firstCall.args[0];
+      expect(sqlText).to.include('AND ss.feature_ids IS NOT NULL');
+      expect(sqlText).to.match(
+        /AND ss\.feature_ids IS DISTINCT FROM\s+rb_runoptimize\(rb_or\(rb_andnot\(ss\.feature_ids, part\.submission_ids\), part\.fresh_ids\)\)/
+      );
     });
 
-    it('propagates errors from the keyset batch query', async () => {
+    it('resolves when no row is updated', async () => {
+      const queryStub = sinon.stub().resolves({ rows: [], rowCount: 0 });
+      const mockDBConnection = getMockDBConnection({ query: queryStub });
+
+      const repository = new SecurityScopeRepository(mockDBConnection);
+      await repository.updateSecurityScopeFeatureIdsForSubmissions('scope-uuid-1', urn, [42]);
+
+      expect(queryStub).to.have.been.calledOnce;
+    });
+
+    it('propagates errors from the update', async () => {
       const queryStub = sinon.stub().rejects(new Error('query failed'));
       const mockDBConnection = getMockDBConnection({ query: queryStub });
 
       const repository = new SecurityScopeRepository(mockDBConnection);
 
       try {
-        await repository.computeAnchorBatch('scope-uuid-1', urn, 0, null);
+        await repository.updateSecurityScopeFeatureIdsForSubmissions('scope-uuid-1', urn, [42]);
+        expect.fail('Should have thrown');
+      } catch (error) {
+        expect((error as Error).message).to.equal('query failed');
+      }
+    });
+  });
+
+  describe('lockSecurityScopeForFeatureIdsUpdate', () => {
+    it("locks the scope's row with FOR NO KEY UPDATE in one statement", async () => {
+      const sqlStub = sinon.stub().resolves(mockQueryResult([{ '?column?': 1 }]));
+      const mockDBConnection = getMockDBConnection({ sql: sqlStub });
+
+      const repository = new SecurityScopeRepository(mockDBConnection);
+      await repository.lockSecurityScopeForFeatureIdsUpdate('scope-uuid-1');
+
+      expect(sqlStub).to.have.been.calledOnce;
+      const sqlStatement = sqlStub.firstCall.args[0];
+      expect(sqlStatement.text).to.include('FROM security_scope WHERE security_scope_id = $1 FOR NO KEY UPDATE');
+      expect(sqlStatement.values).to.eql(['scope-uuid-1']);
+    });
+
+    it('resolves when the scope row does not exist', async () => {
+      const sqlStub = sinon.stub().resolves(mockQueryResult([], 0));
+      const mockDBConnection = getMockDBConnection({ sql: sqlStub });
+
+      const repository = new SecurityScopeRepository(mockDBConnection);
+      await repository.lockSecurityScopeForFeatureIdsUpdate('scope-uuid-1');
+
+      expect(sqlStub).to.have.been.calledOnce;
+    });
+
+    it('propagates errors from the lock', async () => {
+      const sqlStub = sinon.stub().rejects(new Error('lock failed'));
+      const mockDBConnection = getMockDBConnection({ sql: sqlStub });
+
+      const repository = new SecurityScopeRepository(mockDBConnection);
+
+      try {
+        await repository.lockSecurityScopeForFeatureIdsUpdate('scope-uuid-1');
+        expect.fail('Should have thrown');
+      } catch (error) {
+        expect((error as Error).message).to.equal('lock failed');
+      }
+    });
+  });
+
+  describe('lockSecurityScopesForSubmissionFeatureIdsUpdate', () => {
+    it('returns the locked scopes', async () => {
+      const mockRows = [{ security_scope_id: 'scope-1' }, { security_scope_id: 'scope-2' }];
+      const mockDBConnection = getMockDBConnection({
+        sql: async () => mockQueryResult(mockRows)
+      });
+
+      const repository = new SecurityScopeRepository(mockDBConnection);
+      const result = await repository.lockSecurityScopesForSubmissionFeatureIdsUpdate(42);
+
+      expect(result).to.eql([{ security_scope_id: 'scope-1' }, { security_scope_id: 'scope-2' }]);
+    });
+
+    it('returns an empty array when no scope matches', async () => {
+      const mockDBConnection = getMockDBConnection({
+        sql: async () => mockQueryResult([])
+      });
+
+      const repository = new SecurityScopeRepository(mockDBConnection);
+      const result = await repository.lockSecurityScopesForSubmissionFeatureIdsUpdate(999);
+
+      expect(result).to.eql([]);
+    });
+
+    it('locks scopes naming the submission and wildcard scopes, in id order, in one statement', async () => {
+      const sqlStub = sinon.stub().resolves(mockQueryResult([]));
+      const mockDBConnection = getMockDBConnection({ sql: sqlStub });
+
+      const repository = new SecurityScopeRepository(mockDBConnection);
+      await repository.lockSecurityScopesForSubmissionFeatureIdsUpdate(42);
+
+      expect(sqlStub).to.have.been.calledOnce;
+      const sqlStatement = sqlStub.firstCall.args[0];
+      expect(sqlStatement.text).to.include("WHERE urn_submission_id = $1 OR urn_submission_id = '*'");
+      expect(sqlStatement.text).to.match(/ORDER BY security_scope_id\s+FOR NO KEY UPDATE/);
+      expect(sqlStatement.values).to.eql(['42']);
+    });
+
+    it('locks scopes with or without a linked team and with or without a built bitmap', async () => {
+      const sqlStub = sinon.stub().resolves(mockQueryResult([]));
+      const mockDBConnection = getMockDBConnection({ sql: sqlStub });
+
+      const repository = new SecurityScopeRepository(mockDBConnection);
+      await repository.lockSecurityScopesForSubmissionFeatureIdsUpdate(42);
+
+      const sqlText: string = sqlStub.firstCall.args[0].text;
+      expect(sqlText).not.to.include('team_policy');
+      expect(sqlText).not.to.include('feature_ids');
+    });
+
+    it('propagates errors from the lock', async () => {
+      const sqlStub = sinon.stub().rejects(new Error('lock failed'));
+      const mockDBConnection = getMockDBConnection({ sql: sqlStub });
+
+      const repository = new SecurityScopeRepository(mockDBConnection);
+
+      try {
+        await repository.lockSecurityScopesForSubmissionFeatureIdsUpdate(42);
+        expect.fail('Should have thrown');
+      } catch (error) {
+        expect((error as Error).message).to.equal('lock failed');
+      }
+    });
+  });
+
+  describe('updateSecurityScopeFeatureIdsWithoutSubmission', () => {
+    it("removes the submission's ids from the stored bitmaps in one statement", async () => {
+      const queryStub = sinon.stub().resolves({ rows: [], rowCount: 2 });
+      const mockDBConnection = getMockDBConnection({ query: queryStub });
+
+      const repository = new SecurityScopeRepository(mockDBConnection);
+      await repository.updateSecurityScopeFeatureIdsWithoutSubmission(42);
+
+      expect(queryStub).to.have.been.calledOnce;
+      const sqlText: string = queryStub.firstCall.args[0];
+      expect(sqlText).to.include('UPDATE security_scope ss');
+      expect(sqlText).to.include('SET feature_ids = rb_runoptimize(rb_andnot(ss.feature_ids, part.submission_ids))');
+      expect(sqlText).not.to.include('RETURNING');
+      expect(queryStub.firstCall.args[1]).to.eql([42]);
+    });
+
+    it('removes every feature id of the submission, current or not', async () => {
+      const queryStub = sinon.stub().resolves({ rows: [], rowCount: 1 });
+      const mockDBConnection = getMockDBConnection({ query: queryStub });
+
+      const repository = new SecurityScopeRepository(mockDBConnection);
+      await repository.updateSecurityScopeFeatureIdsWithoutSubmission(42);
+
+      const sqlText: string = queryStub.firstCall.args[0];
+      expect(sqlText).to.match(
+        /SELECT rb_build_agg\(sf\.submission_feature_id\)\s+FROM submission_feature sf\s+WHERE sf\.submission_id = \$1::integer\s+\), rb_build\('\{\}'::integer\[\]\)\) AS submission_ids/
+      );
+      expect(sqlText).not.to.include('record_end_date');
+      expect(sqlText).not.to.include('successor_submission_feature_id');
+    });
+
+    it('clears scopes naming the submission and wildcard scopes, with or without a linked team', async () => {
+      const queryStub = sinon.stub().resolves({ rows: [], rowCount: 1 });
+      const mockDBConnection = getMockDBConnection({ query: queryStub });
+
+      const repository = new SecurityScopeRepository(mockDBConnection);
+      await repository.updateSecurityScopeFeatureIdsWithoutSubmission(42);
+
+      const sqlText: string = queryStub.firstCall.args[0];
+      expect(sqlText).to.include("WHERE (ss.urn_submission_id = $1::text OR ss.urn_submission_id = '*')");
+      expect(sqlText).not.to.include('team_policy');
+    });
+
+    it("skips a bitmap that was never built and a bitmap holding none of the submission's ids", async () => {
+      const queryStub = sinon.stub().resolves({ rows: [], rowCount: 1 });
+      const mockDBConnection = getMockDBConnection({ query: queryStub });
+
+      const repository = new SecurityScopeRepository(mockDBConnection);
+      await repository.updateSecurityScopeFeatureIdsWithoutSubmission(42);
+
+      const sqlText: string = queryStub.firstCall.args[0];
+      expect(sqlText).to.include('AND ss.feature_ids IS NOT NULL');
+      expect(sqlText).to.include('AND rb_intersect(ss.feature_ids, part.submission_ids)');
+    });
+
+    it('resolves when no row is updated', async () => {
+      const queryStub = sinon.stub().resolves({ rows: [], rowCount: 0 });
+      const mockDBConnection = getMockDBConnection({ query: queryStub });
+
+      const repository = new SecurityScopeRepository(mockDBConnection);
+      await repository.updateSecurityScopeFeatureIdsWithoutSubmission(42);
+
+      expect(queryStub).to.have.been.calledOnce;
+    });
+
+    it('propagates errors from the update', async () => {
+      const queryStub = sinon.stub().rejects(new Error('query failed'));
+      const mockDBConnection = getMockDBConnection({ query: queryStub });
+
+      const repository = new SecurityScopeRepository(mockDBConnection);
+
+      try {
+        await repository.updateSecurityScopeFeatureIdsWithoutSubmission(42);
         expect.fail('Should have thrown');
       } catch (error) {
         expect((error as Error).message).to.equal('query failed');
@@ -502,24 +616,6 @@ describe('SecurityScopeRepository', () => {
       const repository = new SecurityScopeRepository(mockDBConnection);
 
       await repository.resolveUrnForScope('scope-uuid-1');
-
-      const sqlText = queryStub.firstCall.args[0].toLowerCase();
-      expect(sqlText).to.include("ps.effect = 'allow'");
-      expect(sqlText).to.include("p.status = 'approved'");
-      expect(sqlText).to.include('p.record_end_date is null');
-    });
-  });
-
-  describe('deleteStaleAnchorBatch', () => {
-    it('validates anchors against ALLOW statements on approved active policies', async () => {
-      const queryStub = sinon.stub();
-      queryStub.onCall(0).resolves({ rows: [], rowCount: 0 });
-      queryStub.onCall(1).resolves({ rows: [{ last_id: null }], rowCount: 1 });
-
-      const mockDBConnection = getMockDBConnection({ query: queryStub });
-      const repository = new SecurityScopeRepository(mockDBConnection);
-
-      await repository.deleteStaleAnchorBatch('scope-uuid-1', 0, null);
 
       const sqlText = queryStub.firstCall.args[0].toLowerCase();
       expect(sqlText).to.include("ps.effect = 'allow'");

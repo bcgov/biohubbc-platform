@@ -14,6 +14,7 @@ import { SecurityStatusEnum } from '../../models/security-status';
 import { Upload, UploadStatusEnum } from '../../models/upload';
 import { UploadArchive } from '../../models/upload-archive';
 import { ICreateSubmission, ISubmissionModel } from '../../repositories/submission-repository';
+import { TeamService } from '../access-policy/team-service';
 import { SubmissionService } from '../submission-service';
 import { TicketService } from '../ticket-service';
 import { UserService } from '../user-service';
@@ -59,13 +60,11 @@ describe('UploadIngestionService', () => {
 
   const mockBlueprintId = 7;
   const mockHumanSubmitterSystemUserId = 42;
-  const mockSubmissionTeamId = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
 
   beforeEach(() => {
     mockConnection = getMockDBConnection({ systemUserId: () => 1 });
     service = new UploadIngestionService(mockConnection);
     sinon.stub(SubmissionUploadService.prototype, 'resolveBlueprintIdForUpload').resolves(mockBlueprintId);
-    sinon.stub(SubmissionService.prototype, 'addSubmissionTeamMembers').resolves();
   });
 
   afterEach(() => {
@@ -116,7 +115,9 @@ describe('UploadIngestionService', () => {
 
   describe('startArchiveUpload', () => {
     for (const archiveFormat of [undefined, 'tar', 'tar.gz'] as const) {
-      it(`creates upload metadata and presigned URLs for ${archiveFormat ?? 'default tar'}`, async () => {
+      it(`creates a draft upload without a ticket and presigned URLs for ${
+        archiveFormat ?? 'default tar'
+      }`, async () => {
         const mockSubmissionId = 123;
         const mockUploadId = 'upload-456';
         const mockArtifactId = 'artifact-789';
@@ -131,10 +132,7 @@ describe('UploadIngestionService', () => {
           uuid: mockSubmission.uuid
         } as ISubmissionModel);
         sinon.stub(UploadService.prototype, 'insertUpload').resolves({ upload_id: mockUploadId });
-        const createTicketStub = sinon.stub(TicketService.prototype, 'createTicket').resolves({
-          ticket_id: '11111111-1111-1111-1111-111111111111',
-          team_id: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
-        } as any);
+        const createTicketStub = sinon.stub(TicketService.prototype, 'createTicket');
         const insertSubmissionUploadStub = sinon
           .stub(SubmissionUploadService.prototype, 'insertSubmissionUpload')
           .resolves({ submission_upload_id: 'submission-upload-id-1' });
@@ -178,20 +176,13 @@ describe('UploadIngestionService', () => {
           contentType: archiveFormat === 'tar.gz' ? 'application/gzip' : 'application/x-tar'
         });
         expect(insertSubmissionStub).to.have.been.calledWith(mockSubmission, [mockHumanSubmitterSystemUserId, 43]);
-        expect(createTicketStub).to.have.been.calledWith(
-          sinon.match({
-            subject: 'New Submission',
-            priority: 'medium',
-            description: `Submission ID: ${mockSubmissionId}. Submission UUID: ${mockSubmission.uuid}. Upload UUID: ${mockUploadId}`,
-            systemUserIds: [mockSubmission.system_user_id]
-          })
-        );
+        expect(createTicketStub).not.to.have.been.called;
         expect(insertSubmissionUploadStub).to.have.been.calledWith(
           sinon.match({
             submission_id: mockSubmissionId,
             upload_id: mockUploadId,
-            ticket_id: '11111111-1111-1111-1111-111111111111',
-            status: 'uploaded',
+            ticket_id: null,
+            status: 'draft',
             blueprint_id: mockBlueprintId,
             comment: mockSubmission.comment
           }),
@@ -222,7 +213,6 @@ describe('UploadIngestionService', () => {
         bytes: 5_000_000,
         submissionId: 123,
         submissionUuid: mockSubmission.uuid,
-        systemUserIds: [mockSubmission.system_user_id],
         submitterSystemUserIds: [],
         comment: mockSubmission.comment,
         requestedBlueprintId: undefined,
@@ -264,10 +254,6 @@ describe('UploadIngestionService', () => {
         uuid: mockSubmission.uuid
       } as ISubmissionModel);
       sinon.stub(UploadService.prototype, 'insertUpload').resolves({ upload_id: 'upload-456' });
-      sinon.stub(TicketService.prototype, 'createTicket').resolves({
-        ticket_id: '11111111-1111-1111-1111-111111111111',
-        team_id: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
-      } as any);
       sinon
         .stub(SubmissionUploadService.prototype, 'insertSubmissionUpload')
         .resolves({ submission_upload_id: 'submission-upload-id-1' });
@@ -289,10 +275,6 @@ describe('UploadIngestionService', () => {
         uuid: mockSubmission.uuid
       } as ISubmissionModel);
       sinon.stub(UploadService.prototype, 'insertUpload').resolves({ upload_id: 'upload-456' });
-      sinon.stub(TicketService.prototype, 'createTicket').resolves({
-        ticket_id: '11111111-1111-1111-1111-111111111111',
-        team_id: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
-      } as any);
       sinon
         .stub(SubmissionUploadService.prototype, 'insertSubmissionUpload')
         .resolves({ submission_upload_id: 'submission-upload-id-1' });
@@ -319,15 +301,17 @@ describe('UploadIngestionService', () => {
       { guid: '43-guid', identifier: 'adoe', identitySource: 'BCEIDBUSINESS' }
     ];
     let ensureSystemUserStub: sinon.SinonStub;
+    let addTeamMembersStub: sinon.SinonStub;
 
     beforeEach(() => {
       sinon.stub(SubmissionService.prototype, 'assertSubmissionContributorWriteAccess').resolves();
+      addTeamMembersStub = sinon.stub(TeamService.prototype, 'addTeamMembers').resolves();
       ensureSystemUserStub = sinon.stub(UserService.prototype, 'ensureSystemUser');
       ensureSystemUserStub.withArgs('42-guid', 'jsmith', 'IDIR').resolves({ system_user_id: 42 });
       ensureSystemUserStub.withArgs('43-guid', 'adoe', 'BCEIDBUSINESS').resolves({ system_user_id: 43 });
     });
 
-    it('should grant ticket visibility to the authenticated appending service account', async () => {
+    it('adds the caller and submitters to the draft upload team, and no one to the submission team or a ticket', async () => {
       const submissionUuid = mockSubmission.uuid;
       const existingSubmissionId = 456;
       const ownerSystemUserId = 99;
@@ -343,14 +327,10 @@ describe('UploadIngestionService', () => {
       sinon.stub(SubmissionService.prototype, 'getSubmissionRecordBySubmissionId').resolves({
         uuid: submissionUuid,
         system_user_id: ownerSystemUserId,
-        team_id: mockSubmissionTeamId,
         comment: 'Append upload comment'
       } as ISubmissionModel);
       sinon.stub(UploadService.prototype, 'insertUpload').resolves({ upload_id: mockUploadId });
-      const createTicketStub = sinon.stub(TicketService.prototype, 'createTicket').resolves({
-        ticket_id: '22222222-2222-2222-2222-222222222222',
-        team_id: 'cccccccc-cccc-cccc-cccc-cccccccccccc'
-      } as any);
+      const createTicketStub = sinon.stub(TicketService.prototype, 'createTicket');
       const insertSubmissionUploadStub = sinon
         .stub(SubmissionUploadService.prototype, 'insertSubmissionUpload')
         .resolves({ submission_upload_id: 'submission-upload-append-1' });
@@ -376,25 +356,14 @@ describe('UploadIngestionService', () => {
         submitters
       });
 
-      expect(SubmissionService.prototype.addSubmissionTeamMembers).to.have.been.calledWith(mockSubmissionTeamId, [
-        1,
-        appendingSystemUserId,
-        43
-      ]);
-      expect(createTicketStub).to.have.been.calledWith(
-        sinon.match({
-          subject: 'New Submission',
-          priority: 'medium',
-          description: `Submission ID: ${existingSubmissionId}. Submission UUID: ${submissionUuid}. Upload UUID: ${mockUploadId}`,
-          systemUserIds: [1]
-        })
-      );
+      expect(addTeamMembersStub).not.to.have.been.called;
+      expect(createTicketStub).not.to.have.been.called;
       expect(insertSubmissionUploadStub).to.have.been.calledWith(
         sinon.match({
           submission_id: existingSubmissionId,
           upload_id: mockUploadId,
-          ticket_id: '22222222-2222-2222-2222-222222222222',
-          status: 'uploaded',
+          ticket_id: null,
+          status: 'draft',
           comment: 'Append upload comment'
         }),
         1,
@@ -422,18 +391,16 @@ describe('UploadIngestionService', () => {
       sinon.stub(SubmissionService.prototype, 'getSubmissionRecordBySubmissionId').resolves({
         uuid: submissionUuid,
         system_user_id: 99,
-        team_id: mockSubmissionTeamId,
         comment: null
       } as ISubmissionModel);
 
       await service.startArchiveUploadForExistingSubmissionByUuid({ bytes: 3_000_000, submissionUuid });
 
-      expect(SubmissionService.prototype.addSubmissionTeamMembers).to.have.been.calledWith(mockSubmissionTeamId, [1]);
+      expect(addTeamMembersStub).not.to.have.been.called;
       expect(startForSubmissionStub).to.have.been.calledOnceWithExactly({
         bytes: 3_000_000,
         submissionId: existingSubmissionId,
         submissionUuid,
-        systemUserIds: [1],
         submitterSystemUserIds: [],
         comment: null,
         requestedBlueprintId: undefined,
@@ -445,7 +412,6 @@ describe('UploadIngestionService', () => {
       sinon.stub(SubmissionService.prototype, 'getSubmissionIdByUUID').resolves({ submission_id: 456 });
       sinon.stub(SubmissionService.prototype, 'getSubmissionRecordBySubmissionId').resolves({
         uuid: mockSubmission.uuid,
-        team_id: mockSubmissionTeamId,
         comment: null
       } as ISubmissionModel);
       const startForSubmissionStub = sinon.stub(service, '_startArchiveUploadForSubmission').resolves({} as any);
@@ -458,15 +424,11 @@ describe('UploadIngestionService', () => {
       });
 
       expect(ensureSystemUserStub).to.have.been.calledOnceWith('42-guid', 'jsmith', 'IDIR');
-      expect(SubmissionService.prototype.addSubmissionTeamMembers).to.have.been.calledWith(
-        mockSubmissionTeamId,
-        [1, 42]
-      );
+      expect(addTeamMembersStub).not.to.have.been.called;
       expect(startForSubmissionStub).to.have.been.calledOnceWithExactly({
         bytes: 3_000_000,
         submissionId: 456,
         submissionUuid: mockSubmission.uuid,
-        systemUserIds: [1],
         submitterSystemUserIds: [42],
         comment: null,
         requestedBlueprintId: 7,
@@ -477,8 +439,7 @@ describe('UploadIngestionService', () => {
     it('does not add team members or start an upload when submitter resolution fails', async () => {
       sinon.stub(SubmissionService.prototype, 'getSubmissionIdByUUID').resolves({ submission_id: 456 });
       sinon.stub(SubmissionService.prototype, 'getSubmissionRecordBySubmissionId').resolves({
-        uuid: mockSubmission.uuid,
-        team_id: mockSubmissionTeamId
+        uuid: mockSubmission.uuid
       } as ISubmissionModel);
       const error = new Error('Failed to resolve submitter');
       ensureSystemUserStub.withArgs('42-guid', 'jsmith', 'IDIR').rejects(error);
@@ -495,7 +456,7 @@ describe('UploadIngestionService', () => {
         expect(error_).to.equal(error);
       }
 
-      expect(SubmissionService.prototype.addSubmissionTeamMembers).not.to.have.been.called;
+      expect(addTeamMembersStub).not.to.have.been.called;
       expect(startForSubmissionStub).not.to.have.been.called;
     });
   });
@@ -547,13 +508,33 @@ describe('UploadIngestionService', () => {
       }
     ];
 
+    const mockSubmissionUploadId = 'submission-upload-id-1';
+    const mockTicketId = '11111111-1111-1111-1111-111111111111';
+    let createTicketStub: sinon.SinonStub;
+    let submitDraftStub: sinon.SinonStub;
+
     beforeEach(() => {
       sinon
         .stub(UploadIngestionService.dependencies, 'publishMalwareScanJob')
         .resolves({ status: 'published', jobId: 'job-1' });
+      sinon.stub(SubmissionUploadService.prototype, 'getSubmissionUploadByUploadId').resolves({
+        submission_upload_id: mockSubmissionUploadId,
+        submission_id: 123,
+        upload_id: 'upload-456',
+        status: 'draft',
+        ticket_id: null
+      } as any);
+      sinon.stub(SubmissionService.prototype, 'getSubmissionRecordBySubmissionId').resolves({
+        uuid: mockSubmission.uuid
+      } as ISubmissionModel);
+      createTicketStub = sinon.stub(TicketService.prototype, 'createTicket').resolves({
+        ticket_id: mockTicketId,
+        team_id: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+      } as any);
+      submitDraftStub = sinon.stub(SubmissionUploadService.prototype, 'submitDraftSubmissionUpload').resolves();
     });
 
-    it('should complete upload successfully and enqueue security artifacts', async () => {
+    it('should complete upload successfully, submit the draft with a ticket, and enqueue security artifacts', async () => {
       sinon.stub(UploadService.prototype, 'getUpload').resolves(mockUpload);
 
       sinon.stub(UploadService.prototype, 'updateUpload').resolves({ upload_id: 'upload-456' });
@@ -572,6 +553,15 @@ describe('UploadIngestionService', () => {
 
       await service.completeArchiveUpload(mockParams);
 
+      expect(createTicketStub).to.have.been.calledOnceWith({
+        subject: 'New Submission',
+        description: `Submission ID: 123. Submission UUID: ${mockSubmission.uuid}. Upload UUID: upload-456`,
+        priority: 'medium'
+      });
+      expect(submitDraftStub).to.have.been.calledOnceWithExactly(mockSubmissionUploadId, mockTicketId);
+      expect(createTicketStub).to.have.been.calledAfter(s3ClientStub.send);
+      expect(submitDraftStub).to.have.been.calledAfter(createTicketStub);
+
       const publishStub = UploadIngestionService.dependencies.publishMalwareScanJob as sinon.SinonStub;
       expect(publishStub.callCount).to.equal(mockSecurityRecords.length);
       expect(publishStub.firstCall.args[1]).to.deep.equal({ artifactSecurityId: 'artifact-security-1' });
@@ -579,7 +569,7 @@ describe('UploadIngestionService', () => {
       expect(s3ClientStub.send).to.have.been.calledOnce;
     });
 
-    it('should throw HTTP401 if upload s3_upload_id does not match', async () => {
+    it('should throw HTTP401 and leave the upload a draft if upload s3_upload_id does not match', async () => {
       const invalidUpload = {
         ...mockUpload,
         s3_upload_id: 'wrong-s3-id'
@@ -593,6 +583,9 @@ describe('UploadIngestionService', () => {
         expect(err).to.be.instanceOf(HTTP401);
         expect((err as HTTP401).message).to.equal('Access Denied');
       }
+
+      expect(createTicketStub).not.to.have.been.called;
+      expect(submitDraftStub).not.to.have.been.called;
     });
 
     it('should throw HTTP401 if upload is not in PENDING status', async () => {
@@ -697,7 +690,7 @@ describe('UploadIngestionService', () => {
       }
     });
 
-    it('should throw if S3 multipart completion fails and should NOT publish malware jobs', async () => {
+    it('should throw if S3 multipart completion fails and should NOT open a ticket or publish malware jobs', async () => {
       sinon.stub(UploadService.prototype, 'getUpload').resolves(mockUpload);
 
       sinon.stub(UploadService.prototype, 'updateUpload').resolves({ upload_id: 'upload-456' });
@@ -721,7 +714,9 @@ describe('UploadIngestionService', () => {
       } catch (err) {
         expect((err as Error).message).to.include('S3 API error');
 
-        // Verify no malware jobs were published since S3 failed before job publishing
+        // Verify no ticket was opened and no malware jobs were published since S3 failed first
+        expect(createTicketStub).not.to.have.been.called;
+        expect(submitDraftStub).not.to.have.been.called;
         const publishStub = UploadIngestionService.dependencies.publishMalwareScanJob as sinon.SinonStub;
         expect(publishStub.called).to.be.false;
       }

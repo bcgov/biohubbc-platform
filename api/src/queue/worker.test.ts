@@ -2,7 +2,7 @@ import { expect } from 'chai';
 import { describe } from 'mocha';
 import sinon from 'sinon';
 import { JobQueues } from './jobs';
-import * as computeScopeAnchorsJob from './jobs/compute-scope-anchors-job';
+import * as computeScopeFeatureBitmapJob from './jobs/compute-scope-feature-bitmap-job';
 import * as computeSubmissionFeatureClosureJob from './jobs/compute-submission-feature-closure-job';
 import * as deleteExpiredMartinContextsJob from './jobs/delete-expired-martin-contexts-job';
 import * as indexSubmissionFeaturesJob from './jobs/index-submission-features-job';
@@ -13,6 +13,7 @@ import * as processDownloadVersionExportJob from './jobs/process-download-versio
 import * as processSubmissionFeaturesJob from './jobs/process-submission-features-job';
 import * as reconcileSubmissionFeaturesJob from './jobs/reconcile-submission-features-job';
 import * as submissionUploadSecurityJob from './jobs/submission-upload-security-job';
+import * as ticketCreatedNotificationJob from './jobs/ticket-created-notification-job';
 import { registerWorkers, workerDependencies } from './worker';
 
 describe('worker', () => {
@@ -31,14 +32,14 @@ describe('worker', () => {
 
       await registerWorkers();
 
-      expect(createQueueStub.callCount).to.equal(26);
+      expect(createQueueStub.callCount).to.equal(28);
       expect(createQueueStub.calledWith(JobQueues.PROCESS_SUBMISSION_FEATURES)).to.be.true;
       expect(createQueueStub.calledWith(JobQueues.RECONCILE_SUBMISSION_FEATURES)).to.be.true;
       expect(createQueueStub.calledWith(JobQueues.MALWARE_SCAN)).to.be.true;
       expect(createQueueStub.calledWith(JobQueues.PROCESS_DOWNLOAD)).to.be.true;
       expect(createQueueStub.calledWith(JobQueues.PROCESS_DOWNLOAD_VERSION_EXPORT)).to.be.true;
       expect(createQueueStub.calledWith(JobQueues.INDEX_SUBMISSION_FEATURES)).to.be.true;
-      expect(createQueueStub.calledWith(JobQueues.COMPUTE_SCOPE_ANCHORS)).to.be.true;
+      expect(createQueueStub.calledWith(JobQueues.COMPUTE_SCOPE_FEATURE_BITMAP)).to.be.true;
       expect(createQueueStub.calledWith(JobQueues.COMPUTE_SUBMISSION_FEATURE_CLOSURE)).to.be.true;
       expect(createQueueStub.calledWith(JobQueues.POLL_DOWNLOAD_SCHEDULES)).to.be.true;
       expect(createQueueStub.calledWith(JobQueues.SUBMISSION_UPLOAD_SECURITY)).to.be.true;
@@ -97,12 +98,16 @@ describe('worker', () => {
           indexSubmissionFeaturesJob.indexSubmissionFeaturesFailedHandler
         )
       ).to.be.true;
-      expect(workStub.calledWith(JobQueues.COMPUTE_SCOPE_ANCHORS, computeScopeAnchorsJob.computeScopeAnchorsJobHandler))
-        .to.be.true;
       expect(
         workStub.calledWith(
-          JobQueues.COMPUTE_SCOPE_ANCHORS_FAILED,
-          computeScopeAnchorsJob.computeScopeAnchorsFailedHandler
+          JobQueues.COMPUTE_SCOPE_FEATURE_BITMAP,
+          computeScopeFeatureBitmapJob.computeScopeFeatureBitmapJobHandler
+        )
+      ).to.be.true;
+      expect(
+        workStub.calledWith(
+          JobQueues.COMPUTE_SCOPE_FEATURE_BITMAP_FAILED,
+          computeScopeFeatureBitmapJob.computeScopeFeatureBitmapFailedHandler
         )
       ).to.be.true;
       expect(
@@ -166,14 +171,15 @@ describe('worker', () => {
       await registerWorkers();
 
       // createQueue is called for all queues (including dead letter queues)
-      // 26 queues: PROCESS_SUBMISSION_FEATURES + FAILED, RECONCILE_SUBMISSION_FEATURES + FAILED,
+      // 28 queues: PROCESS_SUBMISSION_FEATURES + FAILED, RECONCILE_SUBMISSION_FEATURES + FAILED,
       // MALWARE_SCAN + FAILED, PROCESS_DOWNLOAD + FAILED,
       // PROCESS_DOWNLOAD_VERSION_EXPORT + FAILED, INDEX_SUBMISSION_FEATURES + FAILED,
-      // COMPUTE_SCOPE_ANCHORS + FAILED, COMPUTE_SUBMISSION_FEATURE_CLOSURE + FAILED,
+      // COMPUTE_SCOPE_FEATURE_BITMAP + FAILED,
+      // COMPUTE_SUBMISSION_FEATURE_CLOSURE + FAILED,
       // POLL_DOWNLOAD_SCHEDULES + FAILED, SUBMISSION_UPLOAD_SECURITY + FAILED,
       // DELETE_EXPIRED_MARTIN_CONTEXTS + FAILED, EVALUATE_TICKET_TAG_RULES + FAILED,
-      // APPROVE_SUBMISSION_UPLOAD + FAILED.
-      expect(createQueueStub.callCount).to.equal(26);
+      // APPROVE_SUBMISSION_UPLOAD + FAILED, TICKET_CREATED_NOTIFICATION + FAILED.
+      expect(createQueueStub.callCount).to.equal(28);
       expect(createQueueStub.firstCall.args[0]).to.equal(JobQueues.PROCESS_SUBMISSION_FEATURES_FAILED);
       expect(createQueueStub.secondCall.args[0]).to.equal(JobQueues.PROCESS_SUBMISSION_FEATURES);
       expect(createQueueStub.thirdCall.args[0]).to.equal(JobQueues.MALWARE_SCAN_FAILED);
@@ -186,8 +192,9 @@ describe('worker', () => {
       expect(createQueueStub.getCall(9).args[0]).to.equal(JobQueues.PROCESS_DOWNLOAD_VERSION_EXPORT);
       expect(createQueueStub.getCall(10).args[0]).to.equal(JobQueues.INDEX_SUBMISSION_FEATURES_FAILED);
       expect(createQueueStub.getCall(11).args[0]).to.equal(JobQueues.INDEX_SUBMISSION_FEATURES);
-      expect(createQueueStub.getCall(12).args[0]).to.equal(JobQueues.COMPUTE_SCOPE_ANCHORS_FAILED);
-      expect(createQueueStub.getCall(13).args[0]).to.equal(JobQueues.COMPUTE_SCOPE_ANCHORS);
+      // Scope feature bitmap DLQ is created before its main queue
+      expect(createQueueStub.getCall(12).args[0]).to.equal(JobQueues.COMPUTE_SCOPE_FEATURE_BITMAP_FAILED);
+      expect(createQueueStub.getCall(13).args[0]).to.equal(JobQueues.COMPUTE_SCOPE_FEATURE_BITMAP);
       // Recompute closure DLQ is created before its main queue
       expect(createQueueStub.getCall(14).args[0]).to.equal(JobQueues.COMPUTE_SUBMISSION_FEATURE_CLOSURE_FAILED);
       expect(createQueueStub.getCall(15).args[0]).to.equal(JobQueues.COMPUTE_SUBMISSION_FEATURE_CLOSURE);
@@ -220,6 +227,39 @@ describe('worker', () => {
       expect(deadLetterCall?.calledBefore(queueCall!)).to.be.true;
       expect(workStub.getCalls().some((call) => call.args[0] === queue)).to.be.true;
       expect(workStub.getCalls().some((call) => call.args[0] === deadLetter)).to.be.true;
+    });
+
+    it('configures the ticket created notification queue with the shared options and a dead letter queue', async () => {
+      const workStub = sinon.stub().resolves();
+      const createQueueStub = sinon.stub().resolves();
+      const scheduleStub = sinon.stub().resolves();
+      const mockBoss = { work: workStub, createQueue: createQueueStub, schedule: scheduleStub };
+
+      sinon.stub(workerDependencies, 'getPgBoss').returns(mockBoss as any);
+
+      await registerWorkers();
+
+      const queue = JobQueues.TICKET_CREATED_NOTIFICATION;
+      const deadLetter = JobQueues.TICKET_CREATED_NOTIFICATION_FAILED;
+      const queueCall = createQueueStub.getCalls().find((call) => call.args[0] === queue);
+      const deadLetterCall = createQueueStub.getCalls().find((call) => call.args[0] === deadLetter);
+
+      expect(queueCall?.args[1]).to.deep.equal({
+        deadLetter,
+        retryLimit: 3,
+        retryDelay: 60,
+        retryBackoff: true
+      });
+      expect(deadLetterCall?.calledBefore(queueCall!)).to.be.true;
+      expect(workStub.calledWithExactly(queue, ticketCreatedNotificationJob.ticketCreatedNotificationJobHandler)).to.be
+        .true;
+      expect(
+        workStub.calledWithExactly(
+          deadLetter,
+          { includeMetadata: true },
+          ticketCreatedNotificationJob.ticketCreatedNotificationFailedHandler
+        )
+      ).to.be.true;
     });
 
     it('configures the singleton approval queue with a dead letter queue', async () => {
@@ -344,7 +384,7 @@ describe('worker', () => {
       expect(queueConfig.policy).to.equal('short');
     });
 
-    it('registers the compute scope anchors job handler with pg-boss', async () => {
+    it('registers the compute scope feature bitmap job handler with pg-boss', async () => {
       const workStub = sinon.stub().resolves();
       const createQueueStub = sinon.stub().resolves();
       const scheduleStub = sinon.stub().resolves();
@@ -354,15 +394,17 @@ describe('worker', () => {
 
       await registerWorkers();
 
-      // Compute scope anchors handlers are registered after index submission features handlers
-      expect(workStub.getCall(12).args[0]).to.equal(JobQueues.COMPUTE_SCOPE_ANCHORS);
-      expect(workStub.getCall(12).args[1]).to.equal(computeScopeAnchorsJob.computeScopeAnchorsJobHandler);
+      // Compute scope feature bitmap handlers are registered after index submission features handlers
+      expect(workStub.getCall(12).args[0]).to.equal(JobQueues.COMPUTE_SCOPE_FEATURE_BITMAP);
+      expect(workStub.getCall(12).args[1]).to.equal(computeScopeFeatureBitmapJob.computeScopeFeatureBitmapJobHandler);
 
-      expect(workStub.getCall(13).args[0]).to.equal(JobQueues.COMPUTE_SCOPE_ANCHORS_FAILED);
-      expect(workStub.getCall(13).args[1]).to.equal(computeScopeAnchorsJob.computeScopeAnchorsFailedHandler);
+      expect(workStub.getCall(13).args[0]).to.equal(JobQueues.COMPUTE_SCOPE_FEATURE_BITMAP_FAILED);
+      expect(workStub.getCall(13).args[1]).to.equal(
+        computeScopeFeatureBitmapJob.computeScopeFeatureBitmapFailedHandler
+      );
     });
 
-    it('configures dead letter queue + policy:short for compute-scope-anchors', async () => {
+    it('configures dead letter queue + policy:short for compute-scope-feature-bitmap', async () => {
       const workStub = sinon.stub().resolves();
       const createQueueStub = sinon.stub().resolves();
       const scheduleStub = sinon.stub().resolves();
@@ -372,13 +414,15 @@ describe('worker', () => {
 
       await registerWorkers();
 
-      const scopeQueueCall = createQueueStub
+      // policy: 'short' — without it pg-boss ignores singletonKey, so a burst of
+      // policy edits would queue one build per edit.
+      const bitmapQueueCall = createQueueStub
         .getCalls()
-        .find((call) => call.args[0] === JobQueues.COMPUTE_SCOPE_ANCHORS);
-      expect(scopeQueueCall).to.not.be.undefined;
+        .find((call) => call.args[0] === JobQueues.COMPUTE_SCOPE_FEATURE_BITMAP);
+      expect(bitmapQueueCall).to.not.be.undefined;
 
-      const queueConfig = scopeQueueCall?.args[1];
-      expect(queueConfig.deadLetter).to.equal(JobQueues.COMPUTE_SCOPE_ANCHORS_FAILED);
+      const queueConfig = bitmapQueueCall?.args[1];
+      expect(queueConfig.deadLetter).to.equal(JobQueues.COMPUTE_SCOPE_FEATURE_BITMAP_FAILED);
       expect(queueConfig.retryLimit).to.equal(3);
       expect(queueConfig.retryBackoff).to.equal(true);
       expect(queueConfig.policy).to.equal('short');
@@ -418,7 +462,7 @@ describe('worker', () => {
 
       await registerWorkers();
 
-      // Recompute closure handlers are registered after compute scope anchors handlers
+      // Recompute closure handlers are registered after compute scope feature bitmap handlers
       expect(workStub.getCall(14).args[0]).to.equal(JobQueues.COMPUTE_SUBMISSION_FEATURE_CLOSURE);
       expect(workStub.getCall(14).args[1]).to.equal(
         computeSubmissionFeatureClosureJob.computeSubmissionFeatureClosureJobHandler

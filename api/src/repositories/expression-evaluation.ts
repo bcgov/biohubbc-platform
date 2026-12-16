@@ -13,7 +13,7 @@ import {
   isAndEqualityExpression
 } from './expression-predicate-sql';
 import { applySearchQueryOptions } from './search-feature-pagination-sql';
-import { buildSecurityFilter, isEffectivelySecured, isSubmissionFeatureCurrent } from './sql-fragments';
+import { buildCallerGrantsQuery, buildSecurityFilter, isSubmissionFeatureCurrent } from './sql-fragments';
 
 /**
  * Pure SQL builders that compile an expression tree into Knex
@@ -41,8 +41,9 @@ import { buildSecurityFilter, isEffectivelySecured, isSubmissionFeatureCurrent }
 
 /**
  * Build a Knex subquery that returns submission_feature_id rows matching the
- * given expression tree, scoped to the anchor feature type, with
- * the security filter applied for the given system user — without executing.
+ * given expression tree, scoped to the anchor feature type — without executing.
+ * The security filter is applied for a user id or `null`; `undefined` applies no
+ * access filter (see `systemUserId`).
  *
  * Used by:
  * - `SearchFeatureRepository.searchFeaturesByExpressionTree(...)` to drive the
@@ -53,7 +54,9 @@ import { buildSecurityFilter, isEffectivelySecured, isSubmissionFeatureCurrent }
  *
  * @param {string | null} anchorFeatureType - Result type; null searches all published types for wildcard policy screening.
  * @param {NormalizedExpressionTree} expression - Expression tree criteria
- * @param {number | null} systemUserId - Security context (null = anonymous)
+ * @param {number | null | undefined} systemUserId - Security context: a user id, `null` (anonymous, public
+ *   only), or `undefined` for no access filter, used for internal admin reads and for a data release, which is held
+ *   behind a system administrator's decision.
  * @param {SearchFeatureQueryOptions} [options] - Optional anchor ordering and pagination
  * @return {Knex.QueryBuilder} Unexecuted subquery returning submission_feature_id rows
  */
@@ -69,16 +72,17 @@ export function buildExpressionTreeFeatureIdsSubquery(
 
 /**
  * Build a Knex subquery that returns every closure-eligible submission_feature_id for the given
- * feature type, with the security filter applied for the given user — the broad,
- * no-expression-filter projection used when a policy statement carries no expression
- * link.
+ * feature type — the broad, no-expression-filter projection used when a policy statement
+ * carries no expression link.
  *
  * Counterpart to `buildExpressionTreeFeatureIdsSubquery` for the broad path. The
- * security filter is the only gate against a runaway export when no expression is
- * present, so it must always be composed in.
+ * security filter is applied for a user id or `null`; `undefined` applies no access
+ * filter (see `systemUserId`).
  *
  * @param {string | null} featureTypeName - Result type; null searches all published types for wildcard policy screening.
- * @param {number | null} systemUserId - Security context (null = anonymous, only unsecured features).
+ * @param {number | null | undefined} systemUserId - Security context: a user id, `null` (anonymous, public
+ *   only), or `undefined` for no access filter, used for internal admin reads and for a data release, which is held
+ *   behind a system administrator's decision.
  * @param {SearchFeatureQueryOptions} [options] - Optional search ordering and page limit.
  * @return {Knex.QueryBuilder} Unexecuted subquery returning submission_feature_id rows.
  */
@@ -133,6 +137,9 @@ export function buildBroadFeatureTypeSubquery(
   if (securityFilter) {
     query = query.whereRaw(securityFilter);
   }
+  if (systemUserId) {
+    query = query.withMaterialized('caller_grants', buildCallerGrantsQuery(knex, systemUserId));
+  }
 
   applySearchQueryOptions(query, 'sf', options);
 
@@ -140,26 +147,81 @@ export function buildBroadFeatureTypeSubquery(
 }
 
 /**
- * Build a Knex subquery that returns every closure-eligible submission_feature_id of the given feature type in one
- * submission, with the security filter applied for the given user.
+ * The id parts of a policy statement's URN, as stored. Each is cast to an integer in the query, as the
+ * `security_scope` URN validation trigger casts it, so the query reads an id exactly as the check that accepted it
+ * did.
+ */
+export interface UrnScope {
+  /** Submission the features belong to; `null` for any submission. */
+  submissionId: string | null;
+  /** The one feature selected; `null` for any feature. */
+  submissionFeatureId: string | null;
+}
+
+/**
+ * Build a Knex subquery that returns every closure-eligible submission_feature_id a policy statement's URN covers:
+ * the features of the given feature type, in one submission when the URN names one, and the one feature when the
+ * URN names one. The security filter is applied for the given user.
  *
- * The broad projection of `buildBroadFeatureTypeSubquery`, limited to the submission. The submission predicate sits
- * inside the projection so the scan starts from the submission's features (`submission_feature_idx1`) rather than
- * the whole feature type.
+ * The broad projection of `buildBroadFeatureTypeSubquery`, limited by the URN. The submission and feature predicates
+ * sit inside the projection so the scan starts from the submission's features (`submission_feature_idx1`) or the
+ * feature's row rather than the whole feature type.
  *
  * @param {string} featureTypeName - Result type.
- * @param {number} submissionId - Submission the features belong to.
- * @param {number | null} systemUserId - Security context (null = anonymous, only unsecured features).
+ * @param {UrnScope} urnScope - The URN's id parts as stored.
+ * @param {number | null | undefined} systemUserId - Security context: a user id, `null` (anonymous, only unsecured
+ *   features), or `undefined` for no access filter.
  * @return {Knex.QueryBuilder} Unexecuted subquery returning submission_feature_id rows.
  */
-export function buildSubmissionFeatureTypeSubquery(
+export function buildUrnFeatureTypeSubquery(
   featureTypeName: string,
-  submissionId: number,
-  systemUserId: number | null
+  urnScope: UrnScope,
+  systemUserId: number | null | undefined
 ): Knex.QueryBuilder {
   const query = buildBroadFeatureTypeSubquery(featureTypeName, systemUserId);
 
-  return query.where('sf.submission_id', submissionId);
+  if (urnScope.submissionId !== null) {
+    query.whereRaw('?? = ?::integer', ['sf.submission_id', urnScope.submissionId]);
+  }
+  if (urnScope.submissionFeatureId !== null) {
+    query.whereRaw('?? = ?::integer', ['sf.submission_feature_id', urnScope.submissionFeatureId]);
+  }
+
+  return query;
+}
+
+/**
+ * Build a Knex subquery that returns the submission_feature_id rows matching the given expression tree among the
+ * features a policy statement's URN covers: the anchor feature type, in one submission when the URN names one, and
+ * the one feature when the URN names one. The security filter is applied for the given user.
+ *
+ * The projection of `buildExpressionTreeFeatureIdsSubquery`, limited by the URN. The submission and feature
+ * predicates sit on the anchor relation, so the expression is evaluated only for the features the URN covers.
+ *
+ * @param {string} anchorFeatureType - Result type.
+ * @param {NormalizedExpressionTree} expression - Expression tree criteria.
+ * @param {UrnScope} urnScope - The URN's id parts as stored.
+ * @param {number | null | undefined} systemUserId - Security context: a user id, `null` (anonymous, only unsecured
+ *   features), or `undefined` for no access filter.
+ * @return {Knex.QueryBuilder} Unexecuted subquery returning submission_feature_id rows.
+ */
+export function buildUrnExpressionTreeFeatureIdsSubquery(
+  anchorFeatureType: string,
+  expression: NormalizedExpressionTree,
+  urnScope: UrnScope,
+  systemUserId: number | null | undefined
+): Knex.QueryBuilder {
+  const knex = getKnex();
+  const query = buildExpressionTargetIdsQuery(anchorFeatureType, expression, knex, systemUserId);
+
+  if (urnScope.submissionId !== null) {
+    query.whereRaw('?? = ?::integer', ['anchor_sf.submission_id', urnScope.submissionId]);
+  }
+  if (urnScope.submissionFeatureId !== null) {
+    query.whereRaw('?? = ?::integer', ['anchor_sf.submission_feature_id', urnScope.submissionFeatureId]);
+  }
+
+  return query;
 }
 
 /**
@@ -181,7 +243,14 @@ export function buildBroadFeatureTypeCountSubquery(
   const knex = getKnex();
   const denied = buildDeniedEvidenceFeatureIdsQuery(knex, systemUserId);
 
+  // `denied` reads caller_grants, so caller_grants is declared first.
   return knex
+    .queryBuilder()
+    .modify((query) => {
+      if (systemUserId !== null) {
+        query.withMaterialized('caller_grants', buildCallerGrantsQuery(knex, systemUserId));
+      }
+    })
     .with('denied', denied)
     .from('submission_feature as sf')
     .select('sf.submission_feature_id')
@@ -240,7 +309,14 @@ export function buildExpressionTreeCountFeatureIdsSubquery(
   const denied = buildDeniedEvidenceFeatureIdsQuery(knex, systemUserId);
   const matchingAnchors = buildCountClauseAnchorIdsQuery(expression, anchorFeatureType, knex);
 
+  // `denied` reads caller_grants, so caller_grants is declared first.
   return knex
+    .queryBuilder()
+    .modify((query) => {
+      if (systemUserId !== null) {
+        query.withMaterialized('caller_grants', buildCallerGrantsQuery(knex, systemUserId));
+      }
+    })
     .with('denied', denied)
     .from(matchingAnchors.as('matching_anchors'))
     .select('matching_anchors.submission_feature_id')
@@ -256,7 +332,8 @@ export function buildExpressionTreeCountFeatureIdsSubquery(
 export const dependencies = {
   buildExpressionTreeFeatureIdsSubquery,
   buildBroadFeatureTypeSubquery,
-  buildSubmissionFeatureTypeSubquery,
+  buildUrnFeatureTypeSubquery,
+  buildUrnExpressionTreeFeatureIdsSubquery,
   buildBroadFeatureTypeCountSubquery,
   buildUnfilteredExpressionTreeFeatureIdsSubquery,
   buildExpressionTreeCountFeatureIdsSubquery
@@ -559,8 +636,10 @@ function buildAndEqualityAnchorIdsQuery(
 /**
  * Builds the secured evidence IDs that the caller cannot access.
  *
- * Count estimates deliberately expand from the sparse active-security and user-scope sets rather
- * than applying the result-path security predicate to every evidence row. The result path remains
+ * Count estimates deliberately start from the sparse active-security set rather than applying the
+ * result-path security predicate to every evidence row. For a signed-in caller the secured set is
+ * filtered to the ids that are not in the caller's scope bitmap union (the `caller_grants` CTE, which
+ * the query that uses this one declares); a NULL union denies every secured id. The result path remains
  * authoritative and fail-closed; this estimate omits closure self-loop eligibility so historical or
  * not-yet-closed evidence may make the displayed approximate total high.
  */
@@ -571,9 +650,12 @@ function buildDeniedEvidenceFeatureIdsQuery(knex: Knex, systemUserId: number | n
     return secured;
   }
 
-  const granted = buildGrantedFeatureIdsQuery(knex, systemUserId);
-
-  return secured.except(granted);
+  return knex
+    .from(secured.as('secured'))
+    .select('secured.submission_feature_id')
+    .whereRaw(
+      'NOT COALESCE(rb_contains((SELECT feature_ids FROM caller_grants), secured.submission_feature_id), false)'
+    );
 }
 
 /** Builds feature IDs affected by currently enforcing security assignments. */
@@ -590,43 +672,6 @@ function buildSecuredFeatureIdsQuery(knex: Knex): Knex.QueryBuilder {
     .where((activeSecurity) => {
       activeSecurity.whereNull('sfs.record_end_date').orWhereRaw('now() < sfs.record_end_date');
     });
-}
-
-/**
- * Builds feature IDs granted through the caller's active teams and scope anchors.
- *
- * Starts from the selective user/team side, resolves the caller's reusable scopes and validated
- * anchors, then expands those anchors down through the ancestry closure. Anchor validation mirrors
- * the authoritative result-path checks so stale derived anchors cannot grant estimated access.
- */
-function buildGrantedFeatureIdsQuery(knex: Knex, systemUserId: number): Knex.QueryBuilder {
-  return knex('team_member as tm')
-    .distinct({ submission_feature_id: 'access_closure.source_submission_feature_id' })
-    .join('team as t', 't.team_id', 'tm.team_id')
-    .join('team_security_scope as tss', 'tss.team_id', 'tm.team_id')
-    .join('security_scope as ss', 'ss.security_scope_id', 'tss.security_scope_id')
-    .join('security_scope_anchor as ssa', 'ssa.security_scope_id', 'ss.security_scope_id')
-    .join('submission_feature as anchor_sf', 'anchor_sf.submission_feature_id', 'ssa.anchor_submission_feature_id')
-    .join('feature_type as anchor_ft', 'anchor_ft.feature_type_id', 'anchor_sf.feature_type_id')
-    .join('submission_feature_closure as access_closure', (join) => {
-      join
-        .on('access_closure.target_submission_feature_id', '=', 'ssa.anchor_submission_feature_id')
-        .andOn('access_closure.is_ancestor', '=', knex.raw('true'));
-    })
-    .where('tm.system_user_id', systemUserId)
-    .whereNull('tm.record_end_date')
-    .whereNull('t.record_end_date')
-    .whereRaw(isSubmissionFeatureCurrent('anchor_sf'))
-    .whereExists(
-      knex('submission_feature_closure as anchor_self')
-        .select(knex.raw('1'))
-        .whereRaw('anchor_self.source_submission_feature_id = anchor_sf.submission_feature_id')
-        .whereRaw('anchor_self.target_submission_feature_id = anchor_sf.submission_feature_id')
-    )
-    .whereRaw(isEffectivelySecured('anchor_sf.submission_feature_id'))
-    .whereRaw(`(ss.urn_submission_id = anchor_sf.submission_id::text OR ss.urn_submission_id = '*')`)
-    .whereRaw(`(ss.urn_feature_type = anchor_ft.name OR ss.urn_feature_type = '*')`)
-    .whereRaw(`(ss.urn_feature_id = anchor_sf.submission_feature_id::text OR ss.urn_feature_id = '*')`);
 }
 
 /**
@@ -689,6 +734,10 @@ function buildExpressionTargetIdsQuery(
   const anchorSecurityFilter = buildSecurityFilter(knex, systemUserId, 'anchor_sf.submission_feature_id');
   if (anchorSecurityFilter) {
     query.whereRaw(anchorSecurityFilter);
+  }
+  // Declared once on the anchor query; the evidence filters nested in the expression clauses read the same CTE.
+  if (systemUserId) {
+    query.withMaterialized('caller_grants', buildCallerGrantsQuery(knex, systemUserId));
   }
 
   applySearchQueryOptions(query, 'anchor_sf', options);

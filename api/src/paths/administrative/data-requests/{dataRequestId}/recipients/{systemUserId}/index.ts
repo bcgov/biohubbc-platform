@@ -23,7 +23,7 @@ export const DELETE: Operation = [
 
 DELETE.apiDoc = {
   description:
-    'Remove a recipient from a data request by ending their membership of the team its policy is assigned to. Removing a user who is not a recipient succeeds without change.',
+    'Remove a recipient from a data request by ending their membership of its requesting team. Removing a user who is not a recipient succeeds without change.',
   tags: ['data-request'],
   security: [
     {

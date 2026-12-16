@@ -83,6 +83,92 @@ describe('PolicyRepository', () => {
     });
   });
 
+  describe('getPolicyWithLock', () => {
+    it('reads the active policy by id with a row lock that leaves foreign key checks unblocked', async () => {
+      const policy = { policy_id: '1', name: 'Policy', description: 'Test', status: 'reviewed' };
+      const sqlStub = sinon.stub().resolves(mockQueryResult([policy], 1));
+      const repository = new PolicyRepository(getMockDBConnection({ sql: sqlStub }));
+
+      const result = await repository.getPolicyWithLock('1');
+
+      expect(result).to.equal(policy);
+
+      const sqlText: string = sqlStub.firstCall.args[0].text;
+      expect(sqlText).to.include('FROM policy');
+      expect(sqlText).to.include('record_end_date IS NULL');
+      expect(sqlText).to.include('FOR NO KEY UPDATE');
+      expect(sqlStub.firstCall.args[0].values).to.eql(['1']);
+    });
+
+    it('throws ApiNotFoundError when no active policy matches', async () => {
+      const sqlStub = sinon.stub().resolves(mockQueryResult([], 0));
+      const repository = new PolicyRepository(getMockDBConnection({ sql: sqlStub }));
+
+      try {
+        await repository.getPolicyWithLock('1');
+        expect.fail();
+      } catch (error) {
+        expect(error).to.be.instanceOf(ApiNotFoundError);
+        expect((error as ApiNotFoundError).message).to.equal('Policy not found');
+      }
+    });
+  });
+
+  describe('findPolicyDataRequest', () => {
+    it('finds the active data request whose active download owns the policy', async () => {
+      const row = { data_request_id: 'a1b2c3d4-e5f6-7890-abcd-ef1234567890' };
+      const sqlStub = sinon.stub().resolves(mockQueryResult([row], 1));
+      const repository = new PolicyRepository(getMockDBConnection({ sql: sqlStub }));
+
+      const result = await repository.findPolicyDataRequest('1');
+
+      expect(result).to.equal(row);
+
+      const sqlText: string = sqlStub.firstCall.args[0].text.replace(/\s+/g, ' ');
+      expect(sqlText).to.include('FROM data_request dr');
+      expect(sqlText).to.include('JOIN download d ON d.download_id = dr.download_id');
+      expect(sqlText).to.include('d.policy_id = $1');
+      expect(sqlText).to.include('dr.record_end_date IS NULL');
+      expect(sqlText).to.include('d.record_end_date IS NULL');
+      expect(sqlStub.firstCall.args[0].values).to.eql(['1']);
+    });
+
+    it('returns null when the policy belongs to no data request', async () => {
+      const sqlStub = sinon.stub().resolves(mockQueryResult([], 0));
+      const repository = new PolicyRepository(getMockDBConnection({ sql: sqlStub }));
+
+      expect(await repository.findPolicyDataRequest('1')).to.be.null;
+    });
+  });
+
+  describe('findPolicyDataRequests', () => {
+    it('finds the active data requests whose active downloads own any of the policies, in one read', async () => {
+      const rows = [{ data_request_id: 'a1b2c3d4-e5f6-7890-abcd-ef1234567890' }];
+      const sqlStub = sinon.stub().resolves(mockQueryResult(rows, 1));
+      const repository = new PolicyRepository(getMockDBConnection({ sql: sqlStub }));
+
+      const result = await repository.findPolicyDataRequests(['1', '2']);
+
+      expect(result).to.equal(rows);
+      expect(sqlStub).to.have.been.calledOnce;
+
+      const sqlText: string = sqlStub.firstCall.args[0].text.replace(/\s+/g, ' ');
+      expect(sqlText).to.include('FROM data_request dr');
+      expect(sqlText).to.include('JOIN download d ON d.download_id = dr.download_id');
+      expect(sqlText).to.include('d.policy_id = ANY($1::uuid[])');
+      expect(sqlText).to.include('dr.record_end_date IS NULL');
+      expect(sqlText).to.include('d.record_end_date IS NULL');
+      expect(sqlStub.firstCall.args[0].values).to.eql([['1', '2']]);
+    });
+
+    it('returns an empty list when no data request owns any of the policies', async () => {
+      const sqlStub = sinon.stub().resolves(mockQueryResult([], 0));
+      const repository = new PolicyRepository(getMockDBConnection({ sql: sqlStub }));
+
+      expect(await repository.findPolicyDataRequests(['1', '2'])).to.eql([]);
+    });
+  });
+
   describe('getPolicies', () => {
     it('returns multiple policies', async () => {
       const mockRows = [
@@ -100,6 +186,20 @@ describe('PolicyRepository', () => {
       const result = await repository.getPolicies();
 
       expect(result).to.eql(mockRows);
+    });
+
+    it('selects the active data request that owns each policy, through its download', async () => {
+      // Verifies: the list carries data_request_id from an active request on an active download of the policy
+      const knexStub = sinon.stub().resolves({ rowCount: 0, rows: [] });
+      const repository = new PolicyRepository(getMockDBConnection({ knex: knexStub }));
+
+      await repository.getPolicies();
+
+      const sqlText = knexStub.firstCall.args[0].toSQL().sql;
+      expect(sqlText).to.include('AS data_request_id');
+      expect(sqlText).to.include('INNER JOIN data_request dr ON dr.download_id = d.download_id');
+      expect(sqlText).to.include('WHERE d.policy_id = policy.policy_id');
+      expect(sqlText).to.include('dr.record_end_date IS NULL');
     });
   });
 

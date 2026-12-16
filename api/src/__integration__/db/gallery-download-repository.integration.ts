@@ -23,6 +23,7 @@ import SQL from 'sql-template-strings';
 import { defaultPoolConfig, getAPIUserDBConnection, IDBConnection, initDBPool } from '../../database/db';
 import { HTTP404 } from '../../errors/http-error';
 import { DownloadStatusEnum } from '../../models/download-status';
+import { DownloadVersionDecision } from '../../models/download-version';
 import { GalleryRecord, GalleryVisibility } from '../../models/gallery';
 import { DownloadVersionRepository } from '../../repositories/download/download-version-repository';
 import { GalleryDownloadRepository } from '../../repositories/gallery/gallery-download-repository';
@@ -107,7 +108,7 @@ describe('GalleryDownloadRepository (integration)', function () {
       format: 'parquet',
       requestedBy: opts?.requestedBy === undefined ? connection.systemUserId() : opts.requestedBy
     });
-    const version = await versionRepo.createDownloadVersion(download_id);
+    const version = await versionRepo.createDownloadVersion(download_id, null, 'approved');
     return { download_id, policy_id, download_version_id: version.download_version_id };
   }
 
@@ -134,12 +135,19 @@ describe('GalleryDownloadRepository (integration)', function () {
    * Versions default to the transaction-frozen now() (so same-transaction inserts
    * tie on create_date and fall through to a nondeterministic UUID tie-break), and
    * the audit trigger makes create_date immutable on UPDATE — so controlled
-   * version recency must be set at INSERT time via raw SQL.
+   * version recency must be set at INSERT time via raw SQL. The version is approved with no
+   * ticket unless the caller says otherwise.
    */
-  async function insertVersionAt(downloadId: string, status: DownloadStatusEnum, offset: string): Promise<string> {
+  async function insertVersionAt(
+    downloadId: string,
+    status: DownloadStatusEnum,
+    offset: string,
+    decision: DownloadVersionDecision = 'approved',
+    ticketId: string | null = null
+  ): Promise<string> {
     const result = await connection.sql(SQL`
-      INSERT INTO download_version (download_id, status, create_date)
-      VALUES (${downloadId}, ${status}, now() + ${offset}::interval)
+      INSERT INTO download_version (download_id, status, decision, ticket_id, create_date)
+      VALUES (${downloadId}, ${status}, ${decision}, ${ticketId}, now() + ${offset}::interval)
       RETURNING download_version_id;
     `);
     return result.rows[0].download_version_id;
@@ -477,6 +485,37 @@ describe('GalleryDownloadRepository (integration)', function () {
       const rows = await repo.getEligibleGalleryDownloads(gallery.gallery_id);
       expect(rows.map((row) => row.download_id)).to.eql([download.download_id]);
       expect(await repo.getEligibleGalleryDownloadsCount(gallery.gallery_id)).to.equal(1);
+    });
+
+    it('AC4 — gallery follows the approved rule: a newer pending version does not replace the approved one on the tile', async () => {
+      const gallery = await seedGallery();
+
+      // Older version approved and ready with 5 features; strictly newer version pending
+      // (not yet approved), also ready, with 9 features.
+      const download = await createEligibleDownload({ featureCount: 5 });
+      const pendingVersionId = await insertVersionAt(
+        download.download_id,
+        DownloadStatusEnum.READY,
+        '1 second',
+        'pending'
+      );
+      await versionRepo.updateDownloadVersionStatus(pendingVersionId, DownloadStatusEnum.READY, { feature_count: 9 });
+      await repo.addDownloadToGallery(gallery.gallery_id, download.download_id, null);
+
+      // The public tile carries the approved version.
+      const tiles = await repo.getEligibleGalleryDownloads(gallery.gallery_id);
+      expect(tiles).to.have.length(1);
+      expect(tiles[0].download_id).to.equal(download.download_id);
+      expect(tiles[0].download_version_id).to.equal(download.download_version_id);
+      expect(tiles[0].download_status).to.equal(DownloadStatusEnum.READY);
+      expect(tiles[0].feature_count).to.equal(5);
+      expect(await repo.getEligibleGalleryDownloadsCount(gallery.gallery_id)).to.equal(1);
+
+      // The membership read resolves the same approved version.
+      const members = await repo.getGalleryDownloads(gallery.gallery_id);
+      expect(members).to.have.length(1);
+      expect(members[0].download_version_id).to.equal(download.download_version_id);
+      expect(members[0].download_status).to.equal(DownloadStatusEnum.READY);
     });
 
     it('orders pinned memberships first, then unpinned newest-membership-first (gd.create_date DESC)', async () => {

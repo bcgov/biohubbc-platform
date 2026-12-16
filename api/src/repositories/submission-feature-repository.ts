@@ -227,6 +227,31 @@ export class SubmissionFeatureRepository extends BaseRepository {
   }
 
   /**
+   * Find the name of a submission feature's type, at any lifecycle stage.
+   *
+   * A feature's type is set when the feature is created and never changes, so a feature that is no longer current
+   * still answers. The id is the text of a policy statement's URN part, cast to an integer as the `security_scope`
+   * URN validation trigger casts it.
+   *
+   * @param {string} submissionFeatureId - Submission feature ID, as a URN part's text.
+   * @return {Promise<SubmissionFeatureTypeName | null>} The feature's type name, or null when no feature has the id.
+   * @memberof SubmissionFeatureRepository
+   */
+  async findSubmissionFeatureTypeName(submissionFeatureId: string): Promise<SubmissionFeatureTypeName | null> {
+    const sqlStatement = SQL`
+      SELECT ft.name AS feature_type_name
+      FROM submission_feature sf
+      JOIN feature_type ft
+        ON ft.feature_type_id = sf.feature_type_id
+      WHERE sf.submission_feature_id = ${submissionFeatureId}::integer;
+    `;
+
+    const response = await this.connection.sql(sqlStatement, SubmissionFeatureTypeName);
+
+    return response.rows[0] ?? null;
+  }
+
+  /**
    * Build the point-read query of one submission feature's metadata, ending in an open `WHERE` for the caller's
    * predicates.
    *

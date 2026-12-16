@@ -69,10 +69,10 @@ biohub-platform-db-setup:
 
     # Database
     database:
-      host: "biohub-platform-db-dev-primary"
-      adminSecretName: "biohub-platform-db-dev-pguser-postgres"
-      appSecretName: "biohub-platform-db-dev-pguser-biohub-api"
-      dbNameSecretName: "biohub-platform-db-dev-pguser-biohub-platform-db-dev"
+      host: "biohub-platform-db-dev-pg18-primary"
+      adminSecretName: "biohub-platform-db-dev-pg18-pguser-postgres"
+      appSecretName: "biohub-platform-db-dev-pg18-pguser-biohub-api"
+      dbNameSecretName: "biohub-platform-db-dev-pg18-pguser-biohub-platform-db-dev-pg18"
 
 # Values passed to biohub-platform-api subchart
 biohub-platform-api:
@@ -92,6 +92,7 @@ biohub-platform-api:
       enabled: true
     nodeEnv: development
     nodeOptions: --max_old_space_size=2250 # 75% of memoryLimit (bytes)
+    # Keep equal to biohub-platform-queue.app.appHost.
     appHost: dev-biohub-platform.apps.silver.devops.gov.bc.ca
 
     # Keycloak
@@ -102,15 +103,21 @@ biohub-platform-api:
 
     # Database
     database:
-      host: "biohub-platform-db-dev-primary"
+      host: "biohub-platform-db-dev-pg18-primary"
       port: 5432
-      appSecretName: "biohub-platform-db-dev-pguser-biohub-api"
-      dbNameSecretName: "biohub-platform-db-dev-pguser-biohub-platform-db-dev"
-      adminSecretName: "biohub-platform-db-dev-pguser-postgres"
+      appSecretName: "biohub-platform-db-dev-pg18-pguser-biohub-api"
+      dbNameSecretName: "biohub-platform-db-dev-pg18-pguser-biohub-platform-db-dev-pg18"
+      adminSecretName: "biohub-platform-db-dev-pg18-pguser-postgres"
 
     # Object Store (S3)
     objectStore:
       keyPrefix: biohub
+
+    # BC Notify (email). The key in this namespace's bc-notify-api-key secret must be issued for the
+    # tenant this gateway serves. Keep equal to biohub-platform-queue.app.bcNotify.apiUrl.
+    bcNotify:
+      apiUrl: "https://notify.digital.gov.bc.ca"
+      requestTimeoutMs: "30000"
 
     # Logging
     logging:
@@ -153,17 +160,26 @@ biohub-platform-queue:
 
     # Database
     database:
-      host: "biohub-platform-db-dev-primary"
+      host: "biohub-platform-db-dev-pg18-primary"
       port: 5432
-      appSecretName: "biohub-platform-db-dev-pguser-biohub-api"
-      dbNameSecretName: "biohub-platform-db-dev-pguser-biohub-platform-db-dev"
-      adminSecretName: "biohub-platform-db-dev-pguser-postgres"
+      appSecretName: "biohub-platform-db-dev-pg18-pguser-biohub-api"
+      dbNameSecretName: "biohub-platform-db-dev-pg18-pguser-biohub-platform-db-dev-pg18"
+      adminSecretName: "biohub-platform-db-dev-pg18-pguser-postgres"
 
     # Clamav
     clamav:
       enabled: true
       host: clamav
       port: 3310
+
+    # Frontend host for links in notification emails. Keep equal to biohub-platform-api.app.appHost.
+    appHost: dev-biohub-platform.apps.silver.devops.gov.bc.ca
+
+    # BC Notify (email). Same gateway as biohub-platform-api.app.bcNotify.apiUrl; both read the
+    # bc-notify-api-key secret.
+    bcNotify:
+      apiUrl: "https://notify.digital.gov.bc.ca"
+      requestTimeoutMs: "30000"
 
     # Logging
     logging:
@@ -176,8 +192,6 @@ biohub-platform-queue:
     #   contributorCodeBatchSize: ""
     #   mediaBatchBytes: ""
     #   mediaBatchFiles: ""
-    # security:
-    #   scopeAnchorBatchSize: "5000"
     # uploadIngestion:
     #   featureBatchMaxBytes: "52428800"
     #   mediaConcurrency: ""
@@ -208,9 +222,9 @@ biohub-platform-martin:
       # Use -primary, not pgbouncer: Martin's driver uses prepared statements, which are
       # incompatible with PgBouncer transaction pooling. A -replicas service also exists and is a
       # future option for keeping tile bursts off the primary.
-      host: biohub-platform-db-dev-primary
-      martinSecretName: biohub-platform-db-dev-pguser-martin
-      dbNameSecretName: biohub-platform-db-dev-pguser-biohub-platform-db-dev
+      host: biohub-platform-db-dev-pg18-primary
+      martinSecretName: biohub-platform-db-dev-pg18-pguser-martin
+      dbNameSecretName: biohub-platform-db-dev-pg18-pguser-biohub-platform-db-dev-pg18
   # Openshift Resources
   replicas: 1
   resources:

@@ -7,6 +7,7 @@ import {
   DataRequestListResponse,
   DataRequestRecipientsResponse,
   DataRequestResponse,
+  UpdateDataRequestStatusRequest,
   UserDataRequestListResponse
 } from 'interfaces/useDataRequestApi.interface';
 import { ApiPaginationRequestOptions, ApiSearchParams } from 'types/pagination';
@@ -124,7 +125,7 @@ export const useDataRequestApi = (axios: AxiosInstance) => {
   };
 
   /**
-   * Gets the recipients of a data request: the members of the team its policy is assigned to, for administrators.
+   * Gets the recipients of a data request: the members of its requesting team, for administrators.
    *
    * @param {string} dataRequestId
    * @param {Pick<AxiosRequestConfig, 'signal'>} [options] Request cancellation.
@@ -143,7 +144,7 @@ export const useDataRequestApi = (axios: AxiosInstance) => {
   };
 
   /**
-   * Removes a recipient from a data request by ending their membership of the team its policy is assigned to.
+   * Removes a recipient from a data request by ending their membership of its requesting team.
    *
    * @param {string} dataRequestId
    * @param {number} systemUserId System user ID of the recipient to remove.
@@ -151,6 +152,26 @@ export const useDataRequestApi = (axios: AxiosInstance) => {
    */
   const deleteDataRequestRecipient = async (dataRequestId: string, systemUserId: number): Promise<void> => {
     await axios.delete(`/api/administrative/data-requests/${dataRequestId}/recipients/${systemUserId}`);
+  };
+
+  /**
+   * Sets the status of a data request. System administrators only. Approving a reviewed request stages a data release
+   * on its ticket.
+   *
+   * @param {string} dataRequestId
+   * @param {UpdateDataRequestStatusRequest} payload The status to store.
+   * @return {Promise<DataRequestResponse>} The data request with the status it now holds.
+   */
+  const updateDataRequestStatus = async (
+    dataRequestId: string,
+    payload: UpdateDataRequestStatusRequest
+  ): Promise<DataRequestResponse> => {
+    const { data } = await axios.patch<DataRequestResponse>(
+      `/api/administrative/data-requests/${dataRequestId}/status`,
+      payload
+    );
+
+    return data;
   };
 
   return {
@@ -161,6 +182,7 @@ export const useDataRequestApi = (axios: AxiosInstance) => {
     getDataRequest,
     getDataRequestFeatureTypes,
     getDataRequestRecipients,
-    deleteDataRequestRecipient
+    deleteDataRequestRecipient,
+    updateDataRequestStatus
   };
 };

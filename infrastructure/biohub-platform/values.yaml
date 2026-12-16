@@ -58,7 +58,7 @@ database:
     postgresUserApi: ""
     postgresUserApiPassword: ""
     postgresDb: ""
-    pgData: /var/lib/postgresql/data/17
+    pgData: /var/lib/postgresql/data/18
   # Add any database-specific overrides here
 
 database-setup:
@@ -117,8 +117,6 @@ biohub-platform-queue:
   #     contributorCodeBatchSize: ""
   #     mediaBatchBytes: ""
   #     mediaBatchFiles: ""
-  #   security:
-  #     scopeAnchorBatchSize: "5000"
   #   uploadIngestion:
   #     featureBatchMaxBytes: "52428800"
   #     mediaConcurrency: ""
