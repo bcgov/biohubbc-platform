@@ -181,9 +181,7 @@ describe('Download version decision (integration)', function () {
         }
       ]
     });
-    const fileFeatureSets = await pipelineService.listDownloadVersionFileFeatureSets(downloadVersionId, [
-      featureTypeName
-    ]);
+    const fileFeatureSets = await pipelineService.listDownloadVersionFileFeatureSets(downloadVersionId);
     for (const fileFeatureSet of fileFeatureSets) {
       await pipelineService.writeFeatureTypeParquet({
         downloadId,

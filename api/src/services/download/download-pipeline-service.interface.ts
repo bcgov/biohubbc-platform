@@ -10,26 +10,26 @@ import { CsvPropertyDefinition } from '../../utils/csv-utils';
  * to in `download_version_artifact`, so the export pipeline can rediscover the version's
  * Parquet files without re-running the original search. `featureIds` is the feature
  * type's part of the version's stored feature set, from
- * `listDownloadVersionFileFeatureSets`; null writes an empty file. `featureCount` is the number
- * of features in that part (`0` for an empty file), stored on the artifact link.
+ * `listDownloadVersionFileFeatureSets`. `featureCount` is the number of features in that part,
+ * stored on the artifact link.
  */
 export interface WriteFeatureTypeParquetPayload {
   downloadId: string;
   downloadVersionId: string;
   properties: CsvPropertyDefinition[];
   featureTypeName: string;
-  featureIds: Buffer | null;
+  featureIds: Buffer;
   featureCount: number;
 }
 
 /**
  * One Parquet file a download version gets: its feature type, that type's part of the version's
- * stored feature set (a serialized bitmap), or null when the version has no feature of the type,
- * and the number of features in that part (`0` when there is none).
+ * stored feature set (a serialized bitmap), and the number of features in that part. A version gets
+ * a file only for a feature type its stored set holds features of.
  */
 export interface DownloadVersionFileFeatureSet {
   featureTypeName: string;
-  featureIds: Buffer | null;
+  featureIds: Buffer;
   featureCount: number;
 }
 

@@ -174,22 +174,20 @@ export class DownloadPipelineService extends DBService {
    * the features its URN covers, filtered by its expression tree when it has one.
    * Returning the effective statements alongside the schema lookup keeps the caller to a
    * single fetch — the statements are handed to `storeDownloadVersionFeatureSet`, which
-   * resolves the version's feature set from them once.
+   * resolves the version's feature set from them once. The files the version gets are listed
+   * from that stored set (`listDownloadVersionFileFeatureSets`), not from the statements.
    *
    * A statement over any feature type that names one feature (`urn:*:*:<id>`) is given that
    * feature's type first, so it is evaluated for that type only, not for every feature type.
    *
-   * `featureTypes` is the distinct feature types of the effective statements, in
-   * `urn_feature_type` ASC order, so the downstream loop produces a stable, alphabetic
-   * sequence of Parquet files. A feature type can have several statements.
+   * The statements are in `urn_feature_type` ASC order, and a feature type can have several.
    *
    * @param {DownloadSource} source - The download source (policy_id + requested_by).
-   * @return {Promise<{ schemaLookup: Map<string, CsvPropertyDefinition[]>; featureTypes: string[]; statements: ActivePolicyStatementWithExpression[] }>}
+   * @return {Promise<{ schemaLookup: Map<string, CsvPropertyDefinition[]>; statements: ActivePolicyStatementWithExpression[] }>}
    * @memberof DownloadPipelineService
    */
   async resolveParquetSchema(source: DownloadSource): Promise<{
     schemaLookup: Map<string, CsvPropertyDefinition[]>;
-    featureTypes: string[];
     statements: ActivePolicyStatementWithExpression[];
   }> {
     const schemaLookup = await this.buildSchemaLookup();
@@ -198,8 +196,7 @@ export class DownloadPipelineService extends DBService {
     );
     const statements = await this.resolveSingleFeatureTypes(policyStatements);
     const expandedStatements = resolveEffectiveDownloadStatements(statements, Array.from(schemaLookup.keys()));
-    const featureTypes = Array.from(new Set(expandedStatements.map((statement) => statement.urn_feature_type)));
-    return { schemaLookup, featureTypes, statements: expandedStatements };
+    return { schemaLookup, statements: expandedStatements };
   }
 
   /**
@@ -345,42 +342,29 @@ export class DownloadPipelineService extends DBService {
   /**
    * List the Parquet files a download version gets, each with the features it holds.
    *
-   * One entry per feature type, ordered by name: the de-duplicated union of `featureTypeNames`
-   * (the feature types of the statements resolved on this attempt) and the feature types present
-   * in the version's stored set. Statements are re-read on every attempt, so a retry can resolve
-   * fewer of them than the attempt that stored the set; every feature in the set must still land
-   * in a file. A type with a statement and no features still gets its (empty) file, with null
-   * `featureIds` and a `featureCount` of 0.
+   * One entry per feature type present in the version's stored set, ordered by name. A feature type
+   * the set holds no feature of gets no file, so a wildcard statement expanded over the whole
+   * catalogue produces files only for the types it selected features of. The entries come from the
+   * stored set alone, not from the statements resolved on this attempt: every feature in the set
+   * lands in a file, and a retry lists the same files as the attempt that stored the set.
    *
    * The stored set is split by feature type here, in one pass, so no file's write has to walk the
    * whole set to find its own features. The same pass counts each type's features.
    *
    * @param {string} downloadVersionId - The download version whose stored feature set is read.
-   * @param {string[]} featureTypeNames - The feature types of the resolved statements.
-   * @return {Promise<DownloadVersionFileFeatureSet[]>} One entry per feature type, ordered by name.
+   * @return {Promise<DownloadVersionFileFeatureSet[]>} One entry per feature type in the set, ordered by name.
    * @memberof DownloadPipelineService
    */
-  async listDownloadVersionFileFeatureSets(
-    downloadVersionId: string,
-    featureTypeNames: string[]
-  ): Promise<DownloadVersionFileFeatureSet[]> {
+  async listDownloadVersionFileFeatureSets(downloadVersionId: string): Promise<DownloadVersionFileFeatureSet[]> {
     const storedFeatureTypeSets = await this.downloadVersionRepository.listDownloadVersionFeatureIdsByType(
       downloadVersionId
     );
 
-    const storedSetByFeatureTypeName = new Map(storedFeatureTypeSets.map((row) => [row.name, row]));
-
-    return Array.from(new Set([...featureTypeNames, ...storedSetByFeatureTypeName.keys()]))
-      .sort((a, b) => a.localeCompare(b))
-      .map((featureTypeName) => {
-        const storedSet = storedSetByFeatureTypeName.get(featureTypeName);
-
-        return {
-          featureTypeName,
-          featureIds: storedSet?.feature_ids ?? null,
-          featureCount: storedSet?.feature_count ?? 0
-        };
-      });
+    return storedFeatureTypeSets.map((storedSet) => ({
+      featureTypeName: storedSet.name,
+      featureIds: storedSet.feature_ids,
+      featureCount: storedSet.feature_count
+    }));
   }
 
   /**
@@ -423,10 +407,10 @@ export class DownloadPipelineService extends DBService {
    *   artifact is linked to it.
    * @param {CsvPropertyDefinition[]} payload.properties - Schema property definitions for this feature type.
    * @param {string} payload.featureTypeName - The feature type to stream.
-   * @param {(Buffer | null)} payload.featureIds - The feature type's part of the version's stored feature
-   *   set, the source of the rows; null writes an empty file.
-   * @param {number} payload.featureCount - The number of features in that part (0 for an empty
-   *   file), stored on the artifact link as the file's feature count.
+   * @param {Buffer} payload.featureIds - The feature type's part of the version's stored feature set, the
+   *   source of the rows.
+   * @param {number} payload.featureCount - The number of features in that part, stored on the artifact
+   *   link as the file's feature count.
    * @return {Promise<void>}
    * @memberof DownloadPipelineService
    */

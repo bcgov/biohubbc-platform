@@ -110,7 +110,7 @@ export const processDownloadJobHandler: PgBoss.WorkHandler<IProcessDownloadJobDa
         new DownloadRepository(connection).getDownloadSource(downloadId)
       );
 
-      const { schemaLookup, featureTypes, statements } = await withConnection(async (connection) =>
+      const { schemaLookup, statements } = await withConnection(async (connection) =>
         new DownloadPipelineService(connection).resolveParquetSchema(source)
       );
 
@@ -133,16 +133,14 @@ export const processDownloadJobHandler: PgBoss.WorkHandler<IProcessDownloadJobDa
         })
       );
 
-      // The files the version gets: one per feature type, for the statements' feature types plus
-      // every feature type present in the stored set, each with its own part of the set. The set is
+      // The files the version gets: one per feature type present in the stored set, each with its
+      // own part of the set. A feature type the set holds no feature of gets no file. The set is
       // split by feature type once, here, so no file's write walks the whole set; the parts are
       // compressed bitmaps, together about the size of the stored set. A stored set is never
-      // rewritten, so the split reads what the store committed. Statements are re-read on each
-      // attempt, so a retry can resolve fewer of them than the attempt that stored the set, and
-      // every feature in the set must still land in a file. A type with a statement and no features
-      // gets its empty file.
+      // rewritten, so the split reads what the store committed, and every attempt lists the same
+      // files whatever statements it resolved.
       const fileFeatureSets = await withConnection(async (connection) =>
-        new DownloadPipelineService(connection).listDownloadVersionFileFeatureSets(downloadVersionId, featureTypes)
+        new DownloadPipelineService(connection).listDownloadVersionFileFeatureSets(downloadVersionId)
       );
 
       // Write one Parquet file per feature type, each from its part of the stored set. Each write
@@ -173,7 +171,8 @@ export const processDownloadJobHandler: PgBoss.WorkHandler<IProcessDownloadJobDa
           { featureCount }
         );
 
-        // Queued with the READY transition, so a ready version always has its first CSV export built or on the way.
+        // Queued with the READY transition, so a ready version that holds features always has its first CSV export
+        // built or on the way. A version with no features has no files, so it gets no export.
         await new DownloadExportService(connection).ensureFirstDownloadVersionExport(downloadId, downloadVersionId);
       });
 

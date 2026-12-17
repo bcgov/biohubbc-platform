@@ -103,6 +103,7 @@ export const DownloadVersionsTable = ({ downloadId, basePath }: DownloadVersions
             downloadId={downloadId}
             downloadVersionId={row.download_version_id}
             status={row.status}
+            featureCount={row.feature_count}
           />
         )
       }
