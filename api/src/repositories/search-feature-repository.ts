@@ -217,19 +217,12 @@ export class SearchFeatureRepository extends BaseRepository {
     } else if (securityContext.type === 'unrestricted') {
       searchUserId = undefined;
     }
-    const featureIds = expression
-      ? expressionEvaluation.buildExpressionTreeFeatureIdsSubquery(
-          anchorFeatureType,
-          expression,
-          searchUserId,
-          queryOptions
-        )
-      : expressionEvaluation.buildBroadFeatureTypeSubquery(anchorFeatureType, searchUserId, queryOptions);
-
-    this.applySearchFilters(
-      featureIds,
-      expression ? 'anchor_sf.submission_feature_id' : 'sf.submission_feature_id',
-      filters
+    const featureIds = expressionEvaluation.buildSearchFeatureIdsSubquery(
+      anchorFeatureType,
+      expression,
+      searchUserId,
+      filters,
+      queryOptions
     );
     const query = this.buildExpressionTreeSearchQuery(knex, anchorFeatureType, featureIds, queryOptions);
 
@@ -266,7 +259,7 @@ export class SearchFeatureRepository extends BaseRepository {
         : expressionEvaluation.buildBroadFeatureTypeCountSubquery(anchorFeatureType, searchUserId);
     }
     const countQuery = knex.from(featureIds.as('matching_features')).select(knex.raw('count(*)::integer as count'));
-    this.applySearchFilters(countQuery, 'matching_features.submission_feature_id', filters);
+    expressionEvaluation.applySearchFeatureFilters(countQuery, 'matching_features.submission_feature_id', filters);
     const response = await this.connection.knex(countQuery, CountResult);
 
     return response.rows[0]?.count ?? 0;
@@ -337,7 +330,7 @@ export class SearchFeatureRepository extends BaseRepository {
       )
       .limit(1);
 
-    this.applySearchFilters(existsQuery, 'sf.submission_feature_id', filters);
+    expressionEvaluation.applySearchFeatureFilters(existsQuery, 'sf.submission_feature_id', filters);
 
     if (expressionFeatureIds) {
       existsQuery.join(expressionFeatureIds.clone().as('expression_matches'), function () {
@@ -359,36 +352,6 @@ export class SearchFeatureRepository extends BaseRepository {
     const response = await this.connection.knex(existsQuery);
 
     return response.rows.length > 0;
-  }
-
-  /**
-   * Constrain shared search candidates before pagination.
-   * @param {Knex.QueryBuilder} query Candidate query.
-   * @param {string} featureIdColumn Qualified feature identifier.
-   * @param {SearchFeatureFilters} [filters] Submission/upload scope.
-   * @returns {void}
-   */
-  private applySearchFilters(query: Knex.QueryBuilder, featureIdColumn: string, filters?: SearchFeatureFilters): void {
-    if (!filters) {
-      return;
-    }
-    const knex = getKnex();
-
-    const scopedFeatures = knex('submission_feature').select('submission_feature_id');
-    if (filters.submissionIds?.length) {
-      scopedFeatures
-        .whereIn('submission_id', filters.submissionIds)
-        .whereExists(
-          knex('submission_feature_closure as scope_closure')
-            .select(knex.raw('1'))
-            .whereRaw('scope_closure.source_submission_feature_id = submission_feature.submission_feature_id')
-            .whereRaw('scope_closure.target_submission_feature_id = submission_feature.submission_feature_id')
-        );
-    }
-    if (filters.submissionUploadIds?.length) {
-      scopedFeatures.whereIn('submission_upload_id', filters.submissionUploadIds).whereNull('record_end_date');
-    }
-    query.whereIn(featureIdColumn, scopedFeatures);
   }
 
   /**
