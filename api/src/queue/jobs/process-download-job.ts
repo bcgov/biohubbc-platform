@@ -171,7 +171,8 @@ export const processDownloadJobHandler: PgBoss.WorkHandler<IProcessDownloadJobDa
           { featureCount }
         );
 
-        // Queued with the READY transition, so a ready version always has its first CSV export built or on the way.
+        // Queued with the READY transition, so a ready version that holds features always has its first CSV export
+        // built or on the way. A version with no features has no files, so it gets no export.
         await new DownloadExportService(connection).ensureFirstDownloadVersionExport(downloadId, downloadVersionId);
       });
 
