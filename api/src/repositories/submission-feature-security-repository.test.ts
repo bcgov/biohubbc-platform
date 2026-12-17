@@ -306,19 +306,19 @@ describe('SubmissionFeatureSecurityRepository', () => {
         name: "one upload's rows",
         changed: { submissionUploadId: 'upload-id' },
         filters: [uploadFilter],
-        values: ['upload-id', 7, 'upload-id']
+        values: ['upload-id', 'upload-id', 7, 'upload-id']
       },
       {
         name: "one upload's rows of the given rules",
         changed: { submissionUploadId: 'upload-id', securityRuleIds: [8, 9] },
         filters: [uploadFilter, ruleFilter],
-        values: ['upload-id', 7, 'upload-id', [8, 9]]
+        values: ['upload-id', 'upload-id', 7, 'upload-id', [8, 9]]
       },
       {
         name: 'no row for an empty rule list, which is not the same as every rule',
         changed: { submissionUploadId: 'upload-id', securityRuleIds: [] },
         filters: [uploadFilter, ruleFilter],
-        values: ['upload-id', 7, 'upload-id', []]
+        values: ['upload-id', 'upload-id', 7, 'upload-id', []]
       }
     ]) {
       it(`recomputes ${name}`, async () => {

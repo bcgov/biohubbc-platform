@@ -644,14 +644,18 @@ export class SubmissionFeatureSecurityRepository extends BaseRepository {
             FROM rb_iterate(`);
 
     if (changed) {
-      // An aggregate and not EXISTS: for EXISTS the planner can scan the whole table, expecting an early match that
-      // an unpublished upload does not have.
+      // The first published feature at or after this upload, read from submission_feature_idx11 (published features
+      // only), belongs to this upload when it has one. Not EXISTS with an equality: expecting an early match that an
+      // unpublished upload does not have, the planner scans the whole table. No row compares as NULL, so not published.
       sqlStatement.append(SQL`
               CASE WHEN (
-                SELECT bool_or(sf.record_effective_date IS NOT NULL)
+                SELECT sf.submission_upload_id
                 FROM submission_feature sf
-                WHERE sf.submission_upload_id = ${changed.submissionUploadId}::uuid
-              ) THEN r.assigned_feature_ids END
+                WHERE sf.submission_upload_id >= ${changed.submissionUploadId}::uuid
+                  AND sf.record_effective_date IS NOT NULL
+                ORDER BY sf.submission_upload_id
+                LIMIT 1
+              ) = ${changed.submissionUploadId}::uuid THEN r.assigned_feature_ids END
             `);
     } else {
       sqlStatement.append('rb_and(r.assigned_feature_ids, (SELECT feature_ids FROM current_features))');
