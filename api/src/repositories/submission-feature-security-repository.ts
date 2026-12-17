@@ -1,5 +1,7 @@
 import type { Knex } from 'knex';
 import SQL from 'sql-template-strings';
+import { SECURITY_COVERAGE_LOCK_PREFIX, SECURITY_COVERAGE_LOCK_SEED } from '../constants/database-lock-keys';
+import { SECURITY_COVERAGE_LOCK_TIMEOUT } from '../constants/security';
 import { getKnex } from '../database/db';
 import {
   NormalizedDeleteSubmissionFeatureSecurity,
@@ -8,7 +10,9 @@ import {
   NormalizedInsertSubmissionFeatureSecurity,
   NormalizedSubmissionFeatureSecurityFeatureScope,
   NormalizedSubmissionFeatureSecurityRulesFilters,
+  SubmissionFeatureSecurityCoverageScope,
   SubmissionFeatureSecurityRecord,
+  SubmissionFeatureSecurityRule,
   SubmissionFeatureSecurityRulesFilters,
   SubmissionFeatureSecurityRulesResult,
   SubmissionFeatureSecurityScreeningResult,
@@ -16,7 +20,7 @@ import {
 } from '../models/submission-feature-security';
 import { ApiPaginationOptions } from '../zod-schema/pagination';
 import { BaseRepository } from './base-repository';
-import { mergeIntoSecurityAssignmentBitmap } from './sql-fragments';
+import { isSubmissionFeatureCurrent, mergeIntoSecurityAssignmentBitmap } from './sql-fragments';
 import { buildSubmissionUploadFeatureIdsSubquery } from './submission-upload-feature-search';
 
 export class SubmissionFeatureSecurityRepository extends BaseRepository {
@@ -510,10 +514,13 @@ export class SubmissionFeatureSecurityRepository extends BaseRepository {
    * stays until {@link deleteEmptySubmissionUploadSecurityAssignments} runs.
    *
    * @param {NormalizedDeleteSubmissionFeatureSecurity} input Upload boundary and normalized feature scope.
-   * @returns {Promise<void>} Resolves after removing matching assignments.
+   * @returns {Promise<Pick<SubmissionFeatureSecurityRule, 'security_rule_id'>[]>} The rule of each bitmap row that
+   *   lost a feature. A rule repeats when several of its sources did.
    * @memberof SubmissionFeatureSecurityRepository
    */
-  async deleteSubmissionFeatureSecurity(input: NormalizedDeleteSubmissionFeatureSecurity): Promise<void> {
+  async deleteSubmissionFeatureSecurity(
+    input: NormalizedDeleteSubmissionFeatureSecurity
+  ): Promise<Pick<SubmissionFeatureSecurityRule, 'security_rule_id'>[]> {
     const knex = getKnex();
     const featureIds = this.buildSubmissionFeatureSecurityCandidateQuery(
       input.submissionId,
@@ -538,11 +545,13 @@ export class SubmissionFeatureSecurityRepository extends BaseRepository {
         AND t.security_rule_id = gone.security_rule_id
         -- Skip bitmaps that hold none of the deleted ids.
         AND rb_intersect(t.assigned_feature_ids, gone.feature_ids)
+      RETURNING t.security_rule_id
     `,
       [featureIds, input.submissionUploadId]
     );
 
-    await this.connection.knex(query);
+    const response = await this.connection.knex(query, SubmissionFeatureSecurityRule.pick({ security_rule_id: true }));
+    return response.rows;
   }
 
   /**
@@ -563,6 +572,170 @@ export class SubmissionFeatureSecurityRepository extends BaseRepository {
     `;
 
     await this.connection.sql(sqlStatement);
+  }
+
+  /**
+   * Recompute the stored coverage of a submission's assignment rows:
+   * `submission_upload_security_assignment.coverage_feature_ids`.
+   *
+   * Coverage is the row's assigned features plus their descendants, read from the closure (rows with
+   * `is_ancestor = true`, which include each feature's own self-loop), in any upload of the submission. It is
+   * computed whatever the row's dates are, and stored run-optimised. While the closure is missing it is empty.
+   *
+   * Assumes the closure holds current features only, so it does not check that a feature is current. That is
+   * true because the rebuild ({@link SubmissionFeatureClosureRepository.computeClosureForSubmission}) selects
+   * current features only, and approval ({@link SubmissionUploadService.applySubmissionUploadApproval}), the one
+   * path that ends or supersedes a published feature, deletes the submission's closure in the same transaction.
+   * Code that ends a published feature any other way must delete or rebuild the closure too, or coverage keeps it.
+   *
+   * A replaced upload keeps its assignments, so a recompute of every row first drops the features that are no longer
+   * current: they have no closure row, and looking each one up would make the closure job slower with every upload.
+   * This relies on the closure rebuild selecting features with the same {@link isSubmissionFeatureCurrent}, in the
+   * same transaction and so at the same `now()`; a narrower filter would leave secured features out of coverage. A
+   * writer runs at a later `now()` and recomputes one upload, so it does not filter.
+   *
+   * A recompute of one upload looks nothing up while none of the upload's features has been published, as during most
+   * of a security review: the closure holds published features only, so the coverage is empty. This asks the features
+   * and not the upload's decision, because an upload that is still `pending` can hold published features. It is asked
+   * in this statement, so after the caller took the coverage lock. Asked before it, the upload could be published and
+   * its closure rebuilt while the caller waited, and the empty coverage stored here would leave secured features out.
+   *
+   * The caller holds the coverage lock ({@link lockSecurityCoverage}) and has finished its own writes.
+   *
+   * A row another writer holds is skipped: that writer recomputes it after its own write. Waiting for it could
+   * deadlock, because this also updates rows the caller did not write when their stored coverage is out of date
+   * (approval deleted the closure and the closure job has not rebuilt it yet), and two writers could then each
+   * wait for a row the other holds. The closure job holds the coverage lock exclusively, so no writer is
+   * beside it and it skips no row.
+   *
+   * Updating no row is a normal result: a row whose coverage is already right is not rewritten, because the
+   * audit trigger stamps every row that is.
+   *
+   * @param {number} submissionId Submission whose assignment rows are recomputed.
+   * @param {SubmissionFeatureSecurityCoverageScope} [changed] Limits which rows are recomputed. Omit it to
+   *   recompute every row of the submission, only in the transaction that rebuilt the closure. Descendants always
+   *   span the submission.
+   * @returns {Promise<void>}
+   * @memberof SubmissionFeatureSecurityRepository
+   */
+  async updateSecurityCoverage(submissionId: number, changed?: SubmissionFeatureSecurityCoverageScope): Promise<void> {
+    const sqlStatement = SQL`WITH `;
+
+    if (!changed) {
+      sqlStatement.append(SQL`
+      current_features AS MATERIALIZED (
+        SELECT rb_build_agg(sf.submission_feature_id) AS feature_ids
+        FROM submission_feature sf
+        WHERE sf.submission_id = ${submissionId}
+          AND `);
+      sqlStatement.append(isSubmissionFeatureCurrent('sf'));
+      sqlStatement.append(`
+      ),`);
+    }
+
+    sqlStatement.append(`
+      -- MATERIALIZED: otherwise the bitmap is computed twice, once to compare and once to store.
+      fresh AS MATERIALIZED (
+        SELECT
+          r.submission_upload_security_assignment_id,
+          -- The closure's self-loops bring in the assigned features themselves.
+          rb_runoptimize(COALESCE((
+            SELECT rb_build_agg(c.source_submission_feature_id)
+            FROM rb_iterate(`);
+
+    if (changed) {
+      // An aggregate and not EXISTS: for EXISTS the planner can scan the whole table, expecting an early match that
+      // an unpublished upload does not have.
+      sqlStatement.append(SQL`
+              CASE WHEN (
+                SELECT bool_or(sf.record_effective_date IS NOT NULL)
+                FROM submission_feature sf
+                WHERE sf.submission_upload_id = ${changed.submissionUploadId}::uuid
+              ) THEN r.assigned_feature_ids END
+            `);
+    } else {
+      sqlStatement.append('rb_and(r.assigned_feature_ids, (SELECT feature_ids FROM current_features))');
+    }
+
+    sqlStatement.append(SQL`) AS assigned(submission_feature_id)
+            JOIN submission_feature_closure c
+              ON c.target_submission_feature_id = assigned.submission_feature_id
+             AND c.is_ancestor = true
+          ), rb_build('{}'::integer[]))) AS coverage_feature_ids
+        FROM submission_upload_security_assignment r
+        JOIN submission_upload su ON su.submission_upload_id = r.submission_upload_id
+        WHERE su.submission_id = ${submissionId}
+    `);
+
+    if (changed) {
+      sqlStatement.append(SQL`
+          AND r.submission_upload_id = ${changed.submissionUploadId}::uuid
+      `);
+    }
+
+    if (changed?.securityRuleIds) {
+      sqlStatement.append(SQL`
+          AND r.security_rule_id = ANY(${changed.securityRuleIds}::integer[])
+      `);
+    }
+
+    sqlStatement.append(SQL`
+        -- SKIP LOCKED: waiting for a row another writer holds could deadlock, and that writer recomputes it.
+        -- A row changed and committed since this statement began is recomputed from its latest version.
+        FOR NO KEY UPDATE OF r SKIP LOCKED
+      )
+      UPDATE submission_upload_security_assignment t
+      SET coverage_feature_ids = fresh.coverage_feature_ids
+      FROM fresh
+      WHERE t.submission_upload_security_assignment_id = fresh.submission_upload_security_assignment_id
+        AND t.coverage_feature_ids IS DISTINCT FROM fresh.coverage_feature_ids;
+    `);
+
+    await this.connection.sql(sqlStatement);
+  }
+
+  /**
+   * Take the submission's security coverage lock until the transaction ends.
+   *
+   * A writer of assignments takes it `shared`, so writers do not wait for each other on it, and before its first
+   * assignment write: a writer that waited for the lock while holding assignment rows would deadlock with the
+   * closure job, which updates those rows. The closure job takes it `exclusive`, after it has inserted the closure
+   * and before it recomputes every row of the submission.
+   *
+   * Its own statement, so the statements that follow see what earlier holders committed: whichever of a shared
+   * and an exclusive holder gets the lock second computes coverage from the other's work too.
+   *
+   * @param {number} submissionId Submission identifier.
+   * @param {'shared' | 'exclusive'} mode Shared for an assignment writer, exclusive for the closure job.
+   * @returns {Promise<void>}
+   * @memberof SubmissionFeatureSecurityRepository
+   */
+  async lockSecurityCoverage(submissionId: number, mode: 'shared' | 'exclusive'): Promise<void> {
+    const key = SQL`
+        hashtextextended(${SECURITY_COVERAGE_LOCK_PREFIX} || ':' || ${submissionId}::text, ${SECURITY_COVERAGE_LOCK_SEED})
+      );
+    `;
+    const sqlStatement =
+      mode === 'shared' ? SQL`SELECT pg_advisory_xact_lock_shared(` : SQL`SELECT pg_advisory_xact_lock(`;
+
+    await this.connection.sql(sqlStatement.append(key));
+  }
+
+  /**
+   * Limit how long the rest of this transaction waits for any lock, to `SECURITY_COVERAGE_LOCK_TIMEOUT`.
+   *
+   * Run by a request before it takes the coverage lock ({@link lockSecurityCoverage}), which the closure
+   * job could keep for longer than the gateway waits. With the limit, the lock statement fails with `55P03`
+   * (lock_not_available), which the connection reports as a conflict (409) the caller can retry. Background jobs
+   * do not run it: they wait for the lock.
+   *
+   * `SET LOCAL` lasts until the transaction ends, so every later lock wait in it is bounded too.
+   *
+   * @returns {Promise<void>}
+   * @memberof SubmissionFeatureSecurityRepository
+   */
+  async setSecurityCoverageLockTimeout(): Promise<void> {
+    await this.setLocalLockTimeout(SECURITY_COVERAGE_LOCK_TIMEOUT);
   }
 
   /**

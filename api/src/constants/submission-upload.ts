@@ -17,6 +17,17 @@ export const SUBMISSION_UPLOAD_PROCESSING_STAGES: SubmissionUpload['status'][] =
 ];
 
 /**
+ * How long a request that starts, decides, re-indexes or deletes an upload waits for a lock before it gives up.
+ *
+ * The wait is for the submission's uploads, or for its feature state, which the closure job holds while it waits for
+ * automatic screening. The request fails after this long and is answered with a retry message, instead of waiting past
+ * the gateway's timeout. The limit is for each lock, so a request that waits for two can take twice as long: an upload
+ * start locks the uploads and then the feature state, and requests queued for the same row wait in two steps.
+ * A PostgreSQL interval, used in `SET LOCAL lock_timeout`.
+ */
+export const SUBMISSION_UPLOAD_LOCK_TIMEOUT = '5s';
+
+/**
  * Terminal failure outcomes of a processing attempt. Both are superseded when processing restarts.
  */
 export const SUBMISSION_UPLOAD_FAILURE_STATUSES: SubmissionUpload['status'][] = ['invalid', 'failed'];

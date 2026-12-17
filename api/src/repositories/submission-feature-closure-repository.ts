@@ -106,12 +106,13 @@ export class SubmissionFeatureClosureRepository extends BaseRepository {
       WITH RECURSIVE
       -- Current features in the submission (the universe for self-loops and edge filtering).
       current_features AS (
-        SELECT submission_feature_id
-        FROM submission_feature
-        WHERE submission_id = ${submissionId}
-          AND record_effective_date <= now()
-          AND (record_end_date IS NULL OR now() < record_end_date)
-          AND successor_submission_feature_id IS NULL
+        SELECT sf.submission_feature_id
+        FROM submission_feature sf
+        WHERE sf.submission_id = ${submissionId}
+          AND `;
+    // The security coverage recompute filters on the same predicate, so a change to it has to reach both.
+    sqlStatement.append(isSubmissionFeatureCurrent('sf'));
+    sqlStatement.append(SQL`
       ),
       -- Resolve only feature IDs referenced by current sources. The path guard prevents malformed
       -- successor cycles from hanging the rebuild; a cycle has no terminal and therefore yields no edge.
@@ -199,8 +200,12 @@ export class SubmissionFeatureClosureRepository extends BaseRepository {
       INSERT INTO submission_feature_closure (source_submission_feature_id, target_submission_feature_id, is_ancestor)
       SELECT source, target, bool_or(is_ancestor)
       FROM reach
-      GROUP BY source, target;
-    `;
+      GROUP BY source, target
+      -- Insert in primary key order, so the pages of the source-first indexes are filled one after another. In hash
+      -- order the rows land on index pages at random, and after each checkpoint the first change to a page writes the
+      -- whole page to WAL. The target-first indexes gain only where a feature's descendants have ids close together.
+      ORDER BY source, target;
+    `);
 
     const response = await this.connection.sql(sqlStatement);
 

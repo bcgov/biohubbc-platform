@@ -4,6 +4,7 @@ import {
   SUBMISSION_UPLOAD_INGESTION_LOCK_PREFIX,
   SUBMISSION_UPLOAD_INGESTION_LOCK_SEED
 } from '../../constants/database-lock-keys';
+import { SUBMISSION_UPLOAD_LOCK_TIMEOUT } from '../../constants/submission-upload';
 import { getKnex } from '../../database/db';
 import { ApiExecuteSQLError, ApiNotFoundError } from '../../errors/api-error';
 import { CountResult } from '../../models/count';
@@ -926,6 +927,18 @@ export class SubmissionUploadRepository extends BaseRepository {
     const response = await this.connection.sql(sqlStatement);
 
     return response.rowCount ?? 0;
+  }
+
+  /**
+   * Limit how long the rest of this transaction waits for any one lock, to `SUBMISSION_UPLOAD_LOCK_TIMEOUT`.
+   *
+   * Run by a request before it locks upload rows. Background jobs do not run it: they wait for the lock.
+   *
+   * @returns {Promise<void>}
+   * @memberof SubmissionUploadRepository
+   */
+  async setSubmissionUploadLockTimeout(): Promise<void> {
+    await this.setLocalLockTimeout(SUBMISSION_UPLOAD_LOCK_TIMEOUT);
   }
 
   /**

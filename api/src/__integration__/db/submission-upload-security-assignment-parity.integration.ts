@@ -316,7 +316,7 @@ describe('Submission upload security assignment bitmap parity (integration)', fu
     ]);
 
     const service = new SubmissionFeatureSecurityService(connection);
-    await service.copySubmissionFeatureSecurityToSuccessors(successorUploadId);
+    await service.copySubmissionFeatureSecurityToSuccessors(submissionId, successorUploadId);
 
     // What the copy writes to the rows today: each incoming feature under its baseline's rule, source and end
     // date. Per rule and source, the end date is none if any row has none, otherwise the latest.
@@ -364,7 +364,7 @@ describe('Submission upload security assignment bitmap parity (integration)', fu
     const afterFirstCopy = await getSecurityAssignmentBitmapRows(connection, successorUploadId);
     expect(afterFirstCopy.map((row) => row.is_run_optimised)).to.eql([true, true, true, true]);
 
-    await service.copySubmissionFeatureSecurityToSuccessors(successorUploadId);
+    await service.copySubmissionFeatureSecurityToSuccessors(submissionId, successorUploadId);
 
     expect(await getSecurityAssignmentBitmapRows(connection, successorUploadId)).to.eql(afterFirstCopy);
     expect(await getSuccessorBitmapGroups()).to.eql(bitmapGroups);
@@ -439,7 +439,10 @@ describe('Submission upload security assignment bitmap parity (integration)', fu
     await expectParity(baselineUploadId, 're-screening');
 
     await insertSuccessors(featureIds);
-    await new SubmissionFeatureSecurityService(connection).copySubmissionFeatureSecurityToSuccessors(successorUploadId);
+    await new SubmissionFeatureSecurityService(connection).copySubmissionFeatureSecurityToSuccessors(
+      submissionId,
+      successorUploadId
+    );
     expect(await countRows(successorUploadId), 'successor rows after the copy').to.equal(5);
     await expectParity(successorUploadId, 'successor copy');
     await expectParity(baselineUploadId, 'successor copy, in the baseline upload');

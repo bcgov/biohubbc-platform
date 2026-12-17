@@ -18,6 +18,7 @@ import { SubmissionUploadReviewService } from '../../services/upload/submission-
 import { decodeSearchFeatureCursor } from '../../utils/pagination';
 import { createTestUpload } from '../helpers/test-feature-property-helpers';
 import { createPolicy, createPolicyStatement, createTeam, createTeamPolicy } from '../helpers/test-rbac-helpers';
+import { getSecurityAssignmentBitmapRows, getSecurityCoverageRows } from '../helpers/test-security-assignment-helpers';
 import { createTestSubmission } from '../helpers/test-submission-helpers';
 
 // Every fixture and mutation is rolled back, including review completion and reset.
@@ -860,11 +861,204 @@ describe('Submission upload security review (integration)', function () {
         submissionUploadId: submissionUploadId,
         featureScope: {}
       })
-    ).to.be.undefined;
+    ).to.eql([]);
     expect(await repository.getSubmissionFeatureSecurities([parentId])).to.have.length(1);
     await service.deleteSubmissionUploadReviewSecurityAssignments(submissionId, submissionUploadId, reviewB);
     expect(await repository.getSubmissionFeatureSecurities([parentId, childId])).to.eql([]);
     expect(await repository.getSubmissionFeatureSecurities([otherId])).to.have.length(1);
+  });
+
+  it('reset recomputes the coverage of the rules it changed and no other rule', async () => {
+    const otherRule = await connection.sql<{ security_rule_id: number }>(SQL`
+      SELECT security_rule_id FROM security_rule WHERE security_rule_id <> ${securityRuleId}
+      ORDER BY security_rule_id LIMIT 1;
+    `);
+    const otherRuleId = otherRule.rows[0].security_rule_id;
+    for (const [ruleId, featureIds] of [
+      [securityRuleId, [parentId, childId]],
+      [otherRuleId, [parentId]]
+    ] as const) {
+      await service.insertSubmissionUploadReviewSecurityRuleAssignments(
+        submissionId,
+        submissionUploadId,
+        reviewA,
+        ruleId,
+        [...featureIds]
+      );
+    }
+    // NULL marks a row nobody has recomputed.
+    await connection.sql(SQL`
+      UPDATE submission_upload_security_assignment SET coverage_feature_ids = NULL
+      WHERE submission_upload_id = ${submissionUploadId}::uuid;
+    `);
+
+    await service.deleteSubmissionUploadReviewSecurityAssignments(submissionId, submissionUploadId, reviewA, [childId]);
+
+    const rows = await connection.sql<{ security_rule_id: number; is_computed: boolean }>(SQL`
+      SELECT security_rule_id, coverage_feature_ids IS NOT NULL AS is_computed
+      FROM submission_upload_security_assignment
+      WHERE submission_upload_id = ${submissionUploadId}::uuid;
+    `);
+    expect(rows.rows).to.have.deep.members([
+      { security_rule_id: securityRuleId, is_computed: true },
+      { security_rule_id: otherRuleId, is_computed: false }
+    ]);
+  });
+
+  // The parent and child are assigned first; their sibling, in the same upload, is not.
+  for (const { name, edit, target, assignedCount } of [
+    { name: 'an add that assigns a feature', edit: 'add', target: 'sibling', assignedCount: 3 },
+    { name: 'a repeat add', edit: 'add', target: 'child', assignedCount: 2 },
+    { name: 'a remove that clears a feature', edit: 'remove', target: 'child', assignedCount: 1 },
+    { name: 'a remove of no assignment', edit: 'remove', target: 'sibling', assignedCount: 2 }
+  ]) {
+    it(`${name} corrects the rule's coverage when the stored one was wrong`, async () => {
+      const siblingId = await insertFeature(submissionUploadId, parentId);
+      // The closure holds published features only.
+      await connection.sql(SQL`
+        UPDATE submission_feature SET record_effective_date = now()
+        WHERE submission_upload_id = ${submissionUploadId}::uuid;
+      `);
+      await new SubmissionFeatureClosureService(connection).computeClosureForSubmission(submissionId);
+      const assign = (featureIds: number[]) =>
+        service.insertSubmissionUploadReviewSecurityRuleAssignments(
+          submissionId,
+          submissionUploadId,
+          reviewA,
+          securityRuleId,
+          featureIds
+        );
+      await assign([parentId, childId]);
+      // Wrong, but not NULL: nothing marks the row as out of date.
+      await connection.sql(SQL`
+        UPDATE submission_upload_security_assignment SET coverage_feature_ids = rb_build(ARRAY[${otherId}::integer])
+        WHERE submission_upload_id = ${submissionUploadId}::uuid;
+      `);
+
+      const featureIds = [target === 'sibling' ? siblingId : childId];
+      if (edit === 'add') {
+        await assign(featureIds);
+      } else {
+        await service.deleteSubmissionUploadReviewSecurityRuleAssignments(
+          submissionId,
+          submissionUploadId,
+          reviewA,
+          securityRuleId,
+          featureIds
+        );
+      }
+
+      const assigned = await getSecurityAssignmentBitmapRows(connection, submissionUploadId);
+      expect(assigned.map((row) => row.feature_ids.length)).to.eql([assignedCount]);
+      const [coverage] = await getSecurityCoverageRows(connection, submissionId);
+      // The parent stays assigned in every case, so both of its children stay covered.
+      expect(coverage.coverage_feature_ids).to.include.members([parentId, childId, siblingId]);
+      expect(coverage.coverage_feature_ids).to.eql(coverage.expected_feature_ids);
+    });
+  }
+
+  it('the whole-submission recompute covers exactly what the closure holds, whatever the state of the assigned features', async () => {
+    // Every feature is assigned. Their states are the ways a feature can be, or stop being, current.
+    const endsLaterId = await insertFeature(submissionUploadId, parentId);
+    const endedId = await insertFeature(submissionUploadId, parentId);
+    const supersededId = await insertFeature(submissionUploadId, parentId);
+    const startsLaterId = await insertFeature(submissionUploadId, parentId);
+    const unpublishedId = await insertFeature(submissionUploadId, parentId);
+    const setState = (featureIds: number[], state: { from?: string; to?: string; successor?: number }) =>
+      connection.sql(SQL`
+        UPDATE submission_feature
+        SET record_effective_date = now() + ${state.from ?? '0 days'}::interval,
+          record_end_date = now() + ${state.to ?? null}::interval,
+          successor_submission_feature_id = ${state.successor ?? null}::integer
+        WHERE submission_feature_id = ANY(${featureIds}::integer[]);
+      `);
+    await setState([parentId, childId, otherId], {});
+    await setState([endsLaterId], { to: '2 days' });
+    await setState([endedId], { from: '-2 days', to: '-1 day' });
+    await setState([supersededId], { successor: childId });
+    await setState([startsLaterId], { from: '2 days' });
+    await connection.sql(SQL`
+      INSERT INTO submission_upload_security_assignment
+        (submission_upload_id, security_rule_id, submission_upload_review_id, assigned_feature_ids)
+      SELECT ${submissionUploadId}::uuid, rule.id, ${reviewA}::uuid, rb_build(rule.feature_ids)
+      FROM (VALUES
+        (${securityRuleId}::integer, ${[
+      childId,
+      endsLaterId,
+      endedId,
+      supersededId,
+      startsLaterId,
+      unpublishedId
+    ]}::integer[]),
+        -- Nothing current, as in a replaced upload.
+        (${secondRuleId}::integer, ${[endedId, supersededId]}::integer[])
+      ) AS rule (id, feature_ids);
+    `);
+    await new SubmissionFeatureClosureService(connection).computeClosureForSubmission(submissionId);
+
+    await repository.updateSecurityCoverage(submissionId);
+
+    const rows = await getSecurityCoverageRows(connection, submissionId);
+    expect(Object.fromEntries(rows.map((row) => [row.security_rule_id, row.coverage_feature_ids]))).to.eql({
+      [securityRuleId]: [childId, endsLaterId],
+      [secondRuleId]: []
+    });
+    // The helper computes this from the closure without the filter.
+    expect(rows.map((row) => row.coverage_feature_ids)).to.eql(rows.map((row) => row.expected_feature_ids));
+  });
+
+  it('an add covers the published features of an upload that also has unpublished ones, whatever its decision', async () => {
+    const unpublishedId = await insertFeature(submissionUploadId, parentId);
+    await connection.sql(SQL`
+      UPDATE submission_feature SET record_effective_date = now()
+      WHERE submission_feature_id = ANY(${[parentId, childId]}::integer[]);
+    `);
+    await new SubmissionFeatureClosureService(connection).computeClosureForSubmission(submissionId);
+
+    await service.insertSubmissionUploadReviewSecurityRuleAssignments(
+      submissionId,
+      submissionUploadId,
+      reviewA,
+      securityRuleId,
+      [parentId, unpublishedId]
+    );
+
+    const [row] = await getSecurityCoverageRows(connection, submissionId);
+    expect(row.coverage_feature_ids).to.eql([parentId, childId]);
+    const upload = await connection.sql(
+      SQL`SELECT decision FROM submission_upload WHERE submission_upload_id = ${submissionUploadId}::uuid;`
+    );
+    expect(upload.rows[0].decision).to.equal('pending');
+  });
+
+  it('an add that reactivates an assignment recomputes the row it left and the row it joined', async () => {
+    const assign = (reviewId: string, featureIds: number[]) =>
+      service.insertSubmissionUploadReviewSecurityRuleAssignments(
+        submissionId,
+        submissionUploadId,
+        reviewId,
+        securityRuleId,
+        featureIds
+      );
+    await assign(reviewA, [parentId, childId]);
+    await connection.sql(SQL`UPDATE submission_feature_security SET record_end_date = now() - interval '1 day'
+      WHERE submission_feature_id = ${childId} AND security_rule_id = ${securityRuleId}`);
+    await connection.sql(SQL`
+      UPDATE submission_upload_security_assignment SET coverage_feature_ids = NULL
+      WHERE submission_upload_id = ${submissionUploadId}::uuid;
+    `);
+
+    await assign(reviewB, [childId]);
+
+    const rows = await connection.sql<{ submission_upload_review_id: string; is_computed: boolean }>(SQL`
+      SELECT submission_upload_review_id, coverage_feature_ids IS NOT NULL AS is_computed
+      FROM submission_upload_security_assignment
+      WHERE submission_upload_id = ${submissionUploadId}::uuid;
+    `);
+    expect(rows.rows).to.have.deep.members([
+      { submission_upload_review_id: reviewA, is_computed: true },
+      { submission_upload_review_id: reviewB, is_computed: true }
+    ]);
   });
 
   it('deduplicates repeated rule IDs when inserting and reactivating assignments', async () => {

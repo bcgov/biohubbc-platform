@@ -4,7 +4,6 @@ import { NormalizedExpressionTree } from '../models/expression-tree-internal';
 import { NormalizedSecurityRuleExpression } from '../models/submission-feature-security';
 import { SubmissionUploadReviewScope, SubmissionUploadReviewStatus } from '../models/submission-upload-review';
 import { SubmissionUploadSecurityMetadata } from '../models/submission-upload-security';
-import { SubmissionFeatureSecurityRepository } from '../repositories/submission-feature-security-repository';
 import { SubmissionUploadSecurityRepository } from '../repositories/submission-upload-security-repository';
 import { optimizeExpression } from '../utils/expression-optimization';
 import { getLogger } from '../utils/logger';
@@ -12,6 +11,7 @@ import { DBService } from './db-service';
 import { ExpressionTreeNormalizationService } from './expression-tree-normalization-service';
 import { ExpressionTreeService } from './expression-tree-service';
 import { SecurityRuleService } from './security-rule-service';
+import { SubmissionFeatureSecurityService } from './submission-feature-security-service';
 import { SubmissionUploadReviewService } from './upload/submission-upload-review-service';
 
 const defaultLog = getLogger('services/submission-upload-security-service');
@@ -30,7 +30,7 @@ const defaultLog = getLogger('services/submission-upload-security-service');
  */
 export class SubmissionUploadSecurityService extends DBService {
   submissionUploadSecurityRepository: SubmissionUploadSecurityRepository;
-  submissionFeatureSecurityRepository: SubmissionFeatureSecurityRepository;
+  submissionFeatureSecurityService: SubmissionFeatureSecurityService;
   submissionUploadReviewService: SubmissionUploadReviewService;
   securityRuleService: SecurityRuleService;
   expressionTreeService: ExpressionTreeService;
@@ -39,7 +39,7 @@ export class SubmissionUploadSecurityService extends DBService {
   constructor(connection: IDBConnection) {
     super(connection);
     this.submissionUploadSecurityRepository = new SubmissionUploadSecurityRepository(connection);
-    this.submissionFeatureSecurityRepository = new SubmissionFeatureSecurityRepository(connection);
+    this.submissionFeatureSecurityService = new SubmissionFeatureSecurityService(connection);
     this.submissionUploadReviewService = new SubmissionUploadReviewService(connection);
     this.securityRuleService = new SecurityRuleService(connection);
     this.expressionTreeService = new ExpressionTreeService(connection);
@@ -54,7 +54,8 @@ export class SubmissionUploadSecurityService extends DBService {
    * each rule to every match, with the event as provenance. A rule without an active expression is skipped and matches
    * nothing. Evaluation follows upload-local relationships, so it needs neither approval nor published closure, and
    * applies no user or team access filtering. Re-screening an upload leaves current assignments, and their provenance,
-   * unchanged. The review and event are completed with a summary of the run, all in the caller's transaction.
+   * unchanged. The coverage of the upload's assignment bitmaps is then recomputed. The review and event are completed
+   * with a summary of the run, all in the caller's transaction.
    *
    * @param {string} submissionUploadId UUID of the upload to screen.
    * @param {number} submissionId Submission ID that owns the upload.
@@ -94,14 +95,13 @@ export class SubmissionUploadSecurityService extends DBService {
         }))
     );
 
-    const result = await this.submissionFeatureSecurityRepository.insertScreenedSubmissionFeatureSecurity({
+    const result = await this.submissionFeatureSecurityService.insertScreenedSubmissionFeatureSecurity({
       submissionId,
       submissionUploadId,
       rules: ruleExpressions,
       submissionUploadSecurityId: event.submission_upload_security_id
     });
-    // A second statement: the write above can empty a bitmap row but cannot also delete it.
-    await this.submissionFeatureSecurityRepository.deleteEmptySubmissionUploadSecurityAssignments(submissionUploadId);
+
     const metadata: SubmissionUploadSecurityMetadata = {
       evaluatedRuleCount: ruleExpressions.length,
       skippedRuleCount: rules.length - ruleExpressions.length,
