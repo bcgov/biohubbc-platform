@@ -1,4 +1,4 @@
-import { Knex } from 'knex';
+import type { Knex } from 'knex';
 
 /**
  * Index the published features of each upload.
@@ -8,7 +8,10 @@ import { Knex } from 'knex';
  * on each security rule change.
  *
  * The index holds published features only, so ingesting and reconciling an upload does not maintain it. Approval adds
- * one entry per feature.
+ * one entry per feature it publishes, and one per published feature it replaces.
+ *
+ * Building the index blocks writes to `submission_feature`. Pending migrations run in one transaction, so the table
+ * lock `20261216120000` takes is held through the build as well: time the two together.
  *
  * @param {Knex} knex
  * @return {Promise<void>}

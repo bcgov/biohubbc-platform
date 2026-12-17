@@ -647,6 +647,7 @@ export class SubmissionFeatureSecurityRepository extends BaseRepository {
       // The first published feature at or after this upload, read from submission_feature_idx11 (published features
       // only), belongs to this upload when it has one. Not EXISTS with an equality: expecting an early match that an
       // unpublished upload does not have, the planner scans the whole table. No row compares as NULL, so not published.
+      // Without the index the answer is the same, but finding it can read other uploads' features too.
       sqlStatement.append(SQL`
               CASE WHEN (
                 SELECT sf.submission_upload_id
