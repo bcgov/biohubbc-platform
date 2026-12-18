@@ -52,7 +52,7 @@ export const SearchResultMapContainer = (props: ISearchResultMapContainerProps) 
 
   const config = useConfigContext();
 
-  const { status, session, tokenRef, reloadNonce, retry, onTileError } = useMartinSession(
+  const { status, session, tokenRef, reloadNonce, retry, onTileError, onTileLoad } = useMartinSession(
     featureTypeName,
     expressionTree,
     isActive,
@@ -121,12 +121,22 @@ export const SearchResultMapContainer = (props: ISearchResultMapContainerProps) 
 
   const handleSourceError = useCallback(
     (sourceId: string) => {
-      // Only the tile source is recoverable here: a rejected tile means the token or context expired.
+      // Only the tile source is recoverable here: a rejected tile means the token or context expired, or the
+      // context's feature set aged out.
       if (sourceId === SEARCH_RESULTS_SOURCE_ID) {
         onTileError();
       }
     },
     [onTileError]
+  );
+
+  const handleSourceTileLoad = useCallback(
+    (sourceId: string) => {
+      if (sourceId === SEARCH_RESULTS_SOURCE_ID) {
+        onTileLoad();
+      }
+    },
+    [onTileLoad]
   );
 
   return (
@@ -164,6 +174,7 @@ export const SearchResultMapContainer = (props: ISearchResultMapContainerProps) 
           layers={layers}
           transformRequest={transformRequest}
           onSourceError={handleSourceError}
+          onSourceTileLoad={handleSourceTileLoad}
           onViewportChange={bcBasemap.onViewportChange}
           sx={{ flex: '1 1 auto', minHeight: MAP_VIEW_MIN_HEIGHT }}
         />

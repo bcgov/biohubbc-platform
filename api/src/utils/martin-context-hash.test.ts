@@ -15,7 +15,7 @@ describe('computeMartinContextHash', () => {
 
   it('separates anonymous from authenticated callers', () => {
     // The critical property: an anonymous visitor must never share cached tiles with a signed-in
-    // user, even when they run the same search — authorization is evaluated per user at serve time.
+    // user, even when they run the same search — a context's feature set is built for one caller.
     const anonymous = computeMartinContextHash({ ...base, systemUserId: null });
     const authenticated = computeMartinContextHash({ ...base, systemUserId: 7 });
 
