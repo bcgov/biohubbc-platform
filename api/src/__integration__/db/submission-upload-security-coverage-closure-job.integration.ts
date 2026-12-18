@@ -96,7 +96,6 @@ describe('Submission upload security coverage kept by the closure job (integrati
   beforeEach(async () => {
     // No queue runs in these tests. The closure job is run by the tests themselves.
     const published = { status: 'published' as const, jobId: 'stub-job-id' };
-    sinon.stub(SecurityScopeService.dependencies, 'publishComputeScopeAnchorsJob').resolves(published);
     sinon.stub(SecurityScopeService.dependencies, 'publishComputeScopeFeatureBitmapJob').resolves(published);
     sinon.stub(SubmissionUploadService.dependencies, 'publishApproveSubmissionUploadJob').resolves(published);
     sinon.stub(SubmissionUploadService.dependencies, 'publishComputeSubmissionFeatureClosureJob').resolves(published);
@@ -407,7 +406,7 @@ describe('Submission upload security coverage kept by the closure job (integrati
 
       const atTrigger: Array<{ selfLoop: boolean; underParent: boolean; coverage: NamesByRule }> = [];
       const triggerStub = sinon
-        .stub(SecurityScopeService.prototype, 'triggerAnchorComputationForSubmission')
+        .stub(SecurityScopeService.prototype, 'publishScopeFeatureBitmapRefreshJobsForSubmission')
         .callsFake(async () => {
           atTrigger.push({
             selfLoop: await hasAncestorRow('child', 'child'),

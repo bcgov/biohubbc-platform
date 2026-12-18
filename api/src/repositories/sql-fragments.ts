@@ -145,7 +145,7 @@ export function buildSubmissionFeatureTerminalSubquery(submissionFeatureId: stri
 
 /**
  * Closure-based "effectively secured" check used on every security-resolving path —
- * the hot read paths (search / download) and the scope-anchor recompute write
+ * the hot read paths (search / download) and the scope feature bitmap build write
  * path: a feature is effectively secured when it or an ancestor in the materialized closure
  * snapshot has a currently enforcing security assignment.
  *

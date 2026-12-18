@@ -25,10 +25,12 @@ data:
     on_invalid: warn
 
     # Martin's built-in tile cache is enabled by default (512 MB) but holds entries with NO
-    # expiry, only size-pressure eviction. Tiles are security filtered at render time, so an
-    # unbounded entry lifetime would let a newly secured feature keep appearing in cached tiles
-    # indefinitely. The expiry bounds that takedown window. Cache keys include the full query
-    # string, so entries never leak across `context` values.
+    # expiry, only size-pressure eviction. An unbounded entry lifetime would let a newly secured
+    # feature keep appearing in cached tiles indefinitely. The expiry bounds that takedown window,
+    # together with the search feature set age limit, which must equal it
+    # (MARTIN_FEATURE_IDS_MAX_AGE_SECONDS in database/src/procedures/03_martin_search.ts;
+    # api/src/constants/martin.test.ts fails when it differs from app.martin.cacheExpiry). Cache
+    # keys include the full query string, so entries never leak across `context` values.
     cache:
       expiry: "{{ .Values.app.martin.cacheExpiry }}"
 

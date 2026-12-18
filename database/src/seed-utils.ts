@@ -105,8 +105,8 @@ export const computeSubmissionFeatureClosureForUpload = async (
  * submission they create.
  *
  * The submission routes authorize the team by membership and do not read this policy; it is for search and downloads.
- * Scope anchors are not written, because the submission has no features yet when its policy is created, so the policy
- * does not reach secured features there until the scope's anchors are computed.
+ * The scope's feature bitmap is left NULL, because the submission has no features yet when its policy is created; the
+ * policy reaches the submission's secured features once that bitmap is built.
  *
  * @param {SeedConnection} knex
  * @param {number} submission_id Submission whose team receives the policy.

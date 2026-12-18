@@ -1,10 +1,8 @@
 // Acceptance tests for SIMSBIOHUB-1211 — search pages, counts and single-feature checks decide access to a
-// secured feature from the bitmaps (`security_scope.feature_ids`) of the scopes the caller's active teams hold,
-// not from the scopes' anchors.
+// secured feature from the bitmaps (`security_scope.feature_ids`) of the scopes the caller's active teams hold.
 //
-// Every fixture builds its scope with `setupFullAccess` / `setupScopeChain`, which write the scope's anchors AND
-// its bitmap, so the two grant stores agree until a test edits the bitmap by SQL. A test that edits only the
-// bitmap therefore tells the two readers apart: the anchors still grant what the bitmap no longer holds.
+// Every fixture builds its scope's bitmap from the scope's URN with `setupFullAccess` / `setupScopeChain`. A test
+// that then edits the bitmap by SQL shows that access follows the stored bitmap, not the URN it was built from.
 //
 // Behaviour is graded through the repository methods the routes call:
 //   - search page:      SearchFeatureRepository.searchFeaturesByExpressionTree
@@ -80,9 +78,6 @@ describe('Security scope bitmap access (integration)', function () {
     searchRepo = new SearchFeatureRepository(connection);
     authRepo = new TeamAuthorizationRepository(connection);
 
-    sinon
-      .stub(SecurityScopeService.dependencies, 'publishComputeScopeAnchorsJob')
-      .resolves({ status: 'published', jobId: 'stub-job-id' });
     sinon
       .stub(SecurityScopeService.dependencies, 'publishComputeScopeFeatureBitmapJob')
       .resolves({ status: 'published', jobId: 'stub-job-id' });
@@ -241,7 +236,9 @@ describe('Security scope bitmap access (integration)', function () {
 
   /**
    * AC1's fixture: two unsecured surveys and two secured surveys A and B in one submission, and a user whose
-   * team holds `urn:<submission>:*:*`. The scope's anchors and its bitmap both grant A and B.
+   * team holds `urn:<submission>:*:*`. The scope's bitmap grants A and B.
+   *
+   * @return {*}  {Promise<{ submissionId: number; unsecuredIds: number[]; featureA: number; featureB: number; expression: NormalizedExpressionTree; userId: number; scopeId: string }>}
    */
   async function seedGrantedPair(): Promise<{
     submissionId: number;
@@ -265,7 +262,6 @@ describe('Security scope bitmap access (integration)', function () {
 
     expect(await bitmapHolds(scopeId, featureA), 'fixture: the bitmap holds A').to.be.true;
     expect(await bitmapHolds(scopeId, featureB), 'fixture: the bitmap holds B').to.be.true;
-    expect(await anchorCount(scopeId, [featureA, featureB]), 'fixture: A and B are anchors').to.equal(2);
 
     return { submissionId, unsecuredIds, featureA, featureB, expression, userId, scopeId };
   }
@@ -395,17 +391,6 @@ describe('Security scope bitmap access (integration)', function () {
     return result.rows[0].holds;
   }
 
-  /** How many of the features are anchors of the scope. */
-  async function anchorCount(scopeId: string, featureIds: number[]): Promise<number> {
-    const result = await connection.sql(SQL`
-      SELECT count(*)::integer AS count
-      FROM security_scope_anchor
-      WHERE security_scope_id = ${scopeId}
-        AND anchor_submission_feature_id = ANY(${featureIds}::integer[]);
-    `);
-    return result.rows[0].count;
-  }
-
   // ── Read helpers ─────────────────────────────────────────────────────────────────────────────────────
 
   function securityContext(caller: Caller): SearchFeatureSecurityContext {
@@ -448,7 +433,7 @@ describe('Security scope bitmap access (integration)', function () {
 
   // ── AC1 ──────────────────────────────────────────────────────────────────────────────────────────────
 
-  it('AC1: access follows the bitmap, not the anchors', async () => {
+  it('AC1: access follows the stored bitmap after its URN build', async () => {
     const { submissionId, featureA, featureB, expression, userId, scopeId } = await seedGrantedPair();
 
     const countsBefore = await readCounts(submissionId, expression, userId);
@@ -460,9 +445,8 @@ describe('Security scope bitmap access (integration)', function () {
       expression: 4
     });
 
-    // Take B out of the bitmap. Its anchor row stays, so the anchors still grant it.
+    // Take B out of the bitmap. The scope's URN still matches B.
     await takeOutOfBitmap(scopeId, featureB);
-    expect(await anchorCount(scopeId, [featureA, featureB]), 'the anchor rows are untouched').to.equal(2);
 
     const searchAfter = await searchIds(submissionId, userId);
     const countsAfter = await readCounts(submissionId, expression, userId);
@@ -512,7 +496,7 @@ describe('Security scope bitmap access (integration)', function () {
 
   // ── AC4 ──────────────────────────────────────────────────────────────────────────────────────────────
 
-  it('AC4: same results as the anchors with 1,000 scopes', async function () {
+  it('AC4: grants exactly the features of 1,000 scopes', async function () {
     this.timeout(120000);
 
     const GRANTED = 1000;
@@ -567,49 +551,9 @@ describe('Security scope bitmap access (integration)', function () {
     `);
     expect(heldScopes.rows[0].count, 'fixture: the team holds 1,000 scopes').to.equal(GRANTED);
 
-    // The expected visible set, from the stored anchors: unsecured current features, plus current features
-    // with a self-loop that have a closure ancestor in security_scope_anchor for a scope the team holds.
-    // The fixture is flat (no parents), so a feature is unsecured when it carries no live security row itself.
-    const expectedResult = await connection.sql(SQL`
-      SELECT sf.submission_feature_id
-      FROM submission_feature sf
-      WHERE sf.submission_id = ${submissionId}
-        AND sf.record_effective_date <= now()
-        AND sf.record_end_date IS NULL
-        AND sf.successor_submission_feature_id IS NULL
-        AND (
-          NOT EXISTS (
-            SELECT 1
-            FROM submission_feature_security sfs
-            WHERE sfs.submission_feature_id = sf.submission_feature_id
-              AND sfs.record_end_date IS NULL
-          )
-          OR (
-            EXISTS (
-              SELECT 1
-              FROM submission_feature_closure self
-              WHERE self.source_submission_feature_id = sf.submission_feature_id
-                AND self.target_submission_feature_id = sf.submission_feature_id
-            )
-            AND EXISTS (
-              SELECT 1
-              FROM submission_feature_closure c
-              JOIN security_scope_anchor a ON a.anchor_submission_feature_id = c.target_submission_feature_id
-              JOIN team_security_scope tss ON tss.security_scope_id = a.security_scope_id
-              WHERE c.source_submission_feature_id = sf.submission_feature_id
-                AND c.is_ancestor = true
-                AND tss.team_id = ${teamId}
-            )
-          )
-        );
-    `);
-    const expectedIds: number[] = expectedResult.rows.map(
-      (row: { submission_feature_id: number }) => row.submission_feature_id
-    );
-    expect(expectedIds, 'fixture: the anchors grant the 1,000 named features plus the 20 unsecured').to.have.members([
-      ...grantedIds,
-      ...unsecuredIds
-    ]);
+    // The expected visible set: the fixture is flat, with one feature-id URN per scope, so the team is granted
+    // exactly the 1,000 named features, and every caller sees the 20 unsecured ones.
+    const expectedIds = [...grantedIds, ...unsecuredIds];
 
     // Search, paged to the end.
     const returnedIds: number[] = [];
@@ -635,7 +579,7 @@ describe('Security scope bitmap access (integration)', function () {
       };
     }
 
-    expect(returnedIds, 'search returns exactly the set the anchors grant').to.have.members(expectedIds);
+    expect(returnedIds, 'search returns exactly the granted and unsecured features').to.have.members(expectedIds);
     expect(returnedIds.length, 'search returns no feature twice').to.equal(expectedIds.length);
 
     expect(await readCounts(submissionId, expression, userId), 'both counts equal the expected set size').to.deep.equal(
@@ -788,7 +732,7 @@ describe('Security scope bitmap access (integration)', function () {
   // ── AC9 ──────────────────────────────────────────────────────────────────────────────────────────────
 
   it('AC9: a granted id without a self-loop grants nothing', async () => {
-    // One current survey, secured directly, with no parent: it has no secured ancestor and is its own anchor.
+    // One current survey, secured directly, with no parent, so the scope's bitmap grants it.
     const submissionId = await createTestSubmission(connection);
     const uploadId = await createTestUpload(connection, submissionId);
     const featureId = await insertFeatureRow({
@@ -813,7 +757,6 @@ describe('Security scope bitmap access (integration)', function () {
       `Bitmap Self Loop Team ${randomUUID()}`
     );
     expect(await bitmapHolds(scopeId, featureId), 'fixture: the bitmap holds the feature').to.be.true;
-    expect(await anchorCount(scopeId, [featureId]), 'fixture: the feature is its own anchor').to.equal(1);
 
     const summaryRepo = new SearchRepository(connection);
 
@@ -844,11 +787,10 @@ describe('Security scope bitmap access (integration)', function () {
   it('AC10: a NULL bitmap grants nothing', async () => {
     const { submissionId, unsecuredIds, featureA, featureB, expression, userId, scopeId } = await seedGrantedPair();
 
-    // The bitmap was never built; the anchors stay in place.
+    // The bitmap was never built, while the scope's URN still matches A and B.
     await connection.sql(SQL`
       UPDATE security_scope SET feature_ids = NULL WHERE security_scope_id = ${scopeId};
     `);
-    expect(await anchorCount(scopeId, [featureA, featureB]), 'the anchor rows are untouched').to.equal(2);
 
     // Every call resolves without error (a rejection fails the test here).
     const returned = await searchIds(submissionId, userId);

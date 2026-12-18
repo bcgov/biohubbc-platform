@@ -93,10 +93,6 @@ app:
     mediaBatchBytes: null # INGESTION_MEDIA_BATCH_BYTES: max buffered media bytes before flush (optional, omitted when unset)
     mediaBatchFiles: null # INGESTION_MEDIA_BATCH_FILES: max buffered media files before flush (optional, omitted when unset)
 
-  # Security scope anchor maintenance
-  security:
-    scopeAnchorBatchSize: "5000" # SECURITY_SCOPE_ANCHOR_BATCH_SIZE: anchor rows per keyset page
-
   # Upload pipeline — archive ingest controls (queue-consumed)
   uploadIngestion:
     featureBatchMaxBytes: "52428800" # UPLOAD_FEATURE_BATCH_MAX_BYTES: heap bound for feature batch buffering

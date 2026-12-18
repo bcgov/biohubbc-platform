@@ -5,6 +5,9 @@
 // The proof is by mutation: render a tile under context A, change the underlying data, and observe
 // that context A still gets the stale cached bytes (caching is real) while context B — same tile,
 // different context — gets a fresh render reflecting the change (the context partitions the cache).
+// A second case proves the reverse for a refusal: a context whose feature set has aged out gets a
+// server error, and once the set is rebuilt on the same context the next request renders the tile,
+// so the refusal was never cached under that context's key.
 //
 // Unlike the other suites, this one talks to the REAL Martin server over HTTP, and Martin renders
 // through its own database session — so fixtures must be COMMITTED, and are torn down explicitly.
@@ -17,6 +20,7 @@ import { expect } from 'chai';
 import SQL from 'sql-template-strings';
 import { z } from 'zod';
 import { defaultPoolConfig, getAPIUserDBConnection, IDBConnection, initDBPool } from '../../database/db';
+import { getFeatureIdsMaxAgeSeconds } from '../helpers/test-martin-context-helpers';
 import { createTestFeature, createTestSubmission } from '../helpers/test-submission-helpers';
 
 const FEATURE_TYPE = 'species_observation';
@@ -103,12 +107,19 @@ describe('Martin tile cache keying (integration)', function () {
 
       await connection.commit();
     } finally {
-      connection.release();
+      await connection.release();
     }
   });
 
-  /** Create and COMMIT a browse-all anonymous context, so Martin's session can resolve it. */
-  const createCommittedContext = async (): Promise<string> => {
+  /**
+   * Create a browse-all anonymous context whose feature set holds the given features, for the caller to COMMIT so
+   * Martin's session can resolve it.
+   *
+   * @param {number[]} featureIds - The context's feature set.
+   * @param {number} [featureSetAgeSeconds=0] - How long ago the feature set was built.
+   * @return {*}  {Promise<string>}
+   */
+  const createCommittedContext = async (featureIds: number[], featureSetAgeSeconds = 0): Promise<string> => {
     const featureType = await connection.sql(
       SQL`SELECT feature_type_id FROM feature_type WHERE name = ${FEATURE_TYPE};`,
       z.object({ feature_type_id: z.number() })
@@ -117,12 +128,15 @@ describe('Martin tile cache keying (integration)', function () {
     const result = await connection.sql(
       SQL`
         INSERT INTO martin_context (
-          context_hash, expression_id, feature_type_id, system_user_id, record_end_date, create_user
+          context_hash, expression_id, feature_type_id, system_user_id, feature_ids, feature_ids_built_at,
+          record_end_date, create_user
         ) VALUES (
           'martin-cache-integration',
           NULL,
           ${featureType.rows[0].feature_type_id},
           NULL,
+          public.rb_build(${featureIds}::integer[]),
+          now() - make_interval(secs => ${featureSetAgeSeconds}),
           now() + make_interval(secs => 600),
           ${connection.systemUserId()}
         )
@@ -137,18 +151,12 @@ describe('Martin tile cache keying (integration)', function () {
     return contextId;
   };
 
-  /** Fetch a tile straight from Martin (bypassing the gateway), returning status and body bytes. */
-  const fetchTile = async (contextId: string): Promise<{ status: number; bytes: Buffer }> => {
-    const response = await fetch(
-      `${MARTIN_URL}/search/${ZOOM}/${tileX}/${tileY}?context=${encodeURIComponent(contextId)}`,
-      { headers: { 'accept-encoding': 'identity' } }
-    );
-
-    return { status: response.status, bytes: Buffer.from(await response.arrayBuffer()) };
-  };
-
-  it('includes the context parameter in the tile cache key', async () => {
-    // COMMITTED fixture: a feature with a point in the test tile, visible to anonymous callers.
+  /**
+   * Create a feature with a point in the test tile and its closure self-loop, for the caller to COMMIT.
+   *
+   * @return {*}  {Promise<number>}
+   */
+  const createTileFeature = async (): Promise<number> => {
     submissionId = await createTestSubmission(connection);
     featureId = await createTestFeature(connection, submissionId, FEATURE_TYPE, { name: 'martin cache test' });
 
@@ -182,8 +190,24 @@ describe('Martin tile cache keying (integration)', function () {
       VALUES (${featureId}, ${featureId}, true) ON CONFLICT DO NOTHING;
     `);
 
-    const contextA = await createCommittedContext();
-    const contextB = await createCommittedContext();
+    return featureId;
+  };
+
+  /** Fetch a tile straight from Martin (bypassing the gateway), returning status and body bytes. */
+  const fetchTile = async (contextId: string): Promise<{ status: number; bytes: Buffer }> => {
+    const response = await fetch(
+      `${MARTIN_URL}/search/${ZOOM}/${tileX}/${tileY}?context=${encodeURIComponent(contextId)}`,
+      { headers: { 'accept-encoding': 'identity' } }
+    );
+
+    return { status: response.status, bytes: Buffer.from(await response.arrayBuffer()) };
+  };
+
+  it('includes the context parameter in the tile cache key', async () => {
+    const tileFeatureId = await createTileFeature();
+
+    const contextA = await createCommittedContext([tileFeatureId]);
+    const contextB = await createCommittedContext([tileFeatureId]);
 
     await connection.commit();
 
@@ -210,5 +234,26 @@ describe('Martin tile cache keying (integration)', function () {
     // cache ignored the context parameter, B would receive A's stale 200 here.
     const fresh = await fetchTile(contextB);
     expect(fresh.status, 'a different context must miss the cache and see the mutation').to.equal(204);
+  });
+
+  it('does not cache a tile refused for an aged-out feature set', async () => {
+    const tileFeatureId = await createTileFeature();
+    const contextId = await createCommittedContext([tileFeatureId], (await getFeatureIdsMaxAgeSeconds(connection)) + 1);
+
+    await connection.commit();
+
+    // Martin answers the tile function's exception with a server error; the gateway turns any such status into a 502.
+    const refused = await fetchTile(contextId);
+    expect(refused.status, 'an aged-out feature set is refused').to.be.at.least(500);
+
+    // The re-mint rebuilds the set on the same context, so the cache key is unchanged.
+    await connection.sql(SQL`
+      UPDATE martin_context SET feature_ids_built_at = now() WHERE martin_context_id = ${contextId};
+    `);
+    await connection.commit();
+
+    const rendered = await fetchTile(contextId);
+    expect(rendered.status, 'the refusal must not be served from cache once the set is rebuilt').to.equal(200);
+    expect(rendered.bytes.length).to.be.greaterThan(0);
   });
 });

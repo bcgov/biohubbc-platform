@@ -1480,7 +1480,7 @@ describe('Download Parquet pipeline (integration)', function () {
       //
       // The closure rebuild is load-bearing here too: it makes isEffectivelySecured recognise
       // securedId as secured (Branch 1 fails), so visibility now hinges on the scope grant (Branch 2's
-      // closure-anchor probe). WITHOUT the rebuild this test would pass spuriously — an empty closure
+      // scope bitmap check). WITHOUT the rebuild this test would pass spuriously — an empty closure
       // reads securedId as unsecured, so it would be "visible" regardless of any grant.
       const submissionId = await createTestSubmission(connection);
       const uploadId = await createTestUpload(connection, submissionId);
