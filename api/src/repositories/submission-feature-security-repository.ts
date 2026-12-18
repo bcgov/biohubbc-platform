@@ -596,17 +596,20 @@ export class SubmissionFeatureSecurityRepository extends BaseRepository {
    *
    * A recompute of one upload looks nothing up while none of the upload's features has been published, as during most
    * of a security review: the closure holds published features only, so the coverage is empty. This asks the features
-   * and not the upload's decision, because an upload that is still `pending` can hold published features. It is asked
-   * in this statement, so after the caller took the coverage lock. Asked before it, the upload could be published and
-   * its closure rebuilt while the caller waited, and the empty coverage stored here would leave secured features out.
+   * and not the upload's decision, because an upload that is still `pending` can hold published features: approval
+   * publishes and records `approved` together, but nothing in the schema ties the two. Seeded uploads are published and
+   * left `pending`, and so was any upload without an approved review row when `decision` was added (20260910120000).
+   * It is asked in this statement, so after the caller took the coverage lock. Asked before it, the upload could be
+   * published and its closure rebuilt while the caller waited, and the empty coverage stored here would leave secured
+   * features out.
    *
    * The caller holds the coverage lock ({@link lockSecurityCoverage}) and has finished its own writes.
    *
-   * A row another writer holds is skipped: that writer recomputes it after its own write. Waiting for it could
-   * deadlock, because this also updates rows the caller did not write when their stored coverage is out of date
-   * (approval deleted the closure and the closure job has not rebuilt it yet), and two writers could then each
-   * wait for a row the other holds. The closure job holds the coverage lock exclusively, so no writer is
-   * beside it and it skips no row.
+   * A row another writer holds is waited for, never skipped, so no row in scope is left for someone else to
+   * recompute. Two writers changing the same rule of one upload at once can then each wait for a row the other
+   * holds: the database ends the deadlock by failing one of them, which a request reports as a conflict (409) the
+   * caller can retry and a job retries. The closure job holds the coverage lock exclusively, so no writer is
+   * beside it and it waits for none.
    *
    * Updating no row is a normal result: a row whose coverage is already right is not rewritten, because the
    * audit trigger stamps every row that is.
@@ -685,9 +688,9 @@ export class SubmissionFeatureSecurityRepository extends BaseRepository {
     }
 
     sqlStatement.append(SQL`
-        -- SKIP LOCKED: waiting for a row another writer holds could deadlock, and that writer recomputes it.
+        -- Waits for a row another writer holds: skipping it would rely on that writer recomputing it.
         -- A row changed and committed since this statement began is recomputed from its latest version.
-        FOR NO KEY UPDATE OF r SKIP LOCKED
+        FOR NO KEY UPDATE OF r
       )
       UPDATE submission_upload_security_assignment t
       SET coverage_feature_ids = fresh.coverage_feature_ids

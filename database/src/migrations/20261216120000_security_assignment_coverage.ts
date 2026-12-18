@@ -52,8 +52,8 @@ export async function up(knex: Knex): Promise<void> {
     --
     -- A repair must first run LOCK TABLE submission_upload_security_assignment IN EXCLUSIVE MODE
     -- in the same transaction, with the search path set as above. Here the ALTER TABLE holds the
-    -- table. Without a table lock, a closure rebuild running beside the repair skips the rows the
-    -- repair is writing, and they keep coverage computed from the old closure.
+    -- table. Without a table lock, a repair that waits for rows a closure rebuild is writing then
+    -- overwrites them with coverage it computed from the old closure.
     ----------------------------------------------------------------------------------------
 
     -- BACKFILL:BEGIN

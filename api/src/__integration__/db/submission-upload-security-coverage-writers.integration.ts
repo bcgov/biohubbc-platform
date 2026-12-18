@@ -14,6 +14,8 @@
 
 import { expect } from 'chai';
 import { randomUUID } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 import sinon from 'sinon';
 import SQL from 'sql-template-strings';
 import { defaultPoolConfig, getAPIUserDBConnection, IDBConnection, initDBPool } from '../../database/db';
@@ -32,6 +34,48 @@ import {
 } from '../helpers/test-feature-property-helpers';
 import { getSecurityCoverageRows } from '../helpers/test-security-assignment-helpers';
 import { createTestSubmission } from '../helpers/test-submission-helpers';
+
+/**
+ * Every method in api/src whose SQL writes security assignments (`submission_feature_security` or
+ * `submission_upload_security_assignment`), as `<file>: <method>`.
+ *
+ * A new entry is a new writer. Its caller must take the submission's coverage lock before the first assignment
+ * write and recompute the coverage it changes, as the methods of `SubmissionFeatureSecurityService` do: a writer
+ * without the lock can store coverage computed from a closure the closure job has since rebuilt, which leaves
+ * secured features out. Give it a test here before listing it.
+ */
+const ASSIGNMENT_WRITER_METHODS = [
+  'repositories/submission-feature-security-repository.ts: copySubmissionFeatureSecurityToSuccessors',
+  'repositories/submission-feature-security-repository.ts: deleteEmptySubmissionUploadSecurityAssignments',
+  'repositories/submission-feature-security-repository.ts: deleteSubmissionFeatureSecurity',
+  'repositories/submission-feature-security-repository.ts: deleteSubmissionFeatureSecurityRules',
+  'repositories/submission-feature-security-repository.ts: insertScreenedSubmissionFeatureSecurity',
+  'repositories/submission-feature-security-repository.ts: insertSubmissionFeatureSecurity',
+  'repositories/submission-feature-security-repository.ts: updateSecurityCoverage'
+];
+
+/**
+ * Every production call of a method with one of those names, as `<file>: <receiver>.<method>`. The service's methods
+ * share the repository's names, so its callers are listed too.
+ *
+ * The repository is called only by `SubmissionFeatureSecurityService`, which takes the coverage lock first. A new
+ * entry on the repository is a writer that may skip the lock: route it through the service, or take the lock before
+ * its first write, then list it.
+ */
+const ASSIGNMENT_WRITER_CALLS = [
+  'queue/jobs/reconcile-submission-features-job.ts: submissionFeatureSecurityService.copySubmissionFeatureSecurityToSuccessors',
+  'services/submission-feature-security-service.ts: submissionFeatureSecurityRepository.copySubmissionFeatureSecurityToSuccessors',
+  'services/submission-feature-security-service.ts: submissionFeatureSecurityRepository.deleteEmptySubmissionUploadSecurityAssignments',
+  'services/submission-feature-security-service.ts: submissionFeatureSecurityRepository.deleteSubmissionFeatureSecurity',
+  'services/submission-feature-security-service.ts: submissionFeatureSecurityRepository.deleteSubmissionFeatureSecurityRules',
+  'services/submission-feature-security-service.ts: submissionFeatureSecurityRepository.insertScreenedSubmissionFeatureSecurity',
+  'services/submission-feature-security-service.ts: submissionFeatureSecurityRepository.insertSubmissionFeatureSecurity',
+  'services/submission-feature-security-service.ts: submissionFeatureSecurityRepository.updateSecurityCoverage',
+  'services/submission-upload-security-service.ts: submissionFeatureSecurityService.insertScreenedSubmissionFeatureSecurity',
+  'services/upload/submission-upload-review-security-service.ts: submissionFeatureSecurityService.deleteSubmissionFeatureSecurity',
+  'services/upload/submission-upload-review-security-service.ts: submissionFeatureSecurityService.deleteSubmissionFeatureSecurityRules',
+  'services/upload/submission-upload-review-security-service.ts: submissionFeatureSecurityService.insertSubmissionFeatureSecurity'
+];
 
 /** Feature ids held by each assignment row, keyed `<upload>:<rule>` with the fixture's names for both. */
 type IdsByRow = Record<string, number[]>;
@@ -565,6 +609,67 @@ describe('Submission upload security coverage kept by the assignment writers (in
       await removeRule(ruleOneId, [grandparentId]);
 
       await expectCoverage({ 'early:rule1': ids(otherId, otherChildId) }, 'removing the rule from the grandparent');
+    });
+  });
+
+  describe('Every assignment writer is known', () => {
+    /** Every non-test `.ts` file under api/src, as a path relative to it, with its lines. */
+    function sourceLines(): { file: string; lines: string[] }[] {
+      const root = path.resolve(__dirname, '../..');
+
+      return readdirSync(root, { recursive: true, encoding: 'utf8' })
+        .filter((file) => file.endsWith('.ts') && !file.endsWith('.test.ts') && !file.includes('__integration__'))
+        .map((file) => ({
+          file: file.split(path.sep).join('/'),
+          lines: readFileSync(path.resolve(root, file), 'utf8').split('\n')
+        }));
+    }
+
+    /** `<file>: <method>` for every class method whose body holds SQL that writes an assignment table. */
+    function assignmentWriterMethods(): string[] {
+      const writes =
+        /\b(INSERT INTO|UPDATE|DELETE FROM) (submission_feature_security|submission_upload_security_assignment)\b/;
+      const methodStart = /^ {2}(?:(?:private|protected|public|static|async) )*(\w+)\(/;
+      const found = new Set<string>();
+
+      for (const { file, lines } of sourceLines()) {
+        let method = '(no method)';
+        for (const line of lines) {
+          method = methodStart.exec(line)?.[1] ?? method;
+          if (writes.test(line)) {
+            found.add(`${file}: ${method}`);
+          }
+        }
+      }
+
+      return [...found].sort();
+    }
+
+    it('every method that writes security assignments is listed', () => {
+      expect(
+        assignmentWriterMethods(),
+        'a new method writes security assignments: its caller takes the coverage lock first and recomputes coverage'
+      ).to.eql([...ASSIGNMENT_WRITER_METHODS].sort());
+    });
+
+    it('every production call of a method that writes security assignments is listed', () => {
+      const names = ASSIGNMENT_WRITER_METHODS.map((entry) => entry.split(': ')[1]);
+      const call = new RegExp(`(\\w+)\\.(${names.join('|')})\\(`);
+      const found = new Set<string>();
+
+      for (const { file, lines } of sourceLines()) {
+        for (const line of lines) {
+          const match = /^\s*(\*|\/\/)/.test(line) ? null : call.exec(line);
+          if (match) {
+            found.add(`${file}: ${match[1]}.${match[2]}`);
+          }
+        }
+      }
+
+      expect(
+        [...found].sort(),
+        'a new call writes security assignments: it goes through SubmissionFeatureSecurityService or takes the coverage lock first'
+      ).to.eql([...ASSIGNMENT_WRITER_CALLS].sort());
     });
   });
 });

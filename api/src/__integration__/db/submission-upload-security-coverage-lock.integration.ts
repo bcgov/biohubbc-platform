@@ -3,8 +3,9 @@
 //
 // - Two writers: a recompute also covers the rule's rows from other reviews, which its writer did not change.
 //   When their stored coverage is out of date, as it is between an approval deleting the closure and the
-//   rebuild, both writers want to update both rows while each holds one of them. Neither may fail, and every
-//   row must end up with fresh coverage.
+//   rebuild, both writers want to update both rows while each holds one of them. Each waits for the other, so
+//   the database fails one, which is refused with a 409. The other commits, and every row must end up with
+//   fresh coverage.
 // - A writer and the closure job: each computes coverage from what the other writes, so whichever gets the
 //   submission's coverage lock second must see the other's work. A request does not wait for it for long.
 // - A writer, the closure job and reconciliation together must not deadlock.
@@ -483,7 +484,7 @@ describe('Submission upload security coverage locks (integration)', function () 
     );
   }
 
-  it('two resets of features under one rule from different reviews both commit, and every row has fresh coverage', async () => {
+  it('of two resets of features under one rule from different reviews, one commits and one is refused with a 409, and every row has fresh coverage', async () => {
     const [first, second] = assignments;
     const rule = first.securityRuleId;
     await moveAssignmentToAnotherReview(second, rule);
@@ -494,16 +495,16 @@ describe('Submission upload security coverage locks (integration)', function () 
     holdRecomputesUntilAllWritersArrive(2);
 
     // Each reset changes its own review's row, then recomputes both rows of the rule. It leaves its row one
-    // feature, so both rows remain.
+    // feature, so both rows remain. Each waits for the row the other changed, so the database fails one of them.
     const results = await Promise.allSettled([
       resetAndCommit([first.featureIds[0]]),
       resetAndCommit([second.featureIds[0]])
     ]);
 
     expect(
-      results.map((result) => (result.status === 'rejected' ? String(result.reason) : 'committed')),
+      results.map((result) => (result.status === 'rejected' ? String(result.reason) : 'committed')).sort(),
       'outcome of each reset'
-    ).to.eql(['committed', 'committed']);
+    ).to.eql(['Conflict: Another change to the same data is in progress. Try again in a moment.', 'committed']);
     expect(await readCommittedCoverage(), 'coverage after both resets').to.eql([
       { rule, stored: [], fresh: [] },
       { rule, stored: [], fresh: [] }
