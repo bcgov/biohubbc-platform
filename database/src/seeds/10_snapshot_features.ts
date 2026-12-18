@@ -67,6 +67,33 @@ const BUILD_SECURITY_ASSIGNMENT_BITMAPS_SQL = `
       ELSE GREATEST(t.record_end_date, EXCLUDED.record_end_date)
     END`;
 
+/**
+ * One statement that builds the security coverage of every assignment row: its assigned features plus their current
+ * descendants (see buildSecurityAssignmentCoverage). It is the statement the migration
+ * `20261216120000_security_assignment_coverage` runs for each submission, here for all of them at once. The seed keeps
+ * its own copy for the reason given above.
+ */
+const BUILD_SECURITY_ASSIGNMENT_COVERAGE_SQL = `
+  WITH fresh AS MATERIALIZED (
+    SELECT
+      r.submission_upload_security_assignment_id,
+      r.assigned_feature_ids,
+      rb_runoptimize(COALESCE((
+        SELECT rb_build_agg(c.source_submission_feature_id)
+        FROM rb_iterate(r.assigned_feature_ids) AS assigned(submission_feature_id)
+        JOIN submission_feature_closure c
+          ON c.target_submission_feature_id = assigned.submission_feature_id
+         AND c.is_ancestor = true
+      ), rb_build('{}'::integer[]))) AS coverage_feature_ids
+    FROM submission_upload_security_assignment r
+  )
+  UPDATE submission_upload_security_assignment t
+  SET coverage_feature_ids = fresh.coverage_feature_ids
+  FROM fresh
+  WHERE t.submission_upload_security_assignment_id = fresh.submission_upload_security_assignment_id
+    AND t.coverage_feature_ids IS DISTINCT FROM fresh.coverage_feature_ids
+    AND t.assigned_feature_ids = fresh.assigned_feature_ids`;
+
 // The fixture types mirror `api/src/seed-data-generator/dump.ts`. They are re-declared here rather than
 // imported because the `database` seed package cannot import `api`; the committed JSON is the contract
 // between the two packages.
@@ -221,6 +248,7 @@ export async function seed(knex: Knex): Promise<void> {
       await insertArtifactLinks(trx, fixture, idMap, chain, context);
       await insertSecurity(trx, fixture, idMap, context);
       await buildSecurityAssignmentBitmaps(trx);
+      await buildSecurityAssignmentCoverage(trx);
 
       await assertReplayedCounts(trx, fixture, chain.submissionId);
     });
@@ -795,6 +823,21 @@ async function insertSecurity(
  */
 async function buildSecurityAssignmentBitmaps(knex: Knex): Promise<void> {
   await knex.raw(BUILD_SECURITY_ASSIGNMENT_BITMAPS_SQL);
+}
+
+/**
+ * Build `submission_upload_security_assignment.coverage_feature_ids` from the bitmaps just built and the closure
+ * inserted before them.
+ *
+ * Seeding writes the assigned sets and the closure without the api, and the migration that added the column
+ * backfilled it before any seed ran, so without this step a freshly seeded database has assignment rows with
+ * NULL coverage.
+ *
+ * The statement computes every assignment row, not only this fixture's, and writes only the rows whose coverage
+ * differs.
+ */
+async function buildSecurityAssignmentCoverage(knex: Knex): Promise<void> {
+  await knex.raw(BUILD_SECURITY_ASSIGNMENT_COVERAGE_SQL);
 }
 
 /**

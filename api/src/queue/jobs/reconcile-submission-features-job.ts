@@ -54,7 +54,10 @@ export const reconcileSubmissionFeaturesJobHandler: PgBoss.WorkHandler<IReconcil
           submissionUploadId
         );
         const submissionFeatureSecurityService = new SubmissionFeatureSecurityService(connection);
-        await submissionFeatureSecurityService.copySubmissionFeatureSecurityToSuccessors(submissionUploadId);
+        await submissionFeatureSecurityService.copySubmissionFeatureSecurityToSuccessors(
+          upload.submission_id,
+          submissionUploadId
+        );
         if (predecessorSubmissionUploadId) {
           await submissionUploadReconciliationService.endPendingSubmissionFeatures(predecessorSubmissionUploadId);
         }

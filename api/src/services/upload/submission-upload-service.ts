@@ -455,6 +455,7 @@ export class SubmissionUploadService extends DBService {
    * @param {number} requestorSystemUserId Authenticated user who initiated the upload
    * @param {number[]} [submitterSystemUserIds] Additional members of the upload's team
    * @returns {Promise<{ submission_upload_id: string }>} Newly created submission upload ID.
+   * @throws {ApiConflictError} When a lock is not granted within `SUBMISSION_UPLOAD_LOCK_TIMEOUT`.
    * @memberof SubmissionUploadService
    */
   async insertSubmissionUpload(
@@ -471,6 +472,9 @@ export class SubmissionUploadService extends DBService {
 
     // Match approval's row-lock-before-submission-lock order. The insert then atomically links the
     // latest upload as its predecessor; the advisory lock also serializes concurrent first uploads.
+    // The closure job holds the submission lock while it waits for screening. Without a limit, this request would hold
+    // every upload row for as long, and decisions on those uploads would wait behind it.
+    await this.submissionUploadRepository.setSubmissionUploadLockTimeout();
     await this.submissionUploadRepository.lockSubmissionUploadsForSubmissionId(submissionUpload.submission_id);
     await this.submissionService.lockSubmissionFeatureStateForSubmissionId(submissionUpload.submission_id);
 
@@ -756,12 +760,14 @@ export class SubmissionUploadService extends DBService {
    * @param {UpdateSubmissionUploadDecision} data Requested decision.
    * @returns {Promise<SubmissionUploadDecisionResult>} Persisted decision; `approving` while an approval is queued.
    * @throws {HTTP409} When a non-approval decision is requested while an approval is being applied.
+   * @throws {ApiConflictError} When a lock is not granted within `SUBMISSION_UPLOAD_LOCK_TIMEOUT`.
    * @memberof SubmissionUploadService
    */
   async updateSubmissionUploadDecision(
     submissionUploadId: string,
     data: UpdateSubmissionUploadDecision
   ): Promise<SubmissionUploadDecisionResult> {
+    await this.submissionUploadRepository.setSubmissionUploadLockTimeout();
     const upload = await this.getSubmissionUploadWithLock(submissionUploadId);
 
     if (data.decision === 'approved') {
@@ -878,6 +884,7 @@ export class SubmissionUploadService extends DBService {
    * @throws {ApiNotFoundError} When the upload does not belong to the submission.
    * @throws {HTTP409} When the upload is approved, decided, superseded, or not in a re-indexable status.
    * @throws {HTTP400} When the requested blueprint cannot be used.
+   * @throws {ApiConflictError} When a lock is not granted within `SUBMISSION_UPLOAD_LOCK_TIMEOUT`.
    * @memberof SubmissionUploadService
    */
   async reindexSubmissionUpload(scope: SubmissionUploadScope, blueprintId: number): Promise<void> {
@@ -889,6 +896,7 @@ export class SubmissionUploadService extends DBService {
     );
     this.assertSubmissionUploadStatusCanBeReindexed(upload);
 
+    await this.submissionUploadRepository.setSubmissionUploadLockTimeout();
     const lockedUpload = await this.assertSubmissionUploadCanBeChanged(submissionUploadId);
     await this.assertSubmissionUploadCanBeReindexed(scope, lockedUpload);
 
@@ -1167,11 +1175,13 @@ export class SubmissionUploadService extends DBService {
    * @param {string} submissionUploadId Submission upload UUID from the request path.
    * @returns {Promise<void>} Resolves after the upload and its dedicated team are retired.
    * @throws {HTTP409} If the upload has already been reviewed.
+   * @throws {ApiConflictError} When a lock is not granted within `SUBMISSION_UPLOAD_LOCK_TIMEOUT`.
    * @memberof SubmissionUploadService
    */
   async deleteSubmissionUpload(submissionUuid: string, submissionUploadId: string): Promise<void> {
     await this.getSubmissionUploadBySubmissionUuid(submissionUuid, submissionUploadId);
     await this.submissionService.assertSubmissionContributorWriteAccess(submissionUuid);
+    await this.submissionUploadRepository.setSubmissionUploadLockTimeout();
     const lockedUpload = await this.assertSubmissionUploadCanBeChanged(submissionUploadId);
 
     if (lockedUpload.decision !== 'pending') {

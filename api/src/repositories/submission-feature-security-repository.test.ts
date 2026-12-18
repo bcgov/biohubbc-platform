@@ -3,9 +3,10 @@ import { describe } from 'mocha';
 import { QueryResult } from 'pg';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
-import { getMockDBConnection } from '../__mocks__/db';
+import { getMockDBConnection, mockQueryResult } from '../__mocks__/db';
 import { NormalizedExpressionTree } from '../models/expression-tree-internal';
 import { FEATURE_PROPERTY_TYPE } from '../models/feature-property';
+import { isSubmissionFeatureCurrent } from './sql-fragments';
 import { SubmissionFeatureSecurityRepository } from './submission-feature-security-repository';
 
 chai.use(sinonChai);
@@ -245,6 +246,8 @@ describe('SubmissionFeatureSecurityRepository', () => {
       const { sql, bindings } = knex.firstCall.args[0].toSQL().toNative();
       expectBitmapSubtractOfDeletedRows(sql);
       expect(sql).not.to.include('ANY(');
+      // The caller recomputes the coverage of the rules that lost a feature.
+      expect(sql).to.include('RETURNING t.security_rule_id');
       expect(bindings).to.eql([1, 'upload-id', 'upload-id']);
     });
   });
@@ -262,6 +265,100 @@ describe('SubmissionFeatureSecurityRepository', () => {
       expect(statement.text).to.include('DELETE FROM submission_upload_security_assignment');
       expect(statement.text).to.include('rb_is_empty(assigned_feature_ids)');
       expect(statement.values).to.eql(['upload-id']);
+    });
+  });
+
+  describe('lockSecurityCoverage', () => {
+    afterEach(() => sinon.restore());
+
+    for (const { mode, lockFunction } of [
+      { mode: 'shared', lockFunction: 'pg_advisory_xact_lock_shared(' },
+      { mode: 'exclusive', lockFunction: 'pg_advisory_xact_lock(' }
+    ] as const) {
+      it(`takes the submission's coverage lock in ${mode} mode`, async () => {
+        // Verifies: the mode selects the lock function, and both modes use one key
+
+        // Step 1: Create the repository with a mocked connection
+        const sql = sinon.stub().resolves(mockQueryResult([], 1));
+        const repository = new SubmissionFeatureSecurityRepository(getMockDBConnection({ sql }));
+
+        // Step 2: Take the lock
+        await repository.lockSecurityCoverage(7, mode);
+
+        // Step 3: Verify the statement and its key
+        expect(sql).to.have.been.calledOnce;
+        const statement = sql.firstCall.args[0];
+        expect(statement.text).to.include(lockFunction);
+        expect(statement.values).to.eql(['submission-security-coverage', 7, 5]);
+      });
+    }
+  });
+
+  describe('updateSecurityCoverage', () => {
+    afterEach(() => sinon.restore());
+
+    const uploadFilter = 'r.submission_upload_id = $';
+    const ruleFilter = 'r.security_rule_id = ANY($';
+
+    for (const { name, changed, filters, values } of [
+      { name: 'every row of the submission by default', changed: undefined, filters: [], values: [7, 7] },
+      {
+        name: "one upload's rows",
+        changed: { submissionUploadId: 'upload-id' },
+        filters: [uploadFilter],
+        values: ['upload-id', 'upload-id', 7, 'upload-id']
+      },
+      {
+        name: "one upload's rows of the given rules",
+        changed: { submissionUploadId: 'upload-id', securityRuleIds: [8, 9] },
+        filters: [uploadFilter, ruleFilter],
+        values: ['upload-id', 'upload-id', 7, 'upload-id', [8, 9]]
+      },
+      {
+        name: 'no row for an empty rule list, which is not the same as every rule',
+        changed: { submissionUploadId: 'upload-id', securityRuleIds: [] },
+        filters: [uploadFilter, ruleFilter],
+        values: ['upload-id', 'upload-id', 7, 'upload-id', []]
+      }
+    ]) {
+      it(`recomputes ${name}`, async () => {
+        // Verifies: `changed` limits which rows are recomputed
+
+        // Step 1: Create the repository with a mocked connection
+        const sql = sinon.stub().resolves(mockQueryResult([], 0));
+        const repository = new SubmissionFeatureSecurityRepository(getMockDBConnection({ sql }));
+
+        // Step 2: Recompute
+        await repository.updateSecurityCoverage(7, changed);
+
+        // Step 3: Verify the filters present in the one statement, and their values
+        expect(sql).to.have.been.calledOnce;
+        const statement = sql.firstCall.args[0];
+        expect([uploadFilter, ruleFilter].filter((filter) => statement.text.includes(filter))).to.eql(filters);
+        expect(statement.values).to.eql(values);
+      });
+    }
+
+    it("leaves out features that are no longer current only when it recomputes every row, by the closure's definition", async () => {
+      // Verifies: the whole-submission recompute does not look up replaced uploads' features, and a writer, which
+      // runs later than the rebuild and so at another now(), relies on the closure alone
+
+      // Step 1: Create the repository with a mocked connection
+      const sql = sinon.stub().resolves(mockQueryResult([], 0));
+      const repository = new SubmissionFeatureSecurityRepository(getMockDBConnection({ sql }));
+
+      // Step 2: Recompute the whole submission, then one upload
+      await repository.updateSecurityCoverage(7);
+      await repository.updateSecurityCoverage(7, { submissionUploadId: 'upload-id' });
+
+      // Step 3: Verify which statement filters, and how
+      const [wholeSubmission, oneUpload] = sql.args.map(([statement]) => statement.text);
+      expect(wholeSubmission).to.include(isSubmissionFeatureCurrent('sf'));
+      expect(wholeSubmission).to.include('rb_and(r.assigned_feature_ids, (SELECT feature_ids FROM current_features))');
+      expect(oneUpload).not.to.include('current_features');
+      // An upload with nothing published has no closure rows, so its features are not looked up.
+      expect(oneUpload).to.include('THEN r.assigned_feature_ids END');
+      expect(wholeSubmission).not.to.include('THEN r.assigned_feature_ids END');
     });
   });
 
