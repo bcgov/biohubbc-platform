@@ -50,6 +50,11 @@ import {
   submissionUploadSecurityFailedHandler,
   submissionUploadSecurityJobHandler
 } from './jobs/submission-upload-security-job';
+import {
+  IComputeSubmissionUploadValidationMetricJobData,
+  computeSubmissionUploadValidationMetricFailedHandler,
+  computeSubmissionUploadValidationMetricJobHandler
+} from './jobs/compute-submission-upload-validation-metric-job';
 import { getPgBoss } from './pg-boss-service';
 import { IProcessDownloadVersionExportJobData } from './publisher';
 
@@ -85,6 +90,8 @@ export interface WorkerDependencies {
   deleteExpiredMartinContextsFailedHandler: typeof deleteExpiredMartinContextsFailedHandler;
   submissionUploadSecurityJobHandler: typeof submissionUploadSecurityJobHandler;
   submissionUploadSecurityFailedHandler: typeof submissionUploadSecurityFailedHandler;
+  computeSubmissionUploadValidationMetricJobHandler: typeof computeSubmissionUploadValidationMetricJobHandler;
+  computeSubmissionUploadValidationMetricFailedHandler: typeof computeSubmissionUploadValidationMetricFailedHandler;
 }
 
 export const workerDependencies: WorkerDependencies = {
@@ -110,7 +117,9 @@ export const workerDependencies: WorkerDependencies = {
   deleteExpiredMartinContextsJobHandler,
   deleteExpiredMartinContextsFailedHandler,
   submissionUploadSecurityJobHandler,
-  submissionUploadSecurityFailedHandler
+  submissionUploadSecurityFailedHandler,
+  computeSubmissionUploadValidationMetricJobHandler,
+  computeSubmissionUploadValidationMetricFailedHandler
 };
 
 /**
@@ -146,6 +155,29 @@ export const registerWorkers = async (): Promise<void> => {
     retryDelay: 60,
     retryBackoff: true
   });
+
+  //create dead letter queue first (must exist before main queue references it)
+  await boss.createQueue(JobQueues.COMPUTE_SUBMISSION_UPLOAD_VALIDATION_METRIC_FAILED);
+
+  // Create main queue with dead letter queue and retry configuration
+  await boss.createQueue(JobQueues.COMPUTE_SUBMISSION_UPLOAD_VALIDATION_METRIC, {
+    deadLetter: JobQueues.COMPUTE_SUBMISSION_UPLOAD_VALIDATION_METRIC_FAILED,
+    retryLimit: 3,
+    retryDelay: 60,
+    retryBackoff: true
+  });
+
+  // Register compute submission upload validation metric job handler
+  await boss.work<IComputeSubmissionUploadValidationMetricJobData>(
+    JobQueues.COMPUTE_SUBMISSION_UPLOAD_VALIDATION_METRIC,
+    workerDependencies.computeSubmissionUploadValidationMetricJobHandler
+  )
+
+  // Register dead letter queue handler for failed compute submission upload validation metric jobs
+  await boss.work<IComputeSubmissionUploadValidationMetricJobData>(
+    JobQueues.COMPUTE_SUBMISSION_UPLOAD_VALIDATION_METRIC_FAILED,
+    workerDependencies.computeSubmissionUploadValidationMetricFailedHandler
+  )
 
   // Register process submission features job handler
   await boss.work<SubmissionUpload>(

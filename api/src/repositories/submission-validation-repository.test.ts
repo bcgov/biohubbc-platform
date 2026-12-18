@@ -207,7 +207,6 @@ describe('SubmissionValidationRepository', () => {
         'failed',
         { error: 'Something went wrong' }
       );
-
       expect(result).to.be.undefined;
     });
   });

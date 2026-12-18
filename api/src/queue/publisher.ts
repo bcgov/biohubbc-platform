@@ -14,6 +14,7 @@ import { IProcessDownloadJobData } from './jobs/process-download-job';
 import { IReconcileSubmissionFeaturesJobData } from './jobs/reconcile-submission-features-job';
 import { ISubmissionUploadSecurityJobData } from './jobs/submission-upload-security-job';
 import { getPgBoss } from './pg-boss-service';
+import { IComputeSubmissionUploadValidationMetricJobData } from './jobs/compute-submission-upload-validation-metric-job';
 
 const defaultLog = getLogger('queue/publisher');
 
@@ -848,6 +849,78 @@ export const publishSubmissionUploadSecurityJob = async (
       label: 'publishSubmissionUploadSecurityJob',
       message: 'Failed to publish job',
       submissionId: data.submissionId,
+      submissionUploadId: data.submissionUploadId,
+      error
+    });
+    throw error;
+  }
+};
+
+
+// compute validation metric job
+
+/**
+ * Publish a submission upload security (automatic screening) job to the queue.
+ *
+ * Queues screening for a submission upload once it has been indexed. Uses the caller's DB
+ * connection via pg-boss's `db` option so the job insert participates in the same transaction
+ * as the `indexed` transition — if the caller rolls back, the job is never visible.
+ *
+ * `singletonKey: screening-${submissionUploadId}` paired with `policy: 'short'` on the
+ * queue prevents two concurrent screening jobs for the same upload.
+ *
+ * @param {IDBConnection} connection Database connection for transactional job insert
+ * @param {IComputeSubmissionUploadValidationMetricJobData} data Job data containing submissionUploadId
+ * @param {IPublishOptions} [options={}] Job options
+ * @return {*}  {Promise<PublishJobResult>} Result indicating success or duplicate
+ * @throws Rethrows any error from pg-boss (`boss.createQueue` / `boss.send`) after logging it;
+ *         callers' surrounding transaction rolls back automatically.
+ */
+// adding publisher
+export const publishComputeSubmissionUploadValidationMetricJob = async (
+  // inputs
+  connection: IDBConnection,
+  data: IComputeSubmissionUploadValidationMetricJobData,
+  options: IPublishOptions = {}
+): Promise<PublishJobResult> => {
+  try {
+    const boss = publisherDependencies.getPgBoss(); // get pg-boss instance
+    const mergedOptions = { ...FEATURE_PIPELINE_STAGE_OPTIONS, ...options }; 
+
+    await boss.createQueue(JobQueues.COMPUTE_SUBMISSION_UPLOAD_VALIDATION_METRIC); 
+
+    const jobId = await boss.send(JobQueues.COMPUTE_SUBMISSION_UPLOAD_VALIDATION_METRIC, data, {
+      ...mergedOptions,
+      singletonKey: `validation-metric-${data.submissionUploadId}`, // prevents another active metrics job for the same upload
+      db: { executeSql: (text: string, values: any[]) => connection.query(text, values) }
+    }); 
+
+
+    // if pg-boss returns a job ID, function logs success and returns 
+    if(jobId){
+      defaultLog.info ({
+        label: 'publishComputeSubmissionUploadValidationMetricJob',
+        message: 'Validation metric job published',
+        jobId,
+        submissionUploadId: data.submissionUploadId
+      });
+
+      return {status: 'published', jobId};
+    }
+
+    // if returns no ID, 
+    defaultLog.warn({
+      label: 'publishComputeSubmissionUploadValidationMetricJob',
+      message: 'Job not published (duplicate or throttled)',
+      submissionUploadId: data.submissionUploadId
+    });
+
+    return { status: 'duplicate', message: 'Job already exists for this submission upload' };
+  }
+  catch (error) {
+    defaultLog.error({
+      label: 'publishComputeSubmissionUploadValidationMetricJob',
+      message: 'Failed to publish validation metric job',
       submissionUploadId: data.submissionUploadId,
       error
     });

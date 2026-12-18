@@ -106,7 +106,16 @@ export const JobQueues = {
    * Dead letter queue for failed submission-upload-security jobs.
    * Jobs are moved here after all retries are exhausted.
    */
-  SUBMISSION_UPLOAD_SECURITY_FAILED: 'submission-upload-security-failed'
+  SUBMISSION_UPLOAD_SECURITY_FAILED: 'submission-upload-security-failed',
+  /**
+   * Compute submission upload validation metric to validate properties 
+   */
+  COMPUTE_SUBMISSION_UPLOAD_VALIDATION_METRIC: 'compute-submission_upload-validation-metric',
+  /**
+   * Dead letter queue for failed compute-validation-metric jobs.
+   * Jobs are moved here after all retries are exhausted.
+   */
+  COMPUTE_SUBMISSION_UPLOAD_VALIDATION_METRIC_FAILED: 'compute-submission-upload-validation-metric-failed',
 } as const;
 
 export type JobQueueName = (typeof JobQueues)[keyof typeof JobQueues];

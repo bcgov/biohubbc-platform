@@ -8,15 +8,18 @@ import { SubmissionUploadService } from '../../services/upload/submission-upload
 import { getLogger } from '../../utils/logger';
 import { publishComputeSubmissionFeatureClosureJob, publishSubmissionUploadSecurityJob } from '../publisher';
 import { withConnection } from '../with-connection';
+import { publishComputeSubmissionUploadValidationMetricJob } from '../publisher';
 
 export interface IndexSubmissionFeaturesJobDependencies {
   publishComputeSubmissionFeatureClosureJob: typeof publishComputeSubmissionFeatureClosureJob;
   publishSubmissionUploadSecurityJob: typeof publishSubmissionUploadSecurityJob;
+  publishComputeSubmissionUploadValidationMetricJob: typeof publishComputeSubmissionUploadValidationMetricJob;
 }
 
 export const indexSubmissionFeaturesJobDependencies: IndexSubmissionFeaturesJobDependencies = {
   publishComputeSubmissionFeatureClosureJob,
-  publishSubmissionUploadSecurityJob
+  publishSubmissionUploadSecurityJob,
+  publishComputeSubmissionUploadValidationMetricJob
 };
 
 /**
@@ -166,6 +169,10 @@ async function finalizeIndexSubmissionFeaturesStage(
     submissionUploadId
   });
 
+  await indexSubmissionFeaturesJobDependencies.publishComputeSubmissionUploadValidationMetricJob (connection, {
+    submissionUploadId
+  });
+
   defaultLog.info({
     label: 'finalizeIndexSubmissionFeaturesStage',
     message: 'Index submission features job completed successfully',
@@ -228,7 +235,6 @@ export const indexSubmissionFeaturesJobHandler: PgBoss.WorkHandler<IIndexSubmiss
         jobId: job.id,
         submissionUploadId
       });
-
       try {
         await runIndexSubmissionFeaturesStage(submissionUploadId, job.id);
       } catch (error) {
