@@ -7,11 +7,6 @@ import {
   IApproveSubmissionUploadJobData
 } from './jobs/approve-submission-upload-job';
 import {
-  computeScopeAnchorsFailedHandler,
-  computeScopeAnchorsJobHandler,
-  IComputeScopeAnchorsJobData
-} from './jobs/compute-scope-anchors-job';
-import {
   computeScopeFeatureBitmapFailedHandler,
   computeScopeFeatureBitmapJobHandler,
   IComputeScopeFeatureBitmapJobData
@@ -95,8 +90,6 @@ export interface WorkerDependencies {
   processDownloadVersionExportFailedHandler: typeof processDownloadVersionExportFailedHandler;
   indexSubmissionFeaturesJobHandler: typeof indexSubmissionFeaturesJobHandler;
   indexSubmissionFeaturesFailedHandler: typeof indexSubmissionFeaturesFailedHandler;
-  computeScopeAnchorsJobHandler: typeof computeScopeAnchorsJobHandler;
-  computeScopeAnchorsFailedHandler: typeof computeScopeAnchorsFailedHandler;
   computeScopeFeatureBitmapJobHandler: typeof computeScopeFeatureBitmapJobHandler;
   computeScopeFeatureBitmapFailedHandler: typeof computeScopeFeatureBitmapFailedHandler;
   computeSubmissionFeatureClosureJobHandler: typeof computeSubmissionFeatureClosureJobHandler;
@@ -129,8 +122,6 @@ export const workerDependencies: WorkerDependencies = {
   processDownloadVersionExportFailedHandler,
   indexSubmissionFeaturesJobHandler,
   indexSubmissionFeaturesFailedHandler,
-  computeScopeAnchorsJobHandler,
-  computeScopeAnchorsFailedHandler,
   computeScopeFeatureBitmapJobHandler,
   computeScopeFeatureBitmapFailedHandler,
   computeSubmissionFeatureClosureJobHandler,
@@ -287,31 +278,6 @@ export const registerWorkers = async (): Promise<void> => {
   await boss.work<IIndexSubmissionFeaturesJobData>(
     JobQueues.INDEX_SUBMISSION_FEATURES_FAILED,
     workerDependencies.indexSubmissionFeaturesFailedHandler
-  );
-
-  // Create dead letter queue first (must exist before main queue references it)
-  await boss.createQueue(JobQueues.COMPUTE_SCOPE_ANCHORS_FAILED);
-
-  // Create main queue with dead letter queue and retry configuration.
-  // policy: 'short' enforces the per-scope singletonKey used by anchor jobs.
-  await boss.createQueue(JobQueues.COMPUTE_SCOPE_ANCHORS, {
-    deadLetter: JobQueues.COMPUTE_SCOPE_ANCHORS_FAILED,
-    retryLimit: 3,
-    retryDelay: 60,
-    retryBackoff: true,
-    policy: 'short'
-  });
-
-  // Register compute scope anchors job handler
-  await boss.work<IComputeScopeAnchorsJobData>(
-    JobQueues.COMPUTE_SCOPE_ANCHORS,
-    workerDependencies.computeScopeAnchorsJobHandler
-  );
-
-  // Register dead letter queue handler for failed compute scope anchors jobs
-  await boss.work<IComputeScopeAnchorsJobData>(
-    JobQueues.COMPUTE_SCOPE_ANCHORS_FAILED,
-    workerDependencies.computeScopeAnchorsFailedHandler
   );
 
   // Create dead letter queue first (must exist before main queue references it)

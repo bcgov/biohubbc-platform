@@ -4,11 +4,11 @@
 fullnameOverride: biohub-platform-db-prod-pg18
 
 instances:
-  # Two instances on 5Gi volumes: actual usage is under 1Gi, and every volume in the namespace counts against
-  # its 32Gi storage quota. Volumes grow online but never shrink.
+  # Two instances on 10Gi volumes: the database is about 5GB, mostly submission_feature and its property tables.
+  # Every volume in the namespace counts against its 32Gi storage quota. Volumes grow online but never shrink.
   replicas: 2
   dataVolumeClaimSpec:
-    storage: 5Gi
+    storage: 10Gi
   requests:
     cpu: 100m
     memory: 512Mi

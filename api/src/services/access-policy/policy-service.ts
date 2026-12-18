@@ -236,11 +236,11 @@ export class PolicyService extends DBService {
    *
    * The cache materializes lazily and reflects standing access only: a
    * `team_security_scope` row exists iff a live `team_policy` links a team to
-   * an approved policy with at least one ALLOW statement. Anchor computation is
-   * queued only when a policy has linked teams that can use those anchors. Two
+   * an approved policy with at least one ALLOW statement. A scope feature bitmap
+   * build is queued only when a policy has linked teams that can use it. Two
    * transitions move rows in or out:
    *
-   *   - `* → approved` materializes statement-scope anchors once, then inserts
+   *   - `* → approved` materializes statement-scope bitmaps once, then inserts
    *     team-grant rows for each linked team.
    *   - `approved → *` rebuilds each linked team from the remaining policy
    *     chain. Without the reverse direction, a downgraded policy would
@@ -266,7 +266,7 @@ export class PolicyService extends DBService {
     if (to === 'approved') {
       // Materialize the shared statement-scope rows once for this policy, then
       // grant access per linked team. A policy without a live team link grants
-      // access to nobody, so leave anchor computation until a team_policy link
+      // access to nobody, so leave the bitmap build until a team_policy link
       // exists.
       const teamPolicies = await this.teamPolicyRepository.getTeamPolicies({ policyIds: [policyId] });
       if (teamPolicies.length === 0) {
@@ -293,7 +293,7 @@ export class PolicyService extends DBService {
    * Soft-delete a policy and rebuild linked teams' scope grants.
    *
    * Deleting a policy revokes standing access through `team_security_scope`.
-   * Scope anchors are intentionally preserved because they are reusable cache
+   * Scope feature bitmaps are intentionally preserved because they are reusable cache
    * rows and do not grant access without a team scope grant.
    *
    * A policy that belongs to an active data request cannot be deleted here: the request is deleted

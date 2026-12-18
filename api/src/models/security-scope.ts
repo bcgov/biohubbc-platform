@@ -16,19 +16,6 @@ export const SecurityScope = z.object({
 export type SecurityScope = z.infer<typeof SecurityScope>;
 
 /**
- * Binds a security scope to an anchor feature — the root of a secured subtree.
- * Anchors are security roots, not expanded descendants. The walk-up search
- * strategy checks from candidates up to anchors, never expanding down.
- */
-export const SecurityScopeAnchor = z.object({
-  security_scope_anchor_id: z.guid(),
-  security_scope_id: z.guid(),
-  anchor_submission_feature_id: z.number()
-});
-
-export type SecurityScopeAnchor = z.infer<typeof SecurityScopeAnchor>;
-
-/**
  * Grants a team access to a security scope. Derived from the
  * team_policy -> policy_statement.security_scope_id chain.
  * Rebuilt synchronously on policy/team-policy mutations (~30 rows per team at scale).

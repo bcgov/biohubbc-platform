@@ -2,13 +2,13 @@ import { IDBConnection } from '../../database/db';
 import { normalizeFeatureUrn, parseFeatureUrn } from '../../database/urn-utils';
 import { ApiExecuteSQLError, ApiValidationError } from '../../errors/api-error';
 import { SecurityScope } from '../../models/security-scope';
-import { publishComputeScopeAnchorsJob, publishComputeScopeFeatureBitmapJob } from '../../queue/publisher';
+import { publishComputeScopeFeatureBitmapJob } from '../../queue/publisher';
 import { SecurityScopeRepository } from '../../repositories/authorization/security-scope-repository';
 import { TeamPolicyRepository } from '../../repositories/authorization/team-policy-repository';
 import { getLogger } from '../../utils/logger';
 import { computeScopeHash } from '../../utils/scope-hash';
 import { DBService } from '../db-service';
-import { AnchorBatchResult, SecurityScopeUrn } from './security-scope-service.interface';
+import { SecurityScopeUrn } from './security-scope-service.interface';
 
 const defaultLog = getLogger('security-scope-service');
 
@@ -16,8 +16,8 @@ const defaultLog = getLogger('security-scope-service');
  * Service for managing the team-access scope cache — the normalized model that
  * replaces the materialized team_feature cache.
  *
- * The cache only describes standing access grants. Statement-scope anchor
- * computation materializes lazily when a live `team_policy` link exists for an
+ * The cache only describes standing access grants. A statement scope's feature
+ * bitmap is built lazily when a live `team_policy` link exists for an
  * approved policy. Statement creation alone never produces cache rows — a policy
  * without approval and a linked team is a stored filter expression, not an
  * access grant.
@@ -25,11 +25,11 @@ const defaultLog = getLogger('security-scope-service');
  * `security_scope` is intentionally based only on the statement's URN envelope.
  * `policy_expression_id` narrows
  * downstream result/export selection, but it is not part of the standing access
- * envelope used for secured-anchor traversal.
+ * envelope the scope's feature bitmap is built from.
  *
  * Materialization order: policy statements reference reusable `security_scope`
- * rows when they are written. Team-link and linked approval paths enqueue anchor
- * recomputation for the active statement scopes before granting team access.
+ * rows when they are written. Team-link and linked approval paths enqueue a feature
+ * bitmap build for the active statement scopes before granting team access.
  * Revocation-only paths just rebuild the derived `team_security_scope` grants
  * from the policy chain.
  *
@@ -43,7 +43,6 @@ export class SecurityScopeService extends DBService {
    * Mutable dependency bag used by tests to avoid stubbing module namespace exports under ESM.
    */
   static readonly dependencies = {
-    publishComputeScopeAnchorsJob,
     publishComputeScopeFeatureBitmapJob,
     computeScopeHash
   };
@@ -123,10 +122,10 @@ export class SecurityScopeService extends DBService {
   /**
    * Rebuild affected team grants after access-defining policy rows are removed.
    *
-   * `security_scope_anchor` is a reusable scope cache and does not grant access
-   * on its own. Policy/statement mutations revoke access by rebuilding
-   * `team_security_scope`; anchor recomputation is reserved for feature-security
-   * and feature-lifecycle changes.
+   * A scope's feature bitmap is a reusable cache and does not grant access on
+   * its own: a team reaches it only through `team_security_scope`. Policy and
+   * statement mutations revoke access by rebuilding `team_security_scope`, and
+   * leave the bitmaps as they are.
    *
    * @param affectedTeamIds UUIDs of teams that had access through those statements
    */
@@ -155,8 +154,8 @@ export class SecurityScopeService extends DBService {
    * Materialize the policy-wide access-cache rows for a policy's ALLOW statements.
    *
    * Clears the feature bitmap of each statement scope that no team holds, then
-   * publishes one anchor-computation job and one feature-bitmap build job per
-   * active ALLOW statement scope on the policy. A bitmap is refreshed only while
+   * publishes one feature-bitmap build job per active ALLOW statement scope on
+   * the policy. A bitmap is refreshed only while
    * its scope is held, so a scope that is picked up again grants nothing until
    * its build has run, rather than granting from a bitmap that went out of date. Scope rows are created when
    * statements are written and are shared across every team that links to the
@@ -167,7 +166,7 @@ export class SecurityScopeService extends DBService {
    * returns `[]` — either gate filtered everything out — the method
    * short-circuits and returns `false` so callers can skip the team-grant step.
    * Statements are processed sequentially (not via `Promise.all`) so a
-   * publish failure of either job aborts before more work is queued.
+   * publish failure aborts before more work is queued.
    *
    * This is the policy-wide half of the lazy-materialization entry point.
    * Callers that also need to grant team access for this policy should invoke
@@ -233,10 +232,6 @@ export class SecurityScopeService extends DBService {
     }
 
     for (const securityScopeId of scopeIds) {
-      await SecurityScopeService.dependencies.publishComputeScopeAnchorsJob(this.connection, {
-        securityScopeId,
-        submissionId: null
-      });
       await SecurityScopeService.dependencies.publishComputeScopeFeatureBitmapJob(this.connection, {
         securityScopeId,
         submissionId: null
@@ -254,7 +249,7 @@ export class SecurityScopeService extends DBService {
    * the team's grant rows. The SQL re-asserts both access gates
    * (`p.status='approved'`, `effect='ALLOW'`) and uses `ON CONFLICT DO NOTHING`
    * for idempotency. Callers should invoke `materializePolicyStatementScopes`
-   * first so anchor recomputation is queued before team access is visible.
+   * first so the feature bitmap build is queued before team access is visible.
    *
    * @param teamId UUID of the team gaining access
    * @param policyId UUID of the policy whose ALLOW statements grant the access
@@ -314,7 +309,7 @@ export class SecurityScopeService extends DBService {
    * of a larger policy mutation. It avoids re-reading `team_policy` while
    * preserving the same materialize-then-rebuild ordering as
    * `refreshAccessForPolicy`. No team links means no standing access can be
-   * granted, so anchor recomputation is skipped until a team_policy link exists.
+   * granted, so the feature bitmap build is skipped until a team_policy link exists.
    *
    * @param policyId UUID of the policy whose derived access rows should be reconciled
    * @param teamIds UUIDs of linked teams to rebuild
@@ -332,30 +327,20 @@ export class SecurityScopeService extends DBService {
   }
 
   /**
-   * Find scopes matching a submission and trigger anchor recomputation and a feature bitmap refresh.
+   * Find the scopes matching a submission and queue a refresh of each one's feature bitmap for that submission.
    *
-   * Called when a submission's feature graph is rebuilt or its security rule assignments change.
-   * New secured features may become anchors for existing scopes that cover
-   * the affected submission's URN pattern, and the features each scope grants in that
-   * submission may change. Each job is limited to the submission, so a wildcard scope
-   * does not rescan every other submission's features: the anchor job recomputes the
-   * submission's anchors, and the bitmap job refreshes the submission's part of the
-   * scope's `feature_ids`.
+   * Called when a submission's feature graph is rebuilt or its security rule assignments change, either of
+   * which can change the features each scope covering the submission's URN pattern grants in it. Each job is
+   * limited to the submission, so a wildcard scope does not rescan every other submission's features: it
+   * refreshes the submission's part of the scope's `feature_ids`.
    *
-   * @param submissionId The submission whose feature graph or security rule assignments changed
+   * @param {number} submissionId The submission whose feature graph or security rule assignments changed
+   * @returns {Promise<void>}
    */
-  async triggerAnchorComputationForSubmission(submissionId: number): Promise<void> {
+  async publishScopeFeatureBitmapRefreshJobsForSubmission(submissionId: number): Promise<void> {
     const scopes = await this.securityScopeRepository.findScopeIdsMatchingSubmission(submissionId);
 
-    if (scopes.length === 0) {
-      return;
-    }
-
     for (const scope of scopes) {
-      await SecurityScopeService.dependencies.publishComputeScopeAnchorsJob(this.connection, {
-        securityScopeId: scope.security_scope_id,
-        submissionId
-      });
       await SecurityScopeService.dependencies.publishComputeScopeFeatureBitmapJob(this.connection, {
         securityScopeId: scope.security_scope_id,
         submissionId
@@ -364,48 +349,26 @@ export class SecurityScopeService extends DBService {
   }
 
   /**
-   * Resolve the single submission an anchor recompute can be limited to.
+   * Resolve the single submission a scope URN names.
    *
-   * Closure, and therefore every anchor's ancestry, is per submission. A scope URN naming one submission can
-   * only anchor that submission's features; a run triggered by one submission's graph change can only
-   * change that submission's anchors. A wildcard scope recomputed for a policy change spans every submission.
+   * Closure is per submission, so a scope URN naming one submission grants only that submission's features,
+   * and a build of its feature bitmap covers that submission alone. A wildcard scope spans every submission.
    *
-   * @param {SecurityScopeUrn} urn URN components resolved through `resolveUrnForScope`.
-   * @param {number | null} triggeringSubmissionId Submission whose graph changed, or null for a policy change.
-   * @returns {number | null} The submission to limit both anchor scans to, or null to scan every submission.
+   * @param {string} urnSubmissionId The submission segment of the scope URN, `SecurityScopeUrn.urn_submission_id`.
+   * @returns {number | null} The submission the URN names, or null when it names no single submission.
    */
-  static getAnchorSubmissionId(urn: SecurityScopeUrn, triggeringSubmissionId: number | null): number | null {
-    if (urn.urn_submission_id === '*') {
-      return triggeringSubmissionId;
+  static parseUrnSubmissionId(urnSubmissionId: string): number | null {
+    if (urnSubmissionId === '*') {
+      return null;
     }
 
     // Non-numeric URN submission ids match no feature; the repository's URN predicate still excludes them.
-    const urnSubmissionId = Number(urn.urn_submission_id);
-    if (Number.isInteger(urnSubmissionId)) {
-      return urnSubmissionId;
+    const submissionId = Number(urnSubmissionId);
+    if (Number.isInteger(submissionId)) {
+      return submissionId;
     }
 
-    return triggeringSubmissionId;
-  }
-
-  /**
-   * Delete one keyset-paginated batch of stale anchors for a security scope.
-   *
-   * Removes anchors for features that no longer meet candidate criteria
-   * (unsecured, unapproved, soft-deleted, or URN mismatch). Also handles
-   * orphaned scopes — all anchors are stale when no policy statement validates them.
-   *
-   * @param securityScopeId UUID of the security scope
-   * @param afterId Keyset cursor — pass 0 to start from the beginning
-   * @param submissionId Submission whose anchors are checked, or null to check every anchor of the scope
-   * @returns Next cursor position, or null when no more anchors exist
-   */
-  async deleteStaleAnchorBatch(
-    securityScopeId: string,
-    afterId: number,
-    submissionId: number | null
-  ): Promise<AnchorBatchResult | null> {
-    return this.securityScopeRepository.deleteStaleAnchorBatch(securityScopeId, afterId, submissionId);
+    return null;
   }
 
   /**
@@ -416,27 +379,6 @@ export class SecurityScopeService extends DBService {
    */
   async resolveUrnForScope(securityScopeId: string): Promise<SecurityScopeUrn | null> {
     return this.securityScopeRepository.resolveUrnForScope(securityScopeId);
-  }
-
-  /**
-   * Insert one keyset-paginated batch of anchor rows.
-   *
-   * ON CONFLICT DO NOTHING skips features that are already anchored, making each
-   * batch idempotent and safe for partial completion + retry.
-   *
-   * @param securityScopeId UUID of the security scope
-   * @param urn URN components resolved via `resolveUrnForScope`
-   * @param afterId Keyset cursor — pass 0 to start from the beginning
-   * @param submissionId Submission whose features are candidates, or null to consider every submission
-   * @returns Next cursor position, or null when no more candidates exist
-   */
-  async computeAnchorBatch(
-    securityScopeId: string,
-    urn: SecurityScopeUrn,
-    afterId: number,
-    submissionId: number | null
-  ): Promise<AnchorBatchResult | null> {
-    return this.securityScopeRepository.computeAnchorBatch(securityScopeId, urn, afterId, submissionId);
   }
 
   /**
@@ -485,7 +427,7 @@ export class SecurityScopeService extends DBService {
     urn: SecurityScopeUrn,
     afterSubmissionId: number
   ): Promise<number | null> {
-    const urnSubmissionId = SecurityScopeService.getAnchorSubmissionId(urn, null);
+    const urnSubmissionId = SecurityScopeService.parseUrnSubmissionId(urn.urn_submission_id);
     let submissionIds: number[];
 
     if (urnSubmissionId === null) {
@@ -564,7 +506,7 @@ export class SecurityScopeService extends DBService {
       await this.securityScopeRepository.updateSecurityScopeFeatureIdsWithoutSubmission(submissionId);
     }
 
-    await this.triggerAnchorComputationForSubmission(submissionId);
+    await this.publishScopeFeatureBitmapRefreshJobsForSubmission(submissionId);
   }
 }
 

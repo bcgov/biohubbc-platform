@@ -397,9 +397,6 @@ describe('Download version decision (integration)', function () {
       priority: 'medium'
     });
     sinon
-      .stub(SecurityScopeService.dependencies, 'publishComputeScopeAnchorsJob')
-      .resolves({ status: 'published', jobId: 'stub-job-id' });
-    sinon
       .stub(SecurityScopeService.dependencies, 'publishComputeScopeFeatureBitmapJob')
       .resolves({ status: 'published', jobId: 'stub-job-id' });
     const dataRequestService = new DataRequestService(connection);

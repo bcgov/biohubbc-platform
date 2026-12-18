@@ -1,6 +1,8 @@
+import { MARTIN_FEATURE_IDS_MIN_REMAINING_SECONDS } from '../constants/martin';
 import { IDBConnection } from '../database/db';
 import { ExpressionTree } from '../models/expression-tree';
 import type { SearchFeatureSecurityContext } from '../models/search';
+import { dependencies as expressionEvaluation } from '../repositories/expression-evaluation';
 import { MartinContextRepository } from '../repositories/martin-context-repository';
 import { SearchFeatureRepository } from '../repositories/search-feature-repository';
 import { SubmissionRepository } from '../repositories/submission-repository';
@@ -18,6 +20,8 @@ export interface MartinContextResult {
   martinContextId: string;
   /** Remaining context lifetime, seconds. */
   expiresInSeconds: number;
+  /** How long the context's feature set can still serve tiles, seconds. Caps the lifetime of its token. */
+  featureIdsExpiresInSeconds: number;
   /** True when the search matched secured features this caller may not see. */
   hasInaccessibleSecuredFeatures: boolean;
 }
@@ -26,12 +30,13 @@ export interface MartinContextResult {
  * Service for creating the server-side authorization context behind a map Martin session.
  *
  * The browser never receives anything but an opaque id. A context references the persisted search
- * expression and the caller's identity; the tile function evaluates both live, in SQL, every time a
- * tile is generated. Nothing about the result set is materialized, so a search of any size can be
- * mapped.
+ * expression and the caller's identity, and holds the feature set those resolve to: a roaring bitmap
+ * of the features the caller may see, built in the database by the subquery that drives the search
+ * list (`buildSearchFeatureIdsSubquery`), so the map and the table cannot drift apart. The tile
+ * function only tests geometry rows against that set.
  *
- * Expression persistence and identity resolution deliberately reuse the feature-search primitives
- * rather than reimplementing them, so the map and the table cannot drift apart.
+ * The set is a snapshot. It serves tiles for at most Martin's tile cache expiry after it was built,
+ * a mint rebuilds it before then, and the token minted for it expires when it does.
  */
 export class MartinContextService extends DBService {
   martinContextRepository: MartinContextRepository;
@@ -76,9 +81,9 @@ export class MartinContextService extends DBService {
       ? await this.expressionTreeNormalizationService.normalize(expressionTree)
       : undefined;
 
-    // Persisting (with reuse by semantic hash) is what gives the search a stable id the tile
-    // function can evaluate at serve time. NULL means browse-all: no filtering beyond the feature
-    // type and the caller's authorization.
+    // Persisting (with reuse by semantic hash) is what gives the search a stable id, which keys the
+    // context so identical searches share one context and its cached tiles. NULL means browse-all: no
+    // filtering beyond the feature type and the caller's authorization.
     const expressionId = normalizedExpression
       ? (await this.expressionTreeService.writeNormalizedExpressionTree(normalizedExpression)).expression_id
       : null;
@@ -106,9 +111,17 @@ export class MartinContextService extends DBService {
         { submissionIds: normalizedSubmissionIds ?? undefined }
       );
 
-    // Reuse and creation are one statement, serialized per context hash: two identical mints racing
-    // here would otherwise both find nothing and both insert, and Martin would cache one search's
-    // tiles twice.
+    // The features the search list would return this caller for the same search, as one subquery the database
+    // aggregates into the context's feature set.
+    const featureIds = expressionEvaluation
+      .buildSearchFeatureIdsSubquery(featureTypeName, optimizedExpression ?? null, systemUserId ?? null, {
+        submissionIds: normalizedSubmissionIds ?? undefined
+      })
+      .toSQL();
+
+    // Reuse, rebuild and creation are one statement, serialized per context hash: two identical mints
+    // racing here would otherwise both find nothing and both insert, and Martin would cache one
+    // search's tiles twice.
     const context = await this.martinContextRepository.ensureLiveContext(
       {
         context_hash: contextHash,
@@ -117,8 +130,11 @@ export class MartinContextService extends DBService {
         system_user_id: systemUserId ?? null,
         submission_ids: normalizedSubmissionIds
       },
+      featureIds.sql,
+      featureIds.bindings,
       tokenTtlSeconds,
-      contextTtlSeconds
+      contextTtlSeconds,
+      MARTIN_FEATURE_IDS_MIN_REMAINING_SECONDS
     );
 
     if (context.inserted) {
@@ -144,9 +160,16 @@ export class MartinContextService extends DBService {
     }
 
     // NOTE: log the expression id, never the expression itself.
+    let message = 'reused tile context';
+    if (context.inserted) {
+      message = 'created tile context';
+    } else if (context.rebuilt) {
+      message = 'reused tile context and rebuilt its feature set';
+    }
+
     defaultLog.info({
       label: 'createOrReuseMartinContext',
-      message: context.inserted ? 'created tile context' : 'reused tile context',
+      message,
       martin_context_id: context.martin_context_id,
       expression_id: expressionId
     });
@@ -154,6 +177,7 @@ export class MartinContextService extends DBService {
     return {
       martinContextId: context.martin_context_id,
       expiresInSeconds: context.expires_in_seconds,
+      featureIdsExpiresInSeconds: context.feature_ids_expires_in_seconds,
       hasInaccessibleSecuredFeatures
     };
   }

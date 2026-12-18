@@ -41,9 +41,6 @@ describe('Submission upload security assignment concurrent adds (integration)', 
   beforeEach(async () => {
     // Security assignment changes queue scope recomputation; no queue runs in these tests.
     sinon
-      .stub(SecurityScopeService.dependencies, 'publishComputeScopeAnchorsJob')
-      .resolves({ status: 'published', jobId: 'stub-job-id' });
-    sinon
       .stub(SecurityScopeService.dependencies, 'publishComputeScopeFeatureBitmapJob')
       .resolves({ status: 'published', jobId: 'stub-job-id' });
 

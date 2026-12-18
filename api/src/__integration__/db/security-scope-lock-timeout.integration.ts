@@ -54,7 +54,9 @@ describe('Security scope lock timeout (integration)', function () {
     `);
     expect(held.rowCount, 'the seed provides a wildcard scope').to.equal(1);
 
-    const queueStub = sinon.stub(SecurityScopeService.prototype, 'triggerAnchorComputationForSubmission').resolves();
+    const queueStub = sinon
+      .stub(SecurityScopeService.prototype, 'publishScopeFeatureBitmapRefreshJobsForSubmission')
+      .resolves();
     const startedAt = Date.now();
 
     let thrown: unknown;
@@ -73,11 +75,11 @@ describe('Security scope lock timeout (integration)', function () {
     expect(httpError.message).to.equal('Another change to the same data is in progress. Try again in a moment.');
     // It waited for the lock, and stopped at the timeout rather than at the holder's commit.
     expect(waitedMs).to.be.within(4000, 10000);
-    expect(queueStub.called).to.equal(false);
+    expect(queueStub.called).to.be.false;
   });
 
   it('takes the lock at once when nothing holds the scope row', async () => {
-    sinon.stub(SecurityScopeService.prototype, 'triggerAnchorComputationForSubmission').resolves();
+    sinon.stub(SecurityScopeService.prototype, 'publishScopeFeatureBitmapRefreshJobsForSubmission').resolves();
     const startedAt = Date.now();
 
     await new SecurityScopeService(request).revokeSubmissionFromScopeFeatureBitmaps(1);

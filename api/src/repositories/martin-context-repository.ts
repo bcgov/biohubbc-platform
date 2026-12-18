@@ -1,4 +1,6 @@
+import { Knex } from 'knex';
 import SQL from 'sql-template-strings';
+import { getKnex } from '../database/db';
 import { CreateMartinContext, ResolvedMartinContext } from '../models/martin-context';
 import { BaseRepository } from './base-repository';
 
@@ -7,7 +9,8 @@ import { BaseRepository } from './base-repository';
  */
 export class MartinContextRepository extends BaseRepository {
   /**
-   * Return the live context an identical request reuses, creating one when there is none.
+   * Return the live context an identical request reuses, creating one when there is none, and make sure its feature
+   * set can serve tiles for at least `minFeatureIdsRemainingSeconds`.
    *
    * Reuse is what makes tile caching effective: every caller with the same identity running the same
    * search shares one context, and therefore one set of cached tiles. Two identical mints arriving
@@ -24,42 +27,96 @@ export class MartinContextRepository extends BaseRepository {
    * snapshot is taken before the statement runs, so acquiring the lock inside the same statement
    * that reads leaves the reader looking at a snapshot from before the winner committed — it waits,
    * then inserts a duplicate anyway. Locking first means the read below runs on a snapshot taken
-   * after the wait, which is what actually makes the loser see the winner's row.
+   * after the wait, which is what actually makes the loser see the winner's row, and its feature set.
    *
    * A context is only reusable while it still has at least `minRemainingSeconds` of life, which the
    * caller sets to the token lifetime. Handing out a fresh token against a context due to expire
    * sooner would produce a session whose tiles die mid-use. The context's own expiry is never
    * extended, so reuse cannot keep a context alive indefinitely.
    *
+   * The feature set (`feature_ids`) is built here, in the database and inside the mint's transaction, from
+   * `featureIdsSql`: the tile role cannot write tables, and tiles cannot see the row until the mint commits. It
+   * serves tiles until `biohub.martin_feature_ids_max_age()` after `feature_ids_built_at`. A reused context whose set
+   * has less than `minFeatureIdsRemainingSeconds` of that left, or none, has it rebuilt on the same row, so the
+   * context id the client holds stays valid; a set with more left is reused as it is. `feature_ids_built_at` is the
+   * transaction's start time, which is no later than the snapshot the set was read from, so the set never serves
+   * longer than the limit.
+   *
    * `create_user` comes from the connection's audit context (`api_get_context_user_id()`): the
    * searcher when the request is authenticated, the API service account for anonymous mints.
    *
    * @param {CreateMartinContext} context - Context to insert if none is reusable.
+   * @param {string} featureIdsSql - Subquery returning the `submission_feature_id` rows the context may show, in
+   *   knex's placeholder form (`?`, as `toSQL().sql` gives it).
+   * @param {readonly Knex.Value[]} featureIdsBindings - Bindings of `featureIdsSql`, in placeholder order.
    * @param {number} minRemainingSeconds - Life a context must still have to be reusable.
    * @param {number} ttlSeconds - Lifetime given to a context this call creates.
-   * @return {Promise<ResolvedMartinContext>} The reused or inserted context, and which of the two it was.
+   * @param {number} minFeatureIdsRemainingSeconds - Life a feature set must still have to be reused without a rebuild.
+   * @return {Promise<ResolvedMartinContext>} The reused, rebuilt or inserted context, and which of the three it was.
    * @memberof MartinContextRepository
    */
   async ensureLiveContext(
     context: CreateMartinContext,
+    featureIdsSql: string,
+    featureIdsBindings: readonly Knex.Value[],
     minRemainingSeconds: number,
-    ttlSeconds: number
+    ttlSeconds: number,
+    minFeatureIdsRemainingSeconds: number
   ): Promise<ResolvedMartinContext> {
     await this.connection.sql(
       SQL`SELECT pg_advisory_xact_lock(hashtext('martin_context'), hashtext(${context.context_hash}));`
     );
 
-    const sqlStatement = SQL`
-      WITH reused_context AS (
+    // Bindings follow the order of the placeholders in the statement below.
+    const query = getKnex().raw(
+      `
+      WITH live_context AS (
+        SELECT
+          martin_context_id,
+          record_end_date,
+          feature_ids_built_at,
+          -- Whether the feature set can be reused as it is: built, with enough of its age limit left.
+          COALESCE(
+            feature_ids_built_at + martin_feature_ids_max_age() >= now() + make_interval(secs => ?),
+            false
+          ) AS feature_ids_reusable
+        FROM martin_context
+        WHERE context_hash = ?
+          AND record_end_date >= now() + make_interval(secs => ?)
+        ORDER BY create_date DESC
+        LIMIT 1
+      ),
+      -- Read only by the rebuild or the insert below, and not at all when the live set is reused.
+      feature_set AS MATERIALIZED (
+        SELECT
+          rb_runoptimize(COALESCE(rb_build_agg(ids.submission_feature_id), rb_build('{}'::integer[]))) AS feature_ids
+        FROM (${featureIdsSql}) ids
+      ),
+      reused_context AS (
         SELECT
           martin_context_id,
           floor(extract(epoch FROM (record_end_date - now())))::integer AS expires_in_seconds,
-          false AS inserted
-        FROM martin_context
-        WHERE context_hash = ${context.context_hash}
-          AND record_end_date >= now() + make_interval(secs => ${minRemainingSeconds})
-        ORDER BY create_date DESC
-        LIMIT 1
+          floor(extract(epoch FROM (feature_ids_built_at + martin_feature_ids_max_age() - now())))::integer
+            AS feature_ids_expires_in_seconds,
+          false AS inserted,
+          false AS rebuilt
+        FROM live_context
+        WHERE feature_ids_reusable
+      ),
+      rebuilt_context AS (
+        UPDATE martin_context
+        SET
+          feature_ids = (SELECT feature_ids FROM feature_set),
+          feature_ids_built_at = now()
+        FROM live_context
+        WHERE martin_context.martin_context_id = live_context.martin_context_id
+          AND NOT live_context.feature_ids_reusable
+        RETURNING
+          martin_context.martin_context_id,
+          floor(extract(epoch FROM (martin_context.record_end_date - now())))::integer AS expires_in_seconds,
+          floor(extract(epoch FROM martin_feature_ids_max_age()))::integer AS feature_ids_expires_in_seconds,
+          false AS inserted,
+          true AS rebuilt
       ),
       created_context AS (
         INSERT INTO martin_context (
@@ -68,32 +125,53 @@ export class MartinContextRepository extends BaseRepository {
           feature_type_id,
           system_user_id,
           submission_ids,
+          feature_ids,
+          feature_ids_built_at,
           record_end_date,
           create_user
         )
         SELECT
-          ${context.context_hash},
-          ${context.expression_id},
-          ${context.feature_type_id},
-          ${context.system_user_id},
-          ${context.submission_ids ?? null},
-          now() + make_interval(secs => ${ttlSeconds}),
+          ?,
+          ?,
+          ?,
+          ?,
+          ?::integer[],
+          (SELECT feature_ids FROM feature_set),
+          now(),
+          now() + make_interval(secs => ?),
           api_get_context_user_id()
         WHERE NOT EXISTS (
           SELECT 1
-          FROM reused_context
+          FROM live_context
         )
         RETURNING
           martin_context_id,
           floor(extract(epoch FROM (record_end_date - now())))::integer AS expires_in_seconds,
-          true AS inserted
+          floor(extract(epoch FROM martin_feature_ids_max_age()))::integer AS feature_ids_expires_in_seconds,
+          true AS inserted,
+          false AS rebuilt
       )
-      SELECT martin_context_id, expires_in_seconds, inserted FROM reused_context
+      SELECT * FROM reused_context
       UNION ALL
-      SELECT martin_context_id, expires_in_seconds, inserted FROM created_context;
-    `;
+      SELECT * FROM rebuilt_context
+      UNION ALL
+      SELECT * FROM created_context;
+    `,
+      [
+        minFeatureIdsRemainingSeconds,
+        context.context_hash,
+        minRemainingSeconds,
+        ...featureIdsBindings,
+        context.context_hash,
+        context.expression_id,
+        context.feature_type_id,
+        context.system_user_id,
+        context.submission_ids ?? null,
+        ttlSeconds
+      ]
+    );
 
-    const response = await this.connection.sql(sqlStatement, ResolvedMartinContext);
+    const response = await this.connection.knex(query, ResolvedMartinContext);
 
     return response.rows[0];
   }
