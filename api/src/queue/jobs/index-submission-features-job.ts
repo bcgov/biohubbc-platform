@@ -6,9 +6,8 @@ import { SubmissionFeaturePropertyIngestionService } from '../../services/ingest
 import { SubmissionFeaturePropertyValidationOutcome } from '../../services/ingestion/submission-feature-property-ingestion-service.interface';
 import { SubmissionUploadService } from '../../services/upload/submission-upload-service';
 import { getLogger } from '../../utils/logger';
-import { publishComputeSubmissionFeatureClosureJob, publishSubmissionUploadSecurityJob } from '../publisher';
+import { publishComputeSubmissionFeatureClosureJob, publishSubmissionUploadSecurityJob, publishComputeSubmissionUploadValidationMetricJob } from '../publisher';
 import { withConnection } from '../with-connection';
-import { publishComputeSubmissionUploadValidationMetricJob } from '../publisher';
 
 export interface IndexSubmissionFeaturesJobDependencies {
   publishComputeSubmissionFeatureClosureJob: typeof publishComputeSubmissionFeatureClosureJob;
