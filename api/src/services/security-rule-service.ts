@@ -4,7 +4,7 @@ import {
   CreateSecurityRule,
   SecurityRule,
   SecurityRuleFilters,
-  SecurityRuleWithExpressions,
+  SecurityRuleWithExpression,
   SecurityRuleWithFeatureCount,
   UpdateSecurityRule
 } from '../models/security-rule';
@@ -32,16 +32,16 @@ export class SecurityRuleService extends DBService {
   }
 
   /**
-   * Gets security rules eligible for automatic screening, each with the ids of its active expressions.
+   * Gets security rules eligible for automatic screening, each with the id of its active expression.
    *
    * A rule is screenable when it and its category are not soft-deleted (`record_end_date IS NULL`)
    * and `is_active = true`. Admins can opt individual rules out of
    * screening without soft-deleting them.
    *
-   * @return {Promise<SecurityRuleWithExpressions[]>} Screenable rules; `expression_ids` is empty for a rule with no active expression.
+   * @return {Promise<SecurityRuleWithExpression[]>} Screenable rules; `expression_id` is null for a rule with no active expression.
    * @memberof SecurityRuleService
    */
-  async getScreenableSecurityRules(): Promise<SecurityRuleWithExpressions[]> {
+  async getScreenableSecurityRules(): Promise<SecurityRuleWithExpression[]> {
     return this.securityRuleRepository.getScreenableSecurityRules();
   }
 

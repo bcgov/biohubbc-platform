@@ -70,7 +70,7 @@ describe('SecurityRuleService', () => {
         {
           security_rule_id: 1,
           name: 'Victoria Rule',
-          expression_ids: ['2b7d1f7c-5d0f-4a46-a2c9-6f1f3a5d8e10']
+          expression_id: '2b7d1f7c-5d0f-4a46-a2c9-6f1f3a5d8e10'
         }
       ];
 
