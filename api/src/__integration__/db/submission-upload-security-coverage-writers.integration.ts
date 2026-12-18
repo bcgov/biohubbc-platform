@@ -295,7 +295,7 @@ describe('Submission upload security coverage kept by the assignment writers (in
       Object.fromEntries(rows.map((row) => [row.key, row.expected_feature_ids])),
       `fresh coverage after ${step}`
     ).to.eql(expected);
-    expect(rows.length, `number of rows after ${step}`).to.equal(Object.keys(expected).length);
+    expect(rows, `number of rows after ${step}`).to.have.lengthOf(Object.keys(expected).length);
     expect(
       Object.fromEntries(rows.map((row) => [row.key, row.coverage_feature_ids])),
       `stored coverage after ${step}`
@@ -340,7 +340,7 @@ describe('Submission upload security coverage kept by the assignment writers (in
     /** Read the features assigned in the one row of the submission. */
     async function getAssignedIds(): Promise<number[]> {
       const rows = await getStoredRows();
-      expect(rows.length, 'assignment rows').to.equal(1);
+      expect(rows, 'assignment rows').to.have.lengthOf(1);
       return rows[0].assigned;
     }
 

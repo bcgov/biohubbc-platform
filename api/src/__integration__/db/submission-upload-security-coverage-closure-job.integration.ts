@@ -304,7 +304,7 @@ describe('Submission upload security coverage kept by the closure job (integrati
    */
   async function expectCoverage(expected: NamesByRule): Promise<void> {
     const rows = await getSecurityCoverageRows(connection, submissionId);
-    expect(rows.length, 'number of assignment rows').to.equal(Object.keys(expected).length);
+    expect(rows, 'number of assignment rows').to.have.lengthOf(Object.keys(expected).length);
     expect(
       Object.fromEntries(rows.map((row) => [ruleNames.get(row.security_rule_id), namesOf(row.expected_feature_ids)])),
       'fresh coverage'
