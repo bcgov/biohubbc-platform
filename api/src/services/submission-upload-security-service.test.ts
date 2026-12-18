@@ -96,6 +96,9 @@ describe('SubmissionUploadSecurityService', () => {
       const insertAssignments = sinon
         .stub(SubmissionFeatureSecurityRepository.prototype, 'insertScreenedSubmissionFeatureSecurity')
         .resolves({ matched_feature_count: 3, inserted_count: 2 });
+      const deleteEmptyAssignments = sinon
+        .stub(SubmissionFeatureSecurityRepository.prototype, 'deleteEmptySubmissionUploadSecurityAssignments')
+        .resolves();
 
       await service.screenSubmissionUpload('upload-uuid-1', 1, 'job-uuid-1');
 
@@ -132,7 +135,16 @@ describe('SubmissionUploadSecurityService', () => {
         matchedFeatureCount: 3,
         insertedAssignmentCount: 2
       });
-      sinon.assert.callOrder(insertReview, insertEvent, getRules, insertAssignments, completeReview, completeEvent);
+      expect(deleteEmptyAssignments).to.have.been.calledOnceWith('upload-uuid-1');
+      sinon.assert.callOrder(
+        insertReview,
+        insertEvent,
+        getRules,
+        insertAssignments,
+        deleteEmptyAssignments,
+        completeReview,
+        completeEvent
+      );
     });
 
     it('records every rule as skipped when none has an active expression', async () => {
@@ -188,6 +200,10 @@ describe('SubmissionUploadSecurityService', () => {
         SubmissionFeatureSecurityRepository.prototype,
         'insertScreenedSubmissionFeatureSecurity'
       );
+      const deleteEmptyAssignments = sinon.stub(
+        SubmissionFeatureSecurityRepository.prototype,
+        'deleteEmptySubmissionUploadSecurityAssignments'
+      );
 
       let caught: unknown;
       try {
@@ -198,6 +214,7 @@ describe('SubmissionUploadSecurityService', () => {
 
       expect(caught).to.equal(failure);
       expect(insertAssignments).not.to.have.been.called;
+      expect(deleteEmptyAssignments).not.to.have.been.called;
       expect(completeReview).not.to.have.been.called;
       expect(completeEvent).not.to.have.been.called;
     });

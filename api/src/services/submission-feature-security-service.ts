@@ -96,7 +96,8 @@ export class SubmissionFeatureSecurityService extends DBService {
   }
 
   /**
-   * Assign prevalidated rules to current upload features with review provenance.
+   * Assign prevalidated rules to current upload features with review provenance. The repository write keeps
+   * the upload's assignment bitmaps in step; bitmap rows it leaves empty are then deleted.
    *
    * @param {InsertSubmissionFeatureSecurity} input Upload boundary, feature selection, and mutation inputs.
    * @returns {Promise<void>} Resolves after persisting the mutation.
@@ -106,10 +107,15 @@ export class SubmissionFeatureSecurityService extends DBService {
     const normalizedInput = { ...input, featureScope };
 
     await this.submissionFeatureSecurityRepository.insertSubmissionFeatureSecurity(normalizedInput);
+    // A second statement: the write above can empty a bitmap row but cannot also delete it.
+    await this.submissionFeatureSecurityRepository.deleteEmptySubmissionUploadSecurityAssignments(
+      input.submissionUploadId
+    );
   }
 
   /**
-   * Remove requested rules from current upload features; empty rule IDs remove nothing.
+   * Remove requested rules from current upload features; empty rule IDs remove nothing. The repository
+   * write keeps the upload's assignment bitmaps in step; bitmap rows it leaves empty are then deleted.
    *
    * @param {DeleteSubmissionFeatureSecurityRules} input Upload boundary, feature selection, and mutation inputs.
    * @returns {Promise<void>} Resolves after persisting the mutation.
@@ -119,10 +125,15 @@ export class SubmissionFeatureSecurityService extends DBService {
     const normalizedInput = { ...input, featureScope };
 
     await this.submissionFeatureSecurityRepository.deleteSubmissionFeatureSecurityRules(normalizedInput);
+    // A second statement: the write above can empty a bitmap row but cannot also delete it.
+    await this.submissionFeatureSecurityRepository.deleteEmptySubmissionUploadSecurityAssignments(
+      input.submissionUploadId
+    );
   }
 
   /**
-   * Clear all direct assignments from current upload features.
+   * Clear all direct assignments from current upload features. The repository write keeps the upload's
+   * assignment bitmaps in step; bitmap rows it leaves empty are then deleted.
    *
    * @param {DeleteSubmissionFeatureSecurity} input Upload boundary, feature selection, and mutation inputs.
    * @returns {Promise<void>} Resolves after persisting the mutation.
@@ -132,6 +143,10 @@ export class SubmissionFeatureSecurityService extends DBService {
     const normalizedInput = { ...input, featureScope };
 
     await this.submissionFeatureSecurityRepository.deleteSubmissionFeatureSecurity(normalizedInput);
+    // A second statement: the write above can empty a bitmap row but cannot also delete it.
+    await this.submissionFeatureSecurityRepository.deleteEmptySubmissionUploadSecurityAssignments(
+      input.submissionUploadId
+    );
   }
 
   /**
