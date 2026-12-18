@@ -180,7 +180,7 @@ describe('Security rule expression backfill (integration)', function () {
 
     await backfill();
 
-    expect(await getRuleExpressionId(ruleId)).to.equal(null);
+    expect(await getRuleExpressionId(ruleId)).to.be.null;
   });
 
   it('keeps the one active expression of a rule as it is', async () => {
@@ -264,8 +264,8 @@ describe('Security rule expression backfill (integration)', function () {
 
     await backfill();
 
-    expect(await getRuleExpressionId(endedLinkRuleId)).to.equal(null);
-    expect(await getRuleExpressionId(endedExpressionRuleId)).to.equal(null);
+    expect(await getRuleExpressionId(endedLinkRuleId)).to.be.null;
+    expect(await getRuleExpressionId(endedExpressionRuleId)).to.be.null;
   });
 
   it('combines only the active expressions of a rule that also has ended ones', async () => {
