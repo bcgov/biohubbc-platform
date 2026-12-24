@@ -1,4 +1,5 @@
 import { SubmissionPropertyValue } from 'interfaces/property-value.interface';
+import { ISeriesPathItem } from 'interfaces/useSeriesApi.interface';
 import { ApiPaginationResponseParams } from 'types/pagination';
 
 export interface ISubmissionFeature {
@@ -20,6 +21,11 @@ export interface ISubmissionFeature {
 
 export interface ISubmissionFeatureResponse {
   feature: ISubmissionFeature;
+  /**
+   * The series the feature's submission is filed in and its ancestors, from the root series down; null when the
+   * submission is in no series or the series is not public. Only the public feature endpoint sends it.
+   */
+  series_path?: ISeriesPathItem[] | null;
 }
 
 export interface IFeaturePropertyRow {

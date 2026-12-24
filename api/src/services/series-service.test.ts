@@ -10,6 +10,7 @@ import {
   CreateSeries,
   MatchedSeries,
   PublicSeries,
+  SeriesPathItem,
   SeriesRecord,
   SeriesWithAccessiblePath,
   SeriesWithCounts,
@@ -719,6 +720,42 @@ describe('SeriesService', () => {
       expect(error).to.be.instanceOf(ApiNotFoundError);
       expect((error as ApiNotFoundError).message).to.equal('Series not found');
       expect(readSubseries).to.have.callCount(0);
+    });
+  });
+
+  describe('findPublicSeriesPathBySubmissionFeatureId', () => {
+    it("returns the series path of the feature's submission", async () => {
+      const path: SeriesPathItem[] = [
+        { series_id: 4, name: 'Moose Monitoring' },
+        { series_id: 11, name: '2025' },
+        { series_id: 12, name: 'Spring' }
+      ];
+      const find = sinon
+        .stub(SeriesRepository.prototype, 'findPublicSeriesPathBySubmissionFeatureId')
+        .resolves({ series_path: path });
+
+      const result = await service.findPublicSeriesPathBySubmissionFeatureId(42);
+
+      expect(result).to.deep.equal(path);
+      expect(find).to.have.been.calledOnceWithExactly(42);
+    });
+
+    it('returns null when the submission has no public series path', async () => {
+      sinon
+        .stub(SeriesRepository.prototype, 'findPublicSeriesPathBySubmissionFeatureId')
+        .resolves({ series_path: null });
+
+      const result = await service.findPublicSeriesPathBySubmissionFeatureId(42);
+
+      expect(result).to.be.null;
+    });
+
+    it('returns null when no feature has the id', async () => {
+      sinon.stub(SeriesRepository.prototype, 'findPublicSeriesPathBySubmissionFeatureId').resolves(undefined);
+
+      const result = await service.findPublicSeriesPathBySubmissionFeatureId(42);
+
+      expect(result).to.be.null;
     });
   });
 });
