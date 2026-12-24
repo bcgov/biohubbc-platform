@@ -2,6 +2,7 @@ import {
   mdiAccountOutline,
   mdiCogOutline,
   mdiCubeOutline,
+  mdiFolderMultipleOutline,
   mdiHandBackRightOutline,
   mdiLockOutline,
   mdiTicketOutline
@@ -30,6 +31,12 @@ const ADMIN_SECTIONS = [
     label: 'Submissions',
     icon: mdiCubeOutline,
     to: '/admin/submissions',
+    validSystemRoles: [SYSTEM_ROLE.SYSTEM_ADMIN, SYSTEM_ROLE.DATA_ADMINISTRATOR]
+  },
+  {
+    label: 'Series',
+    icon: mdiFolderMultipleOutline,
+    to: '/admin/series',
     validSystemRoles: [SYSTEM_ROLE.SYSTEM_ADMIN, SYSTEM_ROLE.DATA_ADMINISTRATOR]
   },
   {

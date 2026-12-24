@@ -58,6 +58,10 @@ vi.mock('features/admin2/security/category/AdminSecurityCategoryPage', () => ({
   AdminSecurityCategoryPage: () => <div data-testid="admin-security-category-page" />
 }));
 
+vi.mock('features/admin2/series/AdminSeriesListPage', () => ({
+  AdminSeriesListPage: () => <div data-testid="admin-series-list-page" />
+}));
+
 vi.mock('features/admin2/data-requests/detail/feature-type/AdminDataRequestFeatureTypePage', () => ({
   AdminDataRequestFeatureTypePage: () => <div data-testid="data-request-feature-type-page" />
 }));
@@ -147,6 +151,38 @@ describe('AdminRouter access guards', () => {
     const { findByTestId } = renderAdminRouter(authState, path);
 
     expect(await findByTestId(testId)).toBeVisible();
+  });
+
+  it.each([
+    ['a system administrator', [SYSTEM_ROLE.SYSTEM_ADMIN]],
+    ['a data administrator', [SYSTEM_ROLE.DATA_ADMINISTRATOR]]
+  ])('opens the series page for %s', async (_description, roleNames) => {
+    const authState = getMockAuthState({ base: SystemUserAuthState, overrides: { biohubUserWrapper: { roleNames } } });
+
+    const page = renderAdminRouter(authState, '/admin/series');
+
+    expect(await page.findByTestId('admin-series-list-page')).toBeVisible();
+  });
+
+  it('sends a user with no administrative role from the series page to the forbidden page', async () => {
+    const authState = getMockAuthState({
+      base: SystemUserAuthState,
+      overrides: { biohubUserWrapper: { roleNames: [] } }
+    });
+
+    const page = renderAdminRouter(authState, '/admin/series');
+
+    expect(await page.findByTestId('forbidden-page')).toBeVisible();
+    expect(page.queryByTestId('admin-series-list-page')).toBeNull();
+  });
+
+  it('asks an unauthenticated visitor of the series page to sign in', async () => {
+    const signinRedirect = vi.fn();
+    const authState = getMockAuthState({ base: UnauthenticatedUserAuthState, overrides: { auth: { signinRedirect } } });
+
+    renderAdminRouter(authState, '/admin/series');
+
+    await waitFor(() => expect(signinRedirect).toHaveBeenCalledTimes(1));
   });
 
   it('renders tickets route for system admin', async () => {
