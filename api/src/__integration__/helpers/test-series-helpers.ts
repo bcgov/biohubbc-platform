@@ -94,3 +94,43 @@ export async function endTestSeries(connection: IDBConnection, seriesId: number)
     WHERE series_id = ${seriesId};
   `);
 }
+
+/**
+ * Read the system users that are active members of a series' team, in id order.
+ *
+ * @param {IDBConnection} connection - The open connection to read on.
+ * @param {number} seriesId - The series whose team is read.
+ * @return {Promise<number[]>} The members' system user ids.
+ */
+export async function getTestSeriesTeamMemberIds(connection: IDBConnection, seriesId: number): Promise<number[]> {
+  const response = await connection.sql<{ system_user_id: number }>(SQL`
+    SELECT tm.system_user_id
+    FROM series s
+    JOIN team_member tm
+      ON tm.team_id = s.team_id
+    WHERE s.series_id = ${seriesId}
+      AND tm.record_end_date IS NULL
+    ORDER BY tm.system_user_id;
+  `);
+
+  return response.rows.map((row) => row.system_user_id);
+}
+
+/**
+ * Read an active system user other than the connection's own.
+ *
+ * @param {IDBConnection} connection - The open connection to read on.
+ * @return {Promise<number>} The system user id.
+ */
+export async function getOtherSystemUserId(connection: IDBConnection): Promise<number> {
+  const response = await connection.sql<{ system_user_id: number }>(SQL`
+    SELECT system_user_id
+    FROM "system_user"
+    WHERE system_user_id <> ${connection.systemUserId()}
+      AND record_end_date IS NULL
+    ORDER BY system_user_id
+    LIMIT 1;
+  `);
+
+  return response.rows[0].system_user_id;
+}

@@ -2,9 +2,10 @@ import chai, { expect } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import { getMockDBConnection, mockQueryResult } from '../__mocks__/db';
-import { MAX_ASSIGNABLE_SUBMISSION_RESULTS, MAX_SERIES_DEPTH } from '../constants/series';
+import { MAX_ASSIGNABLE_SUBMISSION_RESULTS, MAX_SERIES_DEPTH, MAX_SERIES_SEARCH_RESULTS } from '../constants/series';
 import { CountResult } from '../models/count';
 import {
+  MatchedSeries,
   SeriesRecord,
   SeriesWithCounts,
   SeriesWithPath,
@@ -328,6 +329,44 @@ describe('SeriesRepository', () => {
       );
       expect(statement.values).to.deep.equal([9, 'moose', 'moose', MAX_ASSIGNABLE_SUBMISSION_RESULTS]);
       expect(sqlStub.firstCall.args[1]).to.equal(SubmissionWithSeriesPath);
+    });
+  });
+
+  describe('getMatchedSeries', () => {
+    it('selects the active series of the contributor whose path contains the keyword, in path order, up to the limit', async () => {
+      const sqlStub = sinon.stub().resolves(mockQueryResult([]));
+      const repository = new SeriesRepository(getMockDBConnection({ sql: sqlStub }));
+
+      await repository.getMatchedSeries(7, 'moose');
+
+      const statement = sqlStub.firstCall.args[0];
+      expect(toSingleLine(statement.text)).to.equal(
+        'SELECT s.series_id, s.name, sp.path FROM series s ' +
+          `JOIN LATERAL ${toSingleLine(buildSeriesPathSubquery('s.series_id'))} sp ON true ` +
+          "WHERE s.contributor_id = $1 AND s.record_end_date IS NULL AND sp.path_text ILIKE '%' || $2 || '%' " +
+          'ORDER BY sp.path_names, s.series_id LIMIT $3;'
+      );
+      expect(statement.values).to.deep.equal([7, 'moose', MAX_SERIES_SEARCH_RESULTS]);
+    });
+
+    it('validates rows as MatchedSeries and returns them', async () => {
+      const rows: MatchedSeries[] = [
+        {
+          series_id: 2,
+          name: '2025',
+          path: [
+            { series_id: 1, name: 'Moose' },
+            { series_id: 2, name: '2025' }
+          ]
+        }
+      ];
+      const sqlStub = sinon.stub().resolves(mockQueryResult(rows));
+      const repository = new SeriesRepository(getMockDBConnection({ sql: sqlStub }));
+
+      const result = await repository.getMatchedSeries(7, 'moose');
+
+      expect(result).to.equal(rows);
+      expect(sqlStub.firstCall.args[1]).to.equal(MatchedSeries);
     });
   });
 });

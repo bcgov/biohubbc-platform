@@ -7,7 +7,7 @@
  */
 
 import { Knex } from 'knex';
-import { MAX_SERIES_DEPTH } from '../constants/series';
+import { MAX_SERIES_DEPTH, SERIES_PATH_SEPARATOR } from '../constants/series';
 
 /**
  * Predicate for a submission_feature row that has been published at least once.
@@ -147,12 +147,16 @@ export function buildSubmissionFeatureTerminalSubquery(submissionFeatureId: stri
 /**
  * The path of a series: every series from its root down to itself, and how many there are.
  *
- * Returns one row with two columns:
+ * Returns one row with four columns:
  * - `path`: a JSON array of `{ series_id, name }`, the root series first and the series itself last.
  * - `depth`: the number of entries in `path`, so 1 for a root series.
+ * - `path_text`: the names of the path joined by {@link SERIES_PATH_SEPARATOR}, the root first. For matching a keyword.
+ * - `path_names`: the lower-cased names of the path as an array, the root first. For ordering: arrays compare element by
+ *   element, so a series sorts directly before its subseries. The joined text does not guarantee that under the database
+ *   collation.
  *
- * The subquery always returns exactly one row. For a null or unknown series id `path` is NULL and `depth` is 0, so a
- * caller can place it with `JOIN LATERAL ... ON true` and keep rows that are in no series.
+ * The subquery always returns exactly one row. For a null or unknown series id `depth` is 0 and the other columns
+ * are NULL, so a caller can place it with `JOIN LATERAL ... ON true` and keep rows that are in no series.
  *
  * Ancestors are read whatever their `record_end_date`, so a path is never cut short. Whether the series itself is
  * active is for the caller's own `WHERE` to decide.
@@ -167,7 +171,7 @@ export function buildSubmissionFeatureTerminalSubquery(submissionFeatureId: stri
  * reference passed in must not use any of them.
  *
  * @param seriesIdColumn Trusted SQL reference to the series id the path is built for (e.g. 's.series_id').
- * @returns Lateral subquery SQL with `path` and `depth` columns and zero placeholders.
+ * @returns Lateral subquery SQL with `path`, `depth`, `path_text` and `path_names` columns and zero placeholders.
  */
 export function buildSeriesPathSubquery(seriesIdColumn: string): string {
   return `(
@@ -197,7 +201,9 @@ export function buildSeriesPathSubquery(seriesIdColumn: string): string {
         jsonb_build_object('series_id', series_path_chain.series_id, 'name', series_path_chain.name)
         ORDER BY series_path_chain.distance DESC
       ) AS path,
-      count(*)::integer AS depth
+      count(*)::integer AS depth,
+      string_agg(series_path_chain.name, '${SERIES_PATH_SEPARATOR}' ORDER BY series_path_chain.distance DESC) AS path_text,
+      array_agg(lower(series_path_chain.name) ORDER BY series_path_chain.distance DESC) AS path_names
     FROM series_path_chain
   )`;
 }

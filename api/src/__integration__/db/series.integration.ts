@@ -19,6 +19,7 @@ import {
   createTestContributor,
   createTestSeries,
   endTestSeries,
+  getOtherSystemUserId,
   getTestSubmissionContributorId
 } from '../helpers/test-series-helpers';
 import { createTestSubmission } from '../helpers/test-submission-helpers';
@@ -59,25 +60,6 @@ async function getTeamMemberIds(connection: IDBConnection, teamId: string): Prom
   `);
 
   return response.rows.map((row) => row.system_user_id);
-}
-
-/**
- * Read an active system user other than the connection's own.
- *
- * @param {IDBConnection} connection - The open connection to read on.
- * @return {Promise<number>} The system user id.
- */
-async function getOtherSystemUserId(connection: IDBConnection): Promise<number> {
-  const response = await connection.sql<{ system_user_id: number }>(SQL`
-    SELECT system_user_id
-    FROM "system_user"
-    WHERE system_user_id <> ${connection.systemUserId()}
-      AND record_end_date IS NULL
-    ORDER BY system_user_id
-    LIMIT 1;
-  `);
-
-  return response.rows[0].system_user_id;
 }
 
 /**

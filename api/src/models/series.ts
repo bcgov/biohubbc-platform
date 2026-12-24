@@ -123,3 +123,11 @@ export const SubmissionSeriesAssignment = z.object({
   series_id: z.number().nullable()
 });
 export type SubmissionSeriesAssignment = z.infer<typeof SubmissionSeriesAssignment>;
+
+/**
+ * A series found by a contributor's series search, with its path from the root down to itself.
+ */
+export const MatchedSeries = SeriesRecord.pick({ series_id: true, name: true }).extend({
+  path: z.array(SeriesPathItem)
+});
+export type MatchedSeries = z.infer<typeof MatchedSeries>;

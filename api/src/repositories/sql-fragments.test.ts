@@ -83,7 +83,10 @@ describe('sql-fragments', () => {
           `WHERE series_path_child.distance < ${MAX_SERIES_DEPTH} ) ` +
           "SELECT jsonb_agg( jsonb_build_object('series_id', series_path_chain.series_id, 'name', " +
           'series_path_chain.name) ORDER BY series_path_chain.distance DESC ) AS path, ' +
-          'count(*)::integer AS depth FROM series_path_chain )'
+          'count(*)::integer AS depth, ' +
+          "string_agg(series_path_chain.name, ' / ' ORDER BY series_path_chain.distance DESC) AS path_text, " +
+          'array_agg(lower(series_path_chain.name) ORDER BY series_path_chain.distance DESC) AS path_names ' +
+          'FROM series_path_chain )'
       );
     });
 

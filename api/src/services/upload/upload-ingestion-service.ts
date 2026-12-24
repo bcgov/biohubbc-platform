@@ -47,7 +47,8 @@ export class UploadIngestionService extends DBService {
   userService = new UserService(this.connection);
 
   /**
-   * Resolve submitters and create a submission upload for the authorized contributor.
+   * Resolve submitters and create a submission upload for the authorized contributor. The submission is filed in
+   * `input.seriesId` when one is given.
    * @param {CreateSubmissionArchiveUploadInput} input - Validated submission request with the contributor ID resolved by authorization middleware.
    * @return {Promise<PresignedUploadUrlResponse>} Multipart upload resources.
    * @memberof UploadIngestionService
@@ -64,7 +65,8 @@ export class UploadIngestionService extends DBService {
       name: input.name,
       description: input.description,
       comment: input.comment,
-      default_blueprint_id: defaultBlueprintId
+      default_blueprint_id: defaultBlueprintId,
+      series_id: input.seriesId ?? null
     };
     return this.startArchiveUpload(
       input.bytes,
