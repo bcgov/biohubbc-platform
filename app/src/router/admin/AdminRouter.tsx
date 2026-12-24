@@ -9,6 +9,7 @@ import { AdminDataRequestFeatureTypePage } from 'features/admin2/data-requests/d
 import { AdminSecurityPage } from 'features/admin2/security/AdminSecurityPage';
 import { AdminSecurityCategoryPage } from 'features/admin2/security/category/AdminSecurityCategoryPage';
 import { AdminSeriesListPage } from 'features/admin2/series/AdminSeriesListPage';
+import { AdminSeriesPage } from 'features/admin2/series/detail/AdminSeriesPage';
 import { AdminUsersPage } from 'features/admin2/users/AdminUsersPage';
 import { AdminPage } from 'features/admin2/AdminPage';
 import { SYSTEM_ROLE } from 'constants/roles';
@@ -79,6 +80,23 @@ export const AdminRouter = () => {
                 validSystemRoles={[SYSTEM_ROLE.SYSTEM_ADMIN, SYSTEM_ROLE.DATA_ADMINISTRATOR]}
                 fallback={<Navigate to="/forbidden" replace />}>
                 <AdminSeriesListPage />
+              </SystemRoleGuard>
+            </AuthenticatedRouteGuard>
+          </BaseLayout>
+        }
+      />
+
+      {/* Series detail route */}
+      <Route
+        path="series/:seriesId"
+        element={
+          <BaseLayout>
+            <PageTitle title="Series" description="View a series, its submissions and its subseries" />
+            <AuthenticatedRouteGuard>
+              <SystemRoleGuard
+                validSystemRoles={[SYSTEM_ROLE.SYSTEM_ADMIN, SYSTEM_ROLE.DATA_ADMINISTRATOR]}
+                fallback={<Navigate to="/forbidden" replace />}>
+                <AdminSeriesPage />
               </SystemRoleGuard>
             </AuthenticatedRouteGuard>
           </BaseLayout>
