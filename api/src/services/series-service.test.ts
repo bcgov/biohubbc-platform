@@ -1,14 +1,26 @@
 import chai, { expect } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
+import { captureRejection } from '../__integration__/helpers/test-rejection-helpers';
 import { getMockDBConnection } from '../__mocks__/db';
 import { MAX_SERIES_DEPTH } from '../constants/series';
 import { ApiConflictError, ApiNotFoundError, ApiValidationError } from '../errors/api-error';
-import { SeriesRecord, SeriesWithPath } from '../models/series';
+import {
+  CreateSeries,
+  SeriesRecord,
+  SeriesWithCounts,
+  SeriesWithPath,
+  SubmissionWithSeriesPath,
+  SubmissionWithUploadCount
+} from '../models/series';
+import { SubmissionUploadSubmitter } from '../models/submission-upload';
 import { Team } from '../models/team';
+import { ContributorRepository } from '../repositories/contributor-repository';
 import { SeriesRepository } from '../repositories/series-repository';
+import { ApiPaginationOptions } from '../zod-schema/pagination';
 import { TeamService } from './access-policy/team-service';
 import { SeriesService } from './series-service';
+import { UserService } from './user-service';
 
 chai.use(sinonChai);
 
@@ -48,21 +60,22 @@ const mockParent: SeriesWithPath = {
   path: [{ series_id: 10, name: 'Skeena Region Moose Habitat Monitoring' }]
 };
 
-/**
- * Await a promise that must reject, and return what it rejected with.
- *
- * @param {Promise<unknown>} promise - The promise expected to reject.
- * @return {Promise<unknown>} The rejection.
- */
-async function captureRejection(promise: Promise<unknown>): Promise<unknown> {
-  try {
-    await promise;
-  } catch (error) {
-    return error;
-  }
+const mockSeriesWithCounts: SeriesWithCounts = {
+  series_id: 11,
+  name: '2025',
+  description: null,
+  contributor_id: 1,
+  contributor_name: 'SIMS',
+  subseries_count: 2,
+  submission_count: 3
+};
 
-  return expect.fail('Expected the promise to reject');
-}
+const mockSubmission: SubmissionWithUploadCount = {
+  submission_id: 12,
+  name: 'Moose survey',
+  submitted_timestamp: '2026-10-01T00:00:00.000Z',
+  upload_count: 2
+};
 
 describe('SeriesService', () => {
   let service: SeriesService;
@@ -287,6 +300,238 @@ describe('SeriesService', () => {
 
       expect(error).to.be.instanceOf(ApiNotFoundError);
       expect((error as ApiNotFoundError).message).to.equal('Series not found');
+    });
+  });
+
+  describe('createSeries', () => {
+    const newSeries: CreateSeries = { contributor_id: 1, parent_series_id: null, name: 'Moose', description: null };
+    const submitters: SubmissionUploadSubmitter[] = [
+      { guid: 'ABC', identifier: 'first', identitySource: 'IDIR' },
+      { guid: 'DEF', identifier: 'second', identitySource: 'IDIR' }
+    ];
+    let findContributorStub: sinon.SinonStub;
+    let validateSubmittersActiveStub: sinon.SinonStub;
+    let ensureSystemUsersStub: sinon.SinonStub;
+
+    beforeEach(() => {
+      service = new SeriesService(getMockDBConnection({ systemUserId: () => 5 }));
+      findContributorStub = sinon
+        .stub(ContributorRepository.prototype, 'findContributorById')
+        .resolves({ contributor_id: 1, client_id: 'SIMS' });
+      validateSubmittersActiveStub = sinon.stub(UserService.prototype, 'validateSubmittersActive').resolves();
+      ensureSystemUsersStub = sinon.stub(UserService.prototype, 'ensureSystemUsers').resolves([12, 13]);
+    });
+
+    it('rejects an unknown or ended contributor before resolving submitters or creating anything', async () => {
+      findContributorStub.resolves(undefined);
+      const insert = sinon.stub(service, 'insertSeries');
+
+      const error = await captureRejection(service.createSeries(newSeries, submitters));
+
+      expect(error).to.be.instanceOf(ApiValidationError);
+      expect((error as ApiValidationError).message).to.equal('Contributor not found');
+      expect(ensureSystemUsersStub).to.have.callCount(0);
+      expect(insert).to.have.callCount(0);
+    });
+
+    it('rejects an inactive submitter before adding any submitter or creating anything', async () => {
+      const failure = new ApiValidationError('Submitter account is inactive');
+      validateSubmittersActiveStub.rejects(failure);
+      const insert = sinon.stub(service, 'insertSeries');
+
+      const error = await captureRejection(service.createSeries(newSeries, submitters));
+
+      expect(error).to.equal(failure);
+      expect(validateSubmittersActiveStub).to.have.been.calledOnceWithExactly(submitters);
+      expect(ensureSystemUsersStub).to.have.callCount(0);
+      expect(insert).to.have.callCount(0);
+    });
+
+    it('puts the caller and the resolved submitters on the team and returns the series read back', async () => {
+      const insert = sinon.stub(service, 'insertSeries').resolves(mockRecord);
+      const get = sinon.stub(service, 'getSeries').resolves(mockParent);
+
+      const result = await service.createSeries(newSeries, submitters);
+
+      expect(result).to.equal(mockParent);
+      expect(findContributorStub).to.have.been.calledOnceWithExactly(1);
+      expect(ensureSystemUsersStub).to.have.been.calledOnceWithExactly(submitters);
+      expect(insert).to.have.been.calledOnceWithExactly(newSeries, [5, 12, 13]);
+      expect(get).to.have.been.calledOnceWithExactly(10);
+    });
+
+    it('passes a rule the series breaks through', async () => {
+      const failure = new ApiConflictError('A series with this name already exists');
+      sinon.stub(service, 'insertSeries').rejects(failure);
+      const get = sinon.stub(service, 'getSeries');
+
+      const error = await captureRejection(service.createSeries(newSeries, submitters));
+
+      expect(error).to.equal(failure);
+      expect(get).to.have.callCount(0);
+    });
+  });
+
+  describe('getSeriesList', () => {
+    it('returns the page of root series and its totals', async () => {
+      const list = sinon.stub(SeriesRepository.prototype, 'getSeriesList').resolves([mockSeriesWithCounts]);
+      const count = sinon.stub(SeriesRepository.prototype, 'getSeriesCount').resolves(21);
+      const pagination: ApiPaginationOptions = { page: 3, limit: 10, sort: 'name', order: 'asc' };
+
+      const result = await service.getSeriesList({ keyword: 'moose' }, pagination);
+
+      expect(list).to.have.been.calledOnceWithExactly({ parentSeriesId: null, keyword: 'moose' }, pagination);
+      expect(count).to.have.been.calledOnceWithExactly({ parentSeriesId: null, keyword: 'moose' });
+      expect(result).to.eql({
+        series: [mockSeriesWithCounts],
+        pagination: { total: 21, per_page: 10, current_page: 3, last_page: 3, sort: 'name', order: 'asc' }
+      });
+    });
+
+    for (const { keyword, expected } of [
+      { keyword: '  moose ', expected: 'moose' },
+      { keyword: '   ', expected: undefined }
+    ]) {
+      it(`filters by ${JSON.stringify(expected)} for the keyword ${JSON.stringify(keyword)}`, async () => {
+        const list = sinon.stub(SeriesRepository.prototype, 'getSeriesList').resolves([]);
+        const count = sinon.stub(SeriesRepository.prototype, 'getSeriesCount').resolves(0);
+        const pagination: ApiPaginationOptions = { page: 1, limit: 25 };
+
+        await service.getSeriesList({ keyword }, pagination);
+
+        expect(list).to.have.been.calledOnceWithExactly({ parentSeriesId: null, keyword: expected }, pagination);
+        expect(count).to.have.been.calledOnceWithExactly({ parentSeriesId: null, keyword: expected });
+      });
+    }
+  });
+
+  describe('getSubseriesList', () => {
+    const pagination: ApiPaginationOptions = { page: 1, limit: 25 };
+
+    for (const { keyword, expected } of [
+      { keyword: '  2025 ', expected: '2025' },
+      { keyword: '   ', expected: undefined }
+    ]) {
+      it(`filters by ${JSON.stringify(expected)} for the keyword ${JSON.stringify(keyword)}`, async () => {
+        const list = sinon.stub(SeriesRepository.prototype, 'getSeriesList').resolves([]);
+        const count = sinon.stub(SeriesRepository.prototype, 'getSeriesCount').resolves(0);
+
+        await service.getSubseriesList(10, { keyword }, pagination);
+
+        expect(list).to.have.been.calledOnceWithExactly({ parentSeriesId: 10, keyword: expected }, pagination);
+        expect(count).to.have.been.calledOnceWithExactly({ parentSeriesId: 10, keyword: expected });
+      });
+    }
+
+    it('returns the page of direct subseries and its totals', async () => {
+      const list = sinon.stub(SeriesRepository.prototype, 'getSeriesList').resolves([mockSeriesWithCounts]);
+      const count = sinon.stub(SeriesRepository.prototype, 'getSeriesCount').resolves(1);
+
+      const result = await service.getSubseriesList(10, {}, pagination);
+
+      expect(findSeriesWithPathStub).to.have.been.calledOnceWithExactly(10);
+      expect(list).to.have.been.calledOnceWithExactly({ parentSeriesId: 10, keyword: undefined }, pagination);
+      expect(count).to.have.been.calledOnceWithExactly({ parentSeriesId: 10, keyword: undefined });
+      expect(result).to.eql({
+        series: [mockSeriesWithCounts],
+        pagination: { total: 1, per_page: 25, current_page: 1, last_page: 1, sort: undefined, order: undefined }
+      });
+    });
+
+    it('answers not found for a missing or ended series before listing', async () => {
+      const failure = new ApiNotFoundError('Series not found');
+      sinon.stub(service, 'getSeries').rejects(failure);
+      const list = sinon.stub(SeriesRepository.prototype, 'getSeriesList');
+      const count = sinon.stub(SeriesRepository.prototype, 'getSeriesCount');
+
+      const error = await captureRejection(service.getSubseriesList(10, {}, pagination));
+
+      expect(error).to.equal(failure);
+      expect(list).to.have.callCount(0);
+      expect(count).to.have.callCount(0);
+    });
+  });
+
+  describe('getSeriesSubmissionList', () => {
+    const pagination: ApiPaginationOptions = { page: 2, limit: 10, sort: 'upload_count', order: 'desc' };
+
+    it('returns the page of submissions and its totals', async () => {
+      const list = sinon.stub(SeriesRepository.prototype, 'getSeriesSubmissionList').resolves([mockSubmission]);
+      const count = sinon.stub(SeriesRepository.prototype, 'getSeriesSubmissionCount').resolves(11);
+
+      const result = await service.getSeriesSubmissionList(10, pagination);
+
+      expect(findSeriesWithPathStub).to.have.been.calledOnceWithExactly(10);
+      expect(list).to.have.been.calledOnceWithExactly(10, pagination);
+      expect(count).to.have.been.calledOnceWithExactly(10);
+      expect(result).to.eql({
+        submissions: [mockSubmission],
+        pagination: { total: 11, per_page: 10, current_page: 2, last_page: 2, sort: 'upload_count', order: 'desc' }
+      });
+    });
+
+    it('answers not found for a missing or ended series before listing', async () => {
+      const failure = new ApiNotFoundError('Series not found');
+      sinon.stub(service, 'getSeries').rejects(failure);
+      const list = sinon.stub(SeriesRepository.prototype, 'getSeriesSubmissionList');
+      const count = sinon.stub(SeriesRepository.prototype, 'getSeriesSubmissionCount');
+
+      const error = await captureRejection(service.getSeriesSubmissionList(10, pagination));
+
+      expect(error).to.equal(failure);
+      expect(list).to.have.callCount(0);
+      expect(count).to.have.callCount(0);
+    });
+  });
+
+  describe('getAssignableSubmissions', () => {
+    it('searches with the keyword trimmed', async () => {
+      const rows: SubmissionWithSeriesPath[] = [
+        { submission_id: 12, name: 'Moose survey', series_id: null, series_path: null }
+      ];
+      const search = sinon.stub(SeriesRepository.prototype, 'getAssignableSubmissions').resolves(rows);
+
+      const result = await service.getAssignableSubmissions(10, '  moose ');
+
+      expect(result).to.equal(rows);
+      expect(findSeriesWithPathStub).to.have.been.calledOnceWithExactly(10);
+      expect(search).to.have.been.calledOnceWithExactly(10, 'moose');
+    });
+
+    it('answers not found for a missing or ended series before searching', async () => {
+      const failure = new ApiNotFoundError('Series not found');
+      sinon.stub(service, 'getSeries').rejects(failure);
+      const search = sinon.stub(SeriesRepository.prototype, 'getAssignableSubmissions');
+
+      const error = await captureRejection(service.getAssignableSubmissions(10, 'moose'));
+
+      expect(error).to.equal(failure);
+      expect(search).to.have.callCount(0);
+    });
+  });
+
+  describe('getSeriesOwnedByContributor', () => {
+    it('returns a series of the contributor', async () => {
+      const result = await service.getSeriesOwnedByContributor(10, 1);
+
+      expect(result).to.equal(mockParent);
+      expect(findSeriesWithPathStub).to.have.been.calledOnceWithExactly(10);
+    });
+
+    it('rejects a series of another contributor with a conflict', async () => {
+      const error = await captureRejection(service.getSeriesOwnedByContributor(10, 2));
+
+      expect(error).to.be.instanceOf(ApiConflictError);
+      expect((error as ApiConflictError).message).to.equal('Series belongs to another contributor');
+    });
+
+    it('answers not found for a missing or ended series', async () => {
+      const failure = new ApiNotFoundError('Series not found');
+      sinon.stub(service, 'getSeries').rejects(failure);
+
+      const error = await captureRejection(service.getSeriesOwnedByContributor(10, 1));
+
+      expect(error).to.equal(failure);
     });
   });
 });

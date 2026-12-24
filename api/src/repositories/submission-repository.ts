@@ -7,6 +7,7 @@ import {
 import { getKnex, getKnexQueryBuilder } from '../database/db';
 import { ApiExecuteSQLError, ApiNotFoundError } from '../errors/api-error';
 import { CountResult } from '../models/count';
+import { SubmissionSeriesAssignment } from '../models/series';
 import {
   AdminSubmissionListFilters,
   AdminSubmissionListItem,
@@ -392,6 +393,61 @@ export class SubmissionRepository extends BaseRepository {
     if (response.rowCount !== 1) {
       throw new ApiNotFoundError('Submission not found', [
         'SubmissionRepository->updateSubmissionDefaultBlueprint',
+        { submissionId }
+      ]);
+    }
+  }
+
+  /**
+   * Find the contributor and the current series of an active submission.
+   *
+   * @param {number} submissionId - The submission to read.
+   * @returns {Promise<SubmissionSeriesAssignment | undefined>} The submission's contributor and series, or
+   * undefined when no active submission has the id.
+   * @memberof SubmissionRepository
+   */
+  async findSubmissionSeriesAssignment(submissionId: number): Promise<SubmissionSeriesAssignment | undefined> {
+    const sqlStatement = SQL`
+      SELECT
+        submission_id,
+        contributor_id,
+        series_id
+      FROM
+        submission
+      WHERE
+        submission_id = ${submissionId}
+        AND record_end_date IS NULL;
+    `;
+
+    const response = await this.connection.sql(sqlStatement, SubmissionSeriesAssignment);
+
+    return response.rows[0];
+  }
+
+  /**
+   * File an active submission in a series, or in none.
+   *
+   * @param {number} submissionId - The submission to update.
+   * @param {(number | null)} seriesId - The series the submission is filed in; null for none.
+   * @returns {Promise<void>} Resolves after the submission's series has been set.
+   * @throws {ApiNotFoundError} If no active submission was updated.
+   * @memberof SubmissionRepository
+   */
+  async updateSubmissionSeries(submissionId: number, seriesId: number | null): Promise<void> {
+    const sqlStatement = SQL`
+      UPDATE submission
+      SET
+        series_id = ${seriesId}
+      WHERE
+        submission_id = ${submissionId}
+        AND record_end_date IS NULL;
+    `;
+
+    const response = await this.connection.sql(sqlStatement);
+
+    if (response.rowCount !== 1) {
+      throw new ApiNotFoundError('Submission not found', [
+        'SubmissionRepository->updateSubmissionSeries',
         { submissionId }
       ]);
     }

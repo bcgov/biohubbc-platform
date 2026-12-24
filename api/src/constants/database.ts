@@ -1,4 +1,10 @@
 /**
+ * The largest id an `integer` primary key can hold. The database raises an error, rather than finding no row, for a
+ * larger one, so a request field that takes an id is bounded by it.
+ */
+export const MAX_INTEGER_ID = 2147483647;
+
+/**
  * The identity source of the authenticated user.
  *
  * @export

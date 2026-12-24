@@ -49,6 +49,23 @@ export class ContributorRepository extends BaseRepository {
   }
 
   /**
+   * Find an active contributor by its id.
+   *
+   * @param {number} contributorId - The contributor to find.
+   * @returns {Promise<Contributor | undefined>} The contributor, or undefined when no active contributor has the id.
+   * @memberof ContributorRepository
+   */
+  async findContributorById(contributorId: number): Promise<Contributor | undefined> {
+    const sqlStatement = SQL`
+      SELECT contributor_id, client_id FROM contributor WHERE contributor_id = ${contributorId} AND record_end_date IS NULL;
+    `;
+
+    const response = await this.connection.sql(sqlStatement, Contributor);
+
+    return response.rows[0];
+  }
+
+  /**
    * Find an active contributor by client ID together with the caller's active membership.
    *
    * @param {string} clientId - Effective client ID for submission attribution.

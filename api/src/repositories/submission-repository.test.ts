@@ -420,6 +420,77 @@ describe('SubmissionRepository', () => {
     });
   });
 
+  describe('findSubmissionSeriesAssignment', () => {
+    afterEach(() => {
+      sinon.restore();
+    });
+
+    it('reads the contributor and the series of an active submission', async () => {
+      const sql = sinon.stub().resolves({ rowCount: 1, rows: [{ submission_id: 7, contributor_id: 3, series_id: 9 }] });
+      const submissionRepository = new SubmissionRepository(getMockDBConnection({ sql }));
+
+      const result = await submissionRepository.findSubmissionSeriesAssignment(7);
+
+      expect(result).to.deep.equal({ submission_id: 7, contributor_id: 3, series_id: 9 });
+      const statement = sql.firstCall.args[0];
+      expect(statement.text.replace(/\s+/g, ' ').trim()).to.equal(
+        'SELECT submission_id, contributor_id, series_id FROM submission WHERE submission_id = $1 AND record_end_date IS NULL;'
+      );
+      expect(statement.values).to.deep.equal([7]);
+    });
+
+    it('resolves undefined when no active submission has the id', async () => {
+      const sql = sinon.stub().resolves({ rowCount: 0, rows: [] });
+      const submissionRepository = new SubmissionRepository(getMockDBConnection({ sql }));
+
+      const result = await submissionRepository.findSubmissionSeriesAssignment(7);
+
+      expect(result).to.be.undefined;
+    });
+  });
+
+  describe('updateSubmissionSeries', () => {
+    afterEach(() => {
+      sinon.restore();
+    });
+
+    it('sets the series of the active submission and no other column', async () => {
+      const sql = sinon.stub().resolves({ rowCount: 1, rows: [] });
+      const submissionRepository = new SubmissionRepository(getMockDBConnection({ sql }));
+
+      await submissionRepository.updateSubmissionSeries(7, 9);
+
+      expect(sql).to.have.been.calledOnce;
+      const statement = sql.firstCall.args[0];
+      expect(statement.text.replace(/\s+/g, ' ').trim()).to.equal(
+        'UPDATE submission SET series_id = $1 WHERE submission_id = $2 AND record_end_date IS NULL;'
+      );
+      expect(statement.values).to.deep.equal([9, 7]);
+    });
+
+    it('clears the series when given null', async () => {
+      const sql = sinon.stub().resolves({ rowCount: 1, rows: [] });
+      const submissionRepository = new SubmissionRepository(getMockDBConnection({ sql }));
+
+      await submissionRepository.updateSubmissionSeries(7, null);
+
+      expect(sql.firstCall.args[0].values).to.deep.equal([null, 7]);
+    });
+
+    it('throws not found when no active submission was updated', async () => {
+      const sql = sinon.stub().resolves({ rowCount: 0, rows: [] });
+      const submissionRepository = new SubmissionRepository(getMockDBConnection({ sql }));
+
+      try {
+        await submissionRepository.updateSubmissionSeries(7, 9);
+        expect.fail('Expected ApiNotFoundError');
+      } catch (error) {
+        expect(error).to.be.instanceOf(ApiNotFoundError);
+        expect((error as ApiNotFoundError).message).to.equal('Submission not found');
+      }
+    });
+  });
+
   describe('insertSubmissionRecordWithPotentialConflict', () => {
     it('should insert or retrieve a submission successfully', async () => {
       const mockQueryResponse = {
