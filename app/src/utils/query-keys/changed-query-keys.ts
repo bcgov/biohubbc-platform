@@ -158,11 +158,12 @@ const submissionSecurity = (submissionId: number) => [
 ];
 
 /**
- * A new submission, which joins the submission lists and opens a ticket.
+ * A new submission, which joins the submission lists and opens a ticket, and which may be filed in a series: the series
+ * lists, which count each series' submissions, the submission list of its series, and the search for submissions to file.
  *
  * @returns The keys to refresh.
  */
-const submissionCreated = () => [[QUERY_KEY_ROOT.SUBMISSION], ...ticketLists()];
+const submissionCreated = () => [[QUERY_KEY_ROOT.SUBMISSION], seriesQueryKeys.all(), ...ticketLists()];
 
 /**
  * The system users list, the user pickers that search it, and the signed-in user's own record, whose roles decide
@@ -284,7 +285,7 @@ const boardSwimlane = (boardId: string) => [
 ];
 
 /**
- * A new series: any series list can gain a row or show a new subseries count.
+ * A new series: any series list or picker can gain a row, and a list can show a new subseries count.
  *
  * The series comes with its own team, which joins the teams lists.
  *
@@ -294,8 +295,8 @@ const series = () => [seriesQueryKeys.all(), teamQueryKeys.lists()];
 
 /**
  * A submission filed in, moved between or taken out of a series: the series lists, which count each series'
- * submissions, the submission list of each series, and the search for submissions to file, which shows the series each
- * is in.
+ * submissions, the submission list of each series, the search for submissions to file, which shows the series each is
+ * in, and the series shown on the submission's own page.
  *
  * @returns The keys to refresh.
  */

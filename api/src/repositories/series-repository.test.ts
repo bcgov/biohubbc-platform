@@ -369,4 +369,42 @@ describe('SeriesRepository', () => {
       expect(sqlStub.firstCall.args[1]).to.equal(MatchedSeries);
     });
   });
+
+  describe('findSubmissionWithSeriesPath', () => {
+    it('reads the active submission and its series path in one statement', async () => {
+      const row: SubmissionWithSeriesPath = {
+        submission_id: 7,
+        name: 'Moose 2025',
+        series_id: 3,
+        series_path: [
+          { series_id: 1, name: 'Moose Monitoring' },
+          { series_id: 3, name: '2025' }
+        ]
+      };
+      const sqlStub = sinon.stub().resolves(mockQueryResult([row]));
+      const repository = new SeriesRepository(getMockDBConnection({ sql: sqlStub }));
+
+      const result = await repository.findSubmissionWithSeriesPath(7);
+
+      expect(result).to.equal(row);
+      expect(sqlStub).to.have.been.calledOnce;
+      const statement = sqlStub.firstCall.args[0];
+      expect(toSingleLine(statement.text)).to.equal(
+        'SELECT sub.submission_id, sub.name, sub.series_id, sp.path AS series_path FROM submission sub ' +
+          `JOIN LATERAL ${toSingleLine(buildSeriesPathSubquery('sub.series_id'))} sp ON true ` +
+          'WHERE sub.submission_id = $1 AND sub.record_end_date IS NULL;'
+      );
+      expect(statement.values).to.deep.equal([7]);
+      expect(sqlStub.firstCall.args[1]).to.equal(SubmissionWithSeriesPath);
+    });
+
+    it('resolves undefined when no active submission has the id', async () => {
+      const sqlStub = sinon.stub().resolves(mockQueryResult([]));
+      const repository = new SeriesRepository(getMockDBConnection({ sql: sqlStub }));
+
+      const result = await repository.findSubmissionWithSeriesPath(7);
+
+      expect(result).to.be.undefined;
+    });
+  });
 });
