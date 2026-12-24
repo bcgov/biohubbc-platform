@@ -3,6 +3,7 @@ import { describe } from 'mocha';
 import { QueryResult } from 'pg';
 import sinon from 'sinon';
 import { getMockDBConnection, mockQueryResult } from '../../__mocks__/db';
+import { SeriesTeamRecord } from '../../models/team-authorization';
 import { TeamAuthorizationRepository } from './team-authorization-repository';
 
 describe('TeamAuthorizationRepository', () => {
@@ -188,6 +189,47 @@ describe('TeamAuthorizationRepository', () => {
 
       const repository = new TeamAuthorizationRepository(mockConnection);
       await repository.findTeamMembershipBySubmissionUuid(1, submissionUuid);
+    });
+  });
+
+  describe('findTeamMembershipBySeriesId', () => {
+    it('returns a record when the user is on the series team', async () => {
+      const mockConnection = getMockDBConnection({
+        knex: async () => mockQueryResult([{ series_id: 7, record_end_date: null }])
+      });
+
+      const repository = new TeamAuthorizationRepository(mockConnection);
+      const result = await repository.findTeamMembershipBySeriesId(12, 7);
+
+      expect(result).to.eql({ series_id: 7, record_end_date: null });
+    });
+
+    it('returns null when the user has no membership of the series team', async () => {
+      const mockConnection = getMockDBConnection({ knex: async () => mockQueryResult([]) });
+
+      const repository = new TeamAuthorizationRepository(mockConnection);
+      const result = await repository.findTeamMembershipBySeriesId(12, 7);
+
+      expect(result).to.be.null;
+    });
+
+    it('joins through series.team_id and requires an active series, team and membership', async () => {
+      const execute = sinon.stub().resolves(mockQueryResult([]));
+
+      const repository = new TeamAuthorizationRepository(getMockDBConnection({ knex: execute }));
+      await repository.findTeamMembershipBySeriesId(12, 7);
+
+      expect(execute.callCount).to.equal(1);
+      const query = execute.firstCall.args[0].toSQL();
+      expect(query.sql).to.equal(
+        'select "s"."series_id", "tm"."record_end_date" from "series" as "s" ' +
+          'inner join "team" as "team" on "team"."team_id" = "s"."team_id" ' +
+          'inner join "team_member" as "tm" on "tm"."team_id" = "s"."team_id" ' +
+          'where "s"."series_id" = ? and "tm"."system_user_id" = ? and "s"."record_end_date" is null ' +
+          'and "team"."record_end_date" is null and "tm"."record_end_date" is null limit ?'
+      );
+      expect(query.bindings).to.eql([7, 12, 1]);
+      expect(execute.firstCall.args[1]).to.equal(SeriesTeamRecord);
     });
   });
 

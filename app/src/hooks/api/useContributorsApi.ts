@@ -11,12 +11,14 @@ import {
   IContributorFilters,
   IContributorUserFilters,
   IContributorsResponse,
-  IContributorUsersResponse
+  IContributorSubmittersResponse,
+  IContributorUsersResponse,
+  IMyContributorsResponse
 } from 'interfaces/useContributorsApi.interface';
 import { ApiPaginationRequestOptions, ApiPaginationResponseParams } from 'types/pagination';
 
 /**
- * Administrative contributor and relationship API operations.
+ * Administrative contributor and relationship API operations, and the reads of a user's own contributors.
  * @param axios - Authenticated API client.
  * @returns Resource operations.
  */
@@ -179,6 +181,31 @@ export const useContributorsApi = (axios: AxiosInstance) => {
     );
     return data;
   };
+  /**
+   * List the contributors the signed-in user is a member of.
+   * @param options - Request cancellation.
+   * @returns The contributors, by client id.
+   */
+  const listMyContributors = async (options?: Pick<AxiosRequestConfig, 'signal'>): Promise<IMyContributorsResponse> => {
+    const { data } = await axios.get<IMyContributorsResponse>('/api/contributor', options);
+    return data;
+  };
+  /**
+   * List the other members of a contributor who can be named as submitters.
+   * @param clientId - Client id of a contributor the signed-in user is a member of.
+   * @param options - Request cancellation.
+   * @returns The members, by display name.
+   */
+  const listContributorSubmitters = async (
+    clientId: string,
+    options?: Pick<AxiosRequestConfig, 'signal'>
+  ): Promise<IContributorSubmittersResponse> => {
+    const { data } = await axios.get<IContributorSubmittersResponse>('/api/contributor/submitter', {
+      params: { clientId },
+      ...options
+    });
+    return data;
+  };
   return {
     listSystemUserOptions,
     listContributors,
@@ -192,6 +219,8 @@ export const useContributorsApi = (axios: AxiosInstance) => {
     deleteContributorUser,
     listContributorCodesets,
     getContributorCodeset,
-    listContributorCodesetCodes
+    listContributorCodesetCodes,
+    listMyContributors,
+    listContributorSubmitters
   };
 };

@@ -3,6 +3,9 @@ import { MAX_SERIES_DEPTH } from '../constants/series';
 import { IDBConnection } from '../database/db';
 import { ApiConflictError, ApiNotFoundError, ApiValidationError } from '../errors/api-error';
 import {
+  AccessibleSeries,
+  AccessibleSeriesFilters,
+  AccessibleSeriesWithContents,
   CreateSeries,
   MatchedSeries,
   SeriesListFilters,
@@ -324,5 +327,58 @@ export class SeriesService extends DBService {
     }
 
     return submission;
+  }
+
+  /**
+   * Get one page of the active series whose own team a user is on, at any level, with the total matching the filters.
+   *
+   * @param {number} systemUserId - The user whose series are listed.
+   * @param {AccessibleSeriesFilters} filters - Optional keyword matched against the series path, ignoring case and
+   * surrounding whitespace. A blank keyword matches every series.
+   * @param {ApiPaginationOptions} pagination - Page, page size and sort.
+   * @return {Promise<{ series: AccessibleSeries[]; pagination: ApiPaginationResults }>} The page and its totals.
+   * @memberof SeriesService
+   */
+  async getAccessibleSeriesList(
+    systemUserId: number,
+    filters: AccessibleSeriesFilters,
+    pagination: ApiPaginationOptions
+  ): Promise<{ series: AccessibleSeries[]; pagination: ApiPaginationResults }> {
+    const listFilters: AccessibleSeriesFilters = { keyword: filters.keyword?.trim() || undefined };
+
+    const [series, total] = await Promise.all([
+      this.seriesRepository.getAccessibleSeriesList(systemUserId, listFilters, pagination),
+      this.seriesRepository.getAccessibleSeriesCount(systemUserId, listFilters)
+    ]);
+
+    return { series, pagination: makePaginationResponse(total, pagination) };
+  }
+
+  /**
+   * Get an active series as a user sees it: its path with each entry flagged as one the user can open or not, the
+   * direct subseries they can open, and the submissions filed in it that they can open.
+   *
+   * Being on the series' team opens neither its subseries nor its submissions: each is listed only when the user is on
+   * its own team. The user's access to the series itself is decided by the caller.
+   *
+   * @param {number} seriesId - The series to get.
+   * @param {number} systemUserId - The user the series is shown to.
+   * @return {Promise<AccessibleSeriesWithContents>} The series, its subseries and its submissions.
+   * @throws {ApiNotFoundError} If the series does not exist or has ended.
+   * @memberof SeriesService
+   */
+  async getAccessibleSeries(seriesId: number, systemUserId: number): Promise<AccessibleSeriesWithContents> {
+    const series = await this.seriesRepository.findSeriesWithAccessiblePath(seriesId, systemUserId);
+
+    if (!series) {
+      throw new ApiNotFoundError('Series not found');
+    }
+
+    const [subseries, submissions] = await Promise.all([
+      this.seriesRepository.getAccessibleSubseries(seriesId, systemUserId),
+      this.seriesRepository.getAccessibleSeriesSubmissions(seriesId, systemUserId)
+    ]);
+
+    return { series, subseries, submissions };
   }
 }

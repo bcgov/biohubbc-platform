@@ -1,18 +1,17 @@
 import Box from '@mui/material/Box';
-import Breadcrumbs from '@mui/material/Breadcrumbs';
-import Link from '@mui/material/Link';
 import Skeleton from '@mui/material/Skeleton';
-import Typography from '@mui/material/Typography';
 import { useQuery } from '@tanstack/react-query';
+import { BreadcrumbTrail } from 'components/breadcrumbs/BreadcrumbTrail';
 import { QueryErrorDialog } from 'components/dialog/QueryErrorDialog';
 import { SkeletonTable } from 'components/loading/SkeletonLoaders';
 import { PageSection } from 'components/section/PageSection';
 import { useApi } from 'hooks/useApi';
 import { AdminPageLayout } from 'layouts/AdminPageLayout';
-import { Navigate, Link as RouterLink, useSearchParams } from 'react-router-dom';
+import { Navigate, useSearchParams } from 'react-router-dom';
 import { seriesQueryKeys } from 'utils/query-keys/series-query-keys';
 import { getPageQueryState } from 'utils/page-query';
 import { buildAdminSeriesPath } from 'utils/routes';
+import { buildSeriesBreadcrumbItems } from 'utils/series';
 import { AdminSeriesSubmissionsContent } from './AdminSeriesSubmissionsContent';
 import { AdminSeriesSubseriesContent } from './AdminSeriesSubseriesContent';
 
@@ -66,27 +65,19 @@ export const AdminSeriesPageContent = (props: IAdminSeriesPageContentProps) => {
       description={series?.description}
       descriptionDialogTitle="Series description"
       breadcrumbs={
-        <Breadcrumbs aria-label="breadcrumb">
-          <Link component={RouterLink} to="/admin" underline="hover" color="inherit">
-            Administration
-          </Link>
-          <Link component={RouterLink} to="/admin/series" underline="hover" color="inherit">
-            Series
-          </Link>
-          {series?.path.slice(0, -1).map((ancestor) => (
-            <Link
-              key={ancestor.series_id}
-              component={RouterLink}
-              to={buildAdminSeriesPath(ancestor.series_id)}
-              underline="hover"
-              color="inherit">
-              {ancestor.name}
-            </Link>
-          ))}
-          <Typography variant="inherit" color="text.primary" aria-current="page">
-            {seriesQuery.isPending ? <Skeleton variant="text" width={120} /> : (series?.name ?? 'Series')}
-          </Typography>
-        </Breadcrumbs>
+        seriesQuery.isPending ? (
+          <Skeleton variant="text" width={240} />
+        ) : (
+          <BreadcrumbTrail
+            ariaLabel="breadcrumb"
+            items={[
+              { key: 'administration', label: 'Administration', to: '/admin' },
+              { key: 'series-list', label: 'Series', to: '/admin/series' },
+              ...buildSeriesBreadcrumbItems(series?.path.slice(0, -1) ?? [], buildAdminSeriesPath),
+              { key: 'current', label: series?.name ?? 'Series' }
+            ]}
+          />
+        )
       }
       tabs={[
         { value: 'submissions', label: 'Submissions', id: 'series-tab-submissions', ariaControls: 'series-panel' },

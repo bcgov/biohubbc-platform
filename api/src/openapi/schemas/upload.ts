@@ -1,5 +1,5 @@
 import { OpenAPIV3 } from 'openapi-types';
-import { MAX_INTEGER_ID, SYSTEM_IDENTITY_SOURCE } from '../../constants/database';
+import { MAX_INTEGER_ID, SUBMITTER_IDENTITY_SOURCES } from '../../constants/database';
 import {
   RequestedSubmissionUploadDecision,
   SubmissionUploadDecision,
@@ -32,7 +32,7 @@ export const SubmitterSchema: OpenAPIV3.SchemaObject = {
     },
     identitySource: {
       type: 'string',
-      enum: [SYSTEM_IDENTITY_SOURCE.IDIR, SYSTEM_IDENTITY_SOURCE.BCEID_BASIC, SYSTEM_IDENTITY_SOURCE.BCEID_BUSINESS],
+      enum: SUBMITTER_IDENTITY_SOURCES,
       description: "The submitting user's identity source."
     }
   }

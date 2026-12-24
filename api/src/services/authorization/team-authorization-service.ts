@@ -26,6 +26,7 @@ export class TeamAuthorizationService extends DBService {
    * - `data_request`: membership in the data-request visibility team.
    * - `submission_upload`: membership in both the upload's team and its submission's team.
    * - `submission`: membership in the submission's team, resolved by its explicitly named ID or UUID.
+   * - `series`: membership in the series' own team; the team of a parent, a subseries or a submission does not count.
    *
    * @param {number} systemUserId
    * @param {TeamAuthorizationEntity} entity
@@ -62,6 +63,10 @@ export class TeamAuthorizationService extends DBService {
                 systemUserId,
                 entity.submissionUuid
               );
+        break;
+
+      case 'series':
+        record = await this.teamAuthorizationRepository.findTeamMembershipBySeriesId(systemUserId, entity.seriesId);
         break;
 
       default:

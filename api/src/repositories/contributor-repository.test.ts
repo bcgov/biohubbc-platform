@@ -2,8 +2,9 @@ import chai, { expect } from 'chai';
 import { QueryResult } from 'pg';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
-import { getMockDBConnection } from '../../src/__mocks__/db';
+import { getMockDBConnection, mockQueryResult } from '../../src/__mocks__/db';
 import { ApiExecuteSQLError, ApiNotFoundError } from '../../src/errors/api-error';
+import { Contributor } from '../../src/models/contributor';
 import { ContributorRepository } from '../../src/repositories/contributor-repository';
 
 chai.use(sinonChai);
@@ -326,6 +327,30 @@ describe('ContributorRepository', () => {
         expect(err).to.be.instanceOf(ApiExecuteSQLError);
         expect((err as ApiExecuteSQLError).message).to.equal('Unexpected row count');
       }
+    });
+  });
+
+  describe('getContributorsBySystemUserId', () => {
+    it('reads the active contributors the user is an active member of, by client id', async () => {
+      const rows: Contributor[] = [
+        { contributor_id: 3, client_id: 'SIMS' },
+        { contributor_id: 1, client_id: 'wild' }
+      ];
+      const sqlStub = sinon.stub().resolves(mockQueryResult(rows));
+      const repository = new ContributorRepository(getMockDBConnection({ sql: sqlStub }));
+
+      const result = await repository.getContributorsBySystemUserId(5);
+
+      expect(result).to.equal(rows);
+      const statement = sqlStub.firstCall.args[0];
+      expect(statement.text.replace(/\s+/g, ' ').trim()).to.equal(
+        'SELECT c.contributor_id, c.client_id FROM contributor c ' +
+          'JOIN contributor_system_user csu ON csu.contributor_id = c.contributor_id ' +
+          'WHERE csu.system_user_id = $1 AND csu.record_end_date IS NULL AND c.record_end_date IS NULL ' +
+          'ORDER BY lower(c.client_id);'
+      );
+      expect(statement.values).to.deep.equal([5]);
+      expect(sqlStub.firstCall.args[1]).to.equal(Contributor);
     });
   });
 });

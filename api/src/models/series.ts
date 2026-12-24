@@ -131,3 +131,66 @@ export const MatchedSeries = SeriesRecord.pick({ series_id: true, name: true }).
   path: z.array(SeriesPathItem)
 });
 export type MatchedSeries = z.infer<typeof MatchedSeries>;
+
+/**
+ * The filters of the Portal series list.
+ */
+export interface AccessibleSeriesFilters {
+  /** Text the series path must contain, ignoring case. */
+  keyword?: string;
+}
+
+/**
+ * A series in the Portal list: one whose team the caller is on.
+ */
+export const AccessibleSeries = SeriesRecord.pick({ series_id: true, name: true, create_date: true }).extend({
+  /** The client id of the contributor that owns the series. */
+  contributor_name: z.string(),
+  /** Every series from the root down to this one, the root first. */
+  path: z.array(SeriesPathItem)
+});
+export type AccessibleSeries = z.infer<typeof AccessibleSeries>;
+
+/**
+ * One entry of a series path, flagged with whether the caller is on that series' team.
+ */
+export const AccessibleSeriesPathItem = SeriesRecord.pick({ series_id: true, name: true }).extend({
+  is_accessible: z.boolean()
+});
+export type AccessibleSeriesPathItem = z.infer<typeof AccessibleSeriesPathItem>;
+
+/**
+ * A series as its Portal page shows it, with a path that says which entries the caller can open.
+ */
+export const SeriesWithAccessiblePath = SeriesRecord.pick({
+  series_id: true,
+  contributor_id: true,
+  name: true,
+  description: true
+}).extend({
+  /** The client id of the contributor that owns the series. */
+  contributor_name: z.string(),
+  /** The number of series in the path: 1 for a root series. */
+  depth: z.number(),
+  /** Whether a subseries can be created under the series. */
+  can_have_subseries: z.boolean(),
+  /** Every series from the root down to this one, the root first. */
+  path: z.array(AccessibleSeriesPathItem)
+});
+export type SeriesWithAccessiblePath = z.infer<typeof SeriesWithAccessiblePath>;
+
+/**
+ * A direct child of a series.
+ */
+export const Subseries = SeriesRecord.pick({ series_id: true, name: true, description: true });
+export type Subseries = z.infer<typeof Subseries>;
+
+/**
+ * A series with the subseries and the submissions the caller can open.
+ */
+export const AccessibleSeriesWithContents = z.object({
+  series: SeriesWithAccessiblePath,
+  subseries: z.array(Subseries),
+  submissions: z.array(SubmissionWithUploadCount)
+});
+export type AccessibleSeriesWithContents = z.infer<typeof AccessibleSeriesWithContents>;

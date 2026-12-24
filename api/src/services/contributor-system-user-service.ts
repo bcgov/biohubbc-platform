@@ -5,6 +5,7 @@ import {
   ContributorSystemUserFilters,
   ContributorSystemUserInput
 } from '../models/contributor-system-user';
+import { ContributorSubmitter } from '../models/system-user';
 import { ContributorRepository } from '../repositories/contributor-repository';
 import { ContributorSystemUserRepository } from '../repositories/contributor-system-user-repository';
 import { makePaginationResponse } from '../utils/pagination';
@@ -37,6 +38,17 @@ export class ContributorSystemUserService extends DBService {
     if (!contributorSystemUser) {
       await this.contributorSystemUserRepository.createContributorSystemUser(contributorId, systemUserId);
     }
+  }
+
+  /**
+   * Get the active members of a contributor who can be named as submitters, leaving out one user.
+   *
+   * @param {number} contributorId - The contributor whose members are read.
+   * @param {number} excludedSystemUserId - The user to leave out.
+   * @returns {Promise<ContributorSubmitter[]>} The members, by display name, or by identifier for one without a name.
+   */
+  getContributorSubmitters(contributorId: number, excludedSystemUserId: number): Promise<ContributorSubmitter[]> {
+    return this.contributorSystemUserRepository.getContributorSubmitters(contributorId, excludedSystemUserId);
   }
 
   /**
