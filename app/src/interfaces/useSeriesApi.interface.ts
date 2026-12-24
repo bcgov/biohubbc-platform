@@ -170,3 +170,17 @@ export interface ICreateSeries {
   /** The people added to the new series' team beside its creator. */
   submitters: ISeriesSubmitter[];
 }
+
+/** A public series as anyone sees it, with its path from the root series down to itself. */
+export interface IPublicSeries {
+  series_id: number;
+  name: string;
+  description: string | null;
+  path: ISeriesPathItem[];
+}
+
+/** A public series with its public direct subseries. */
+export interface IPublicSeriesResponse {
+  series: IPublicSeries;
+  subseries: ISubseries[];
+}

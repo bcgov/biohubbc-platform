@@ -5,7 +5,9 @@ import { getKnex } from '../database/db';
 import {
   buildCallerGrantsQuery,
   buildSecurityFilter,
+  buildSeriesIsPublicPredicate,
   buildSeriesPathSubquery,
+  buildSeriesSubtreeSubquery,
   buildSubmissionFeatureTerminalSubquery,
   codePropertyValueJson,
   featureReferencePropertyValueJson,
@@ -103,6 +105,57 @@ describe('sql-fragments', () => {
 
     it('contains zero bound placeholders', () => {
       const sql = buildSeriesPathSubquery('s.series_id');
+
+      expect(sql.match(/\?/g) || []).to.be.empty;
+    });
+  });
+
+  describe('buildSeriesSubtreeSubquery', () => {
+    it('walks from the given series down through its active subseries, at most the depth limit', () => {
+      const sql = buildSeriesSubtreeSubquery('s.series_id').replace(/\s+/g, ' ').trim();
+
+      expect(sql).to.equal(
+        '( WITH RECURSIVE series_subtree AS ( ' +
+          'SELECT series_subtree_anchor.series_id, 1 AS distance FROM series series_subtree_anchor ' +
+          'WHERE series_subtree_anchor.series_id = s.series_id AND series_subtree_anchor.record_end_date IS NULL ' +
+          'UNION ALL ' +
+          'SELECT series_subtree_child.series_id, series_subtree_parent.distance + 1 ' +
+          'FROM series_subtree series_subtree_parent ' +
+          'JOIN series series_subtree_child ' +
+          'ON series_subtree_child.parent_series_id = series_subtree_parent.series_id ' +
+          'WHERE series_subtree_child.record_end_date IS NULL ' +
+          `AND series_subtree_parent.distance < ${MAX_SERIES_DEPTH} ) ` +
+          'SELECT series_subtree.series_id FROM series_subtree )'
+      );
+    });
+
+    it('names the root once, so a knex placeholder consumes one binding', () => {
+      const sql = buildSeriesSubtreeSubquery('?');
+
+      expect(sql.match(/\?/g)).to.have.lengthOf(1);
+    });
+  });
+
+  describe('buildSeriesIsPublicPredicate', () => {
+    it("holds when the series' subtree has an active submission with a current feature that is not secured", () => {
+      const sql = buildSeriesIsPublicPredicate('s.series_id').replace(/\s+/g, ' ').trim();
+
+      const expected = `EXISTS (
+        SELECT 1
+        FROM ${buildSeriesSubtreeSubquery('s.series_id')} public_series_node
+        JOIN submission public_series_submission
+          ON public_series_submission.series_id = public_series_node.series_id
+        JOIN submission_feature public_series_feature
+          ON public_series_feature.submission_id = public_series_submission.submission_id
+        WHERE public_series_submission.record_end_date IS NULL
+          AND ${isSubmissionFeatureCurrent('public_series_feature')}
+          AND NOT ${isEffectivelySecured('public_series_feature.submission_feature_id')}
+      )`;
+      expect(sql).to.equal(expected.replace(/\s+/g, ' ').trim());
+    });
+
+    it('contains zero bound placeholders', () => {
+      const sql = buildSeriesIsPublicPredicate('s.series_id');
 
       expect(sql.match(/\?/g) || []).to.be.empty;
     });

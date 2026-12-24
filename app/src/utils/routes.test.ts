@@ -4,6 +4,7 @@ import {
   buildFeatureSearchString,
   buildPortalSeriesPath,
   buildSearchReturnPath,
+  buildSeriesPath,
   buildSubmissionPropertyValuePathResolvers,
   buildSubmissionCodePath,
   buildSubmissionFeaturePath,
@@ -128,5 +129,11 @@ describe('buildAdminSeriesPath', () => {
 describe('buildPortalSeriesPath', () => {
   it("builds the path of a series' Portal page", () => {
     expect(buildPortalSeriesPath(7)).toBe('/portal/series/7');
+  });
+});
+
+describe('buildSeriesPath', () => {
+  it("builds the path of a series' public page", () => {
+    expect(buildSeriesPath(18)).toBe('/series/18');
   });
 });

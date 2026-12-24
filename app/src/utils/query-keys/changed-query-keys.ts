@@ -136,7 +136,8 @@ const reviewStatus = () => [...ticketDetails(), submissionQueryKeys.adminLists()
 
 /**
  * A decision on a submission upload, which changes the timeline of the ticket it belongs to, the submission everywhere
- * it is listed, and what feature searches can find.
+ * it is listed, what feature searches can find, and which series are public and which subseries a public series page
+ * lists.
  *
  * @param {string} ticketId The ticket the upload belongs to.
  * @returns The keys to refresh.
@@ -145,11 +146,13 @@ const uploadDecision = (ticketId: string) => [
   ...ticketDetail(ticketId),
   [QUERY_KEY_ROOT.SUBMISSION],
   searchQueryKeys.features(),
-  searchQueryKeys.keyword()
+  searchQueryKeys.keyword(),
+  seriesQueryKeys.all()
 ];
 
 /**
- * A submission's features, whose security the rules applied in a review change.
+ * A submission's features, whose security the rules applied in a review change. Securing or opening features can also
+ * change whether the submission's series is public.
  *
  * @param {number} submissionId The submission reviewed.
  * @returns The keys to refresh.
@@ -157,7 +160,8 @@ const uploadDecision = (ticketId: string) => [
 const submissionSecurity = (submissionId: number) => [
   submissionQueryKeys.submission(submissionId),
   submissionQueryKeys.allFeatures(),
-  searchQueryKeys.features()
+  searchQueryKeys.features(),
+  seriesQueryKeys.all()
 ];
 
 /**
@@ -320,11 +324,12 @@ const series = () => [seriesQueryKeys.all(), teamQueryKeys.lists()];
 /**
  * A submission filed in, moved between or taken out of a series: the series lists, which count each series'
  * submissions, the submission list of each series, the search for submissions to file, which shows the series each is
- * in, and the series shown on the submission's own page.
+ * in, the series shown on the submission's own page, the public series pages, and what a feature search limited to a
+ * series finds.
  *
  * @returns The keys to refresh.
  */
-const seriesSubmission = () => [seriesQueryKeys.all()];
+const seriesSubmission = () => [seriesQueryKeys.all(), searchQueryKeys.features()];
 
 /**
  * The cached queries each kind of change makes out of date, beyond the query the change is written to. Pass them to

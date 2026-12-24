@@ -22,6 +22,7 @@ import { BaseRepository } from './base-repository';
 import { dependencies as expressionEvaluation } from './expression-evaluation';
 import {
   buildCallerGrantsQuery,
+  buildSeriesIsPublicPredicate,
   codePropertyValueJson,
   featureReferencePropertyValueJson,
   isAccessibleToUser,
@@ -199,7 +200,7 @@ export class SearchFeatureRepository extends BaseRepository {
    * @param {NormalizedExpressionTree | null} expression - Optional validated and optimized expression criteria
    * @param {ApiCursorPaginationOptions} [cursorPagination] - Optional cursor-pagination options
    * @param {SearchFeatureSecurityContext} [securityContext] - Caller identity and access mode; defaults to anonymous
-   * @param {SearchFeatureFilters} [filters] Submission/upload scope.
+   * @param {SearchFeatureFilters} [filters] Submission, series or upload scope.
    * @return {Promise<SearchFeatureResultWithRelevancy[]>} Ordered, accessible feature rows
    */
   async searchFeaturesByExpressionTree(
@@ -237,7 +238,7 @@ export class SearchFeatureRepository extends BaseRepository {
    * @param {string} anchorFeatureType - Target feature type returned by the search.
    * @param {NormalizedExpressionTree | null} expression - Validated criteria, or null for all features in scope.
    * @param {SearchFeatureSecurityContext} [securityContext] - Caller identity and access mode; defaults to anonymous.
-   * @param {SearchFeatureFilters} [filters] Submission/upload scope.
+   * @param {SearchFeatureFilters} [filters] Submission, series or upload scope.
    * @return {Promise<number>} Matching feature count.
    */
   async countFeaturesByExpressionTree(
@@ -281,12 +282,15 @@ export class SearchFeatureRepository extends BaseRepository {
    *   consistent with the visible-results access filter (also bitmap-only).
    * - For anonymous users: true when any matched feature is effectively secured (none are accessible).
    *
+   * A search limited to a series that is not public, or that does not exist, answers false for every caller, so the
+   * flag does not reveal that a private series exists.
+   *
    * No feature data is selected — only the boolean is returned, so no hidden secured rows are exposed.
    *
    * @param {string} anchorFeatureType - Target feature type returned by the search
    * @param {NormalizedExpressionTree | null} expression - Validated criteria, or null for all features in scope
    * @param {SearchFeatureSecurityContext} [securityContext] - Caller identity and access mode; defaults to anonymous.
-   * @param {SearchFeatureFilters} [filters] Submission/upload scope.
+   * @param {SearchFeatureFilters} [filters] Submission, series or upload scope.
    * @return {Promise<boolean>} True if matching secured features exist that the caller cannot access
    */
   async hasInaccessibleSecuredFeaturesByExpressionTree(
@@ -331,6 +335,10 @@ export class SearchFeatureRepository extends BaseRepository {
       .limit(1);
 
     expressionEvaluation.applySearchFeatureFilters(existsQuery, 'sf.submission_feature_id', filters);
+
+    if (filters?.seriesId !== undefined) {
+      existsQuery.whereRaw(buildSeriesIsPublicPredicate('?'), [filters.seriesId]);
+    }
 
     if (expressionFeatureIds) {
       existsQuery.join(expressionFeatureIds.clone().as('expression_matches'), function () {

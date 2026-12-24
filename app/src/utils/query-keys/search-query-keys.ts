@@ -11,14 +11,15 @@ const features = () => [QUERY_KEY_ROOT.SEARCH, 'feature'] as const;
 
 /**
  * Key prefix of a feature search's count and every page of its results: one feature type, optionally limited to
- * some submissions.
+ * some submissions or to a series.
  *
  * @param {string} featureTypeName The feature type searched.
  * @param {number[] | undefined} submissionIds The submissions searched, or undefined for every submission.
+ * @param {number} [seriesId] The series searched, with every series under it, or undefined for no series scope.
  * @returns The feature search key prefix.
  */
-const featureScope = (featureTypeName: string, submissionIds: number[] | undefined) =>
-  [...features(), featureTypeName, { submissionIds: submissionIds ?? null }] as const;
+const featureScope = (featureTypeName: string, submissionIds: number[] | undefined, seriesId?: number) =>
+  [...features(), featureTypeName, { submissionIds: submissionIds ?? null, seriesId: seriesId ?? null }] as const;
 
 /**
  * Key of the number of features matching an applied expression.
@@ -26,13 +27,15 @@ const featureScope = (featureTypeName: string, submissionIds: number[] | undefin
  * @param {string} featureTypeName The feature type searched.
  * @param {number[] | undefined} submissionIds The submissions searched, or undefined for every submission.
  * @param {ExpressionTreeExpression | null} expression The applied expression, or null for every feature.
+ * @param {number} [seriesId] The series searched, with every series under it, or undefined for no series scope.
  * @returns The feature count key.
  */
 const featureCount = (
   featureTypeName: string,
   submissionIds: number[] | undefined,
-  expression: ExpressionTreeExpression | null
-) => [...featureScope(featureTypeName, submissionIds), 'count', { expression }] as const;
+  expression: ExpressionTreeExpression | null,
+  seriesId?: number
+) => [...featureScope(featureTypeName, submissionIds, seriesId), 'count', { expression }] as const;
 
 /**
  * Key of one page of features matching an applied expression.
@@ -41,14 +44,16 @@ const featureCount = (
  * @param {number[] | undefined} submissionIds The submissions searched, or undefined for every submission.
  * @param {ExpressionTreeExpression | null} expression The applied expression, or null for every feature.
  * @param {ApiCursorPaginationRequestOptions} pagination The cursor page and sort.
+ * @param {number} [seriesId] The series searched, with every series under it, or undefined for no series scope.
  * @returns The feature results key.
  */
 const featureResults = (
   featureTypeName: string,
   submissionIds: number[] | undefined,
   expression: ExpressionTreeExpression | null,
-  pagination: ApiCursorPaginationRequestOptions
-) => [...featureScope(featureTypeName, submissionIds), 'results', { expression, pagination }] as const;
+  pagination: ApiCursorPaginationRequestOptions,
+  seriesId?: number
+) => [...featureScope(featureTypeName, submissionIds, seriesId), 'results', { expression, pagination }] as const;
 
 /**
  * Key prefix of landing-page keyword records and summaries affected by publication changes.

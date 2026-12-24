@@ -209,6 +209,87 @@ export function buildSeriesPathSubquery(seriesIdColumn: string): string {
 }
 
 /**
+ * The ids of an active series and of every active series under it.
+ *
+ * Returns one `series_id` column. An ended series has an empty subtree, and an ended subseries hides everything under
+ * it, because the walk only reads rows whose `record_end_date` is null.
+ *
+ * There are two ways to use it and they are not interchangeable:
+ * - Bound id: `<column> IN <fragment>`, with the knex placeholder `?` passed in and the id bound by the enclosing
+ *   `whereRaw`. The fragment names the root once, so it consumes one binding, and the recursion runs once.
+ * - Correlated to an outer row: as the derived table that drives the join,
+ *   `FROM <fragment> <alias> JOIN submission ... ON submission.series_id = <alias>.series_id`. Never
+ *   `<column> IN <fragment>` with a column reference: the recursion then runs again for every joined row.
+ *
+ * The recursion is `UNION ALL` bounded by {@link MAX_SERIES_DEPTH}. Each row carries its distance from the starting
+ * series, so no two rows of a cycle are equal and `UNION` would not end a malformed cycle. The bound ends it.
+ *
+ * Every name the subquery declares starts with `series_subtree`, so it cannot capture an alias of the query it is placed
+ * in. The names are `series_subtree`, `series_subtree_anchor`, `series_subtree_parent` and `series_subtree_child`; the
+ * reference passed in must not use any of them.
+ *
+ * @param rootSeriesId Trusted SQL reference to the series the walk starts from (e.g. 's.series_id'), or `?` when a knex
+ *   caller binds the id.
+ * @returns Subquery SQL with a `series_id` column. It has no placeholders beyond the one passed in.
+ */
+export function buildSeriesSubtreeSubquery(rootSeriesId: string): string {
+  return `(
+    WITH RECURSIVE series_subtree AS (
+      SELECT
+        series_subtree_anchor.series_id,
+        1 AS distance
+      FROM series series_subtree_anchor
+      WHERE series_subtree_anchor.series_id = ${rootSeriesId}
+        AND series_subtree_anchor.record_end_date IS NULL
+
+      UNION ALL
+
+      SELECT
+        series_subtree_child.series_id,
+        series_subtree_parent.distance + 1
+      FROM series_subtree series_subtree_parent
+      JOIN series series_subtree_child
+        ON series_subtree_child.parent_series_id = series_subtree_parent.series_id
+      WHERE series_subtree_child.record_end_date IS NULL
+        AND series_subtree_parent.distance < ${MAX_SERIES_DEPTH}
+    )
+    SELECT series_subtree.series_id FROM series_subtree
+  )`;
+}
+
+/**
+ * Predicate for a public series.
+ *
+ * A series is public when it is active and it, or an active series under it, holds an active submission with at least
+ * one feature that is current and not secured: a feature an anonymous search returns. A feature whose closure has not
+ * been built reads as secured (see {@link isEffectivelySecured}), so a series turns public only once the closure of its
+ * features exists. The answer does not depend on the caller.
+ *
+ * The subtree drives the join (see {@link buildSeriesSubtreeSubquery}), so the recursion runs once per series tested. A
+ * negative answer reads every current feature under the series first.
+ *
+ * Every alias the predicate declares starts with `public_series_`, so it cannot capture an alias of the query it is
+ * placed in. The aliases are `public_series_node`, `public_series_submission` and `public_series_feature`; the reference
+ * passed in must not use them, nor the names of {@link buildSeriesSubtreeSubquery}.
+ *
+ * @param seriesIdColumn Trusted SQL reference to the id of the series tested (e.g. 's.series_id').
+ * @returns SQL predicate with zero placeholders.
+ */
+export function buildSeriesIsPublicPredicate(seriesIdColumn: string): string {
+  return `EXISTS (
+    SELECT 1
+    FROM ${buildSeriesSubtreeSubquery(seriesIdColumn)} public_series_node
+    JOIN submission public_series_submission
+      ON public_series_submission.series_id = public_series_node.series_id
+    JOIN submission_feature public_series_feature
+      ON public_series_feature.submission_id = public_series_submission.submission_id
+    WHERE public_series_submission.record_end_date IS NULL
+      AND ${isSubmissionFeatureCurrent('public_series_feature')}
+      AND NOT ${isEffectivelySecured('public_series_feature.submission_feature_id')}
+  )`;
+}
+
+/**
  * Closure-based "effectively secured" check used on every security-resolving path —
  * the hot read paths (search / download) and the scope feature bitmap build write
  * path: a feature is effectively secured when it or an ancestor in the materialized closure

@@ -28,7 +28,7 @@ describe('countFeatures', () => {
     sinon.restore();
   });
 
-  it('should return the total for the requested expression', async () => {
+  it('should return the total for the requested expression, submissions and series', async () => {
     const dbConnectionObj = getMockDBConnection({
       commit: sinon.stub().resolves(),
       rollback: sinon.stub().resolves(),
@@ -39,7 +39,7 @@ describe('countFeatures', () => {
 
     const { mockReq, mockRes, mockNext } = getRequestHandlerMocks();
     mockReq.params = { feature_type: '  SPECIES_OBSERVATION  ' };
-    mockReq.body = { expression: expressionTree, submissionIds: [42] };
+    mockReq.body = { expression: expressionTree, submissionIds: [42], seriesId: 7 };
 
     const countStub = sinon
       .stub(SearchFeatureService.prototype, 'countSearchFeaturesByExpressionTree')
@@ -51,7 +51,7 @@ describe('countFeatures', () => {
       'species_observation',
       expressionTree,
       { type: 'anonymous' },
-      { submissionIds: [42] }
+      { submissionIds: [42], seriesId: 7 }
     ]);
     expect(mockRes.statusValue).to.equal(200);
     expect(mockRes.jsonValue).to.deep.equal({ total: 3_400_000 });
@@ -82,7 +82,7 @@ describe('countFeatures', () => {
       'species_observation',
       null,
       { type: 'anonymous' },
-      { submissionIds: undefined }
+      { submissionIds: undefined, seriesId: undefined }
     ]);
     expect(mockRes.jsonValue).to.deep.equal({ total: 5_000_000 });
   });

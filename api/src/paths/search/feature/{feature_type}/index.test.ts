@@ -112,6 +112,26 @@ describe('searchFeatures', () => {
     });
   });
 
+  it('should pass the submission and series scope of the body to the search', async () => {
+    sinon.stub(db.dbDependencies, 'getAPIUserDBConnection').returns(getMockDBConnection());
+    const searchStub = sinon
+      .stub(SearchFeatureService.prototype, 'searchFeaturesByExpressionTreeWithMetadata')
+      .resolves({
+        features: [],
+        properties: [],
+        has_inaccessible_secured_features: false,
+        pagination: singlePagePagination(10)
+      });
+
+    const { mockReq, mockRes, mockNext } = getRequestHandlerMocks();
+    mockReq.params = { feature_type: 'survey' };
+    mockReq.body = { submissionIds: [42], seriesId: 7 };
+
+    await search.searchFeatures()(mockReq, mockRes, mockNext);
+
+    expect(searchStub.firstCall.args[4]).to.deep.equal({ submissionIds: [42], seriesId: 7 });
+  });
+
   it('should return expression search results for secured features visible to the caller', async () => {
     const dbConnectionObj = getMockDBConnection({
       commit: sinon.stub().resolves(),

@@ -9,6 +9,7 @@ import {
   AccessibleSeries,
   CreateSeries,
   MatchedSeries,
+  PublicSeries,
   SeriesRecord,
   SeriesWithAccessiblePath,
   SeriesWithCounts,
@@ -681,6 +682,43 @@ describe('SeriesService', () => {
       expect((error as ApiNotFoundError).message).to.equal('Series not found');
       expect(readSubseries).to.have.callCount(0);
       expect(readSubmissions).to.have.callCount(0);
+    });
+  });
+
+  describe('getPublicSeries', () => {
+    it('returns the public series with its public subseries', async () => {
+      const series: PublicSeries = {
+        series_id: 11,
+        name: '2025',
+        description: null,
+        path: [
+          { series_id: 4, name: 'Moose Monitoring' },
+          { series_id: 11, name: '2025' }
+        ]
+      };
+      const subseries: Subseries[] = [
+        { series_id: 12, name: 'Autumn', description: null },
+        { series_id: 13, name: 'Spring', description: 'Spring flights' }
+      ];
+      const find = sinon.stub(SeriesRepository.prototype, 'findPublicSeries').resolves(series);
+      const readSubseries = sinon.stub(SeriesRepository.prototype, 'getPublicSubseries').resolves(subseries);
+
+      const result = await service.getPublicSeries(11);
+
+      expect(result).to.deep.equal({ series, subseries });
+      expect(find).to.have.been.calledOnceWithExactly(11);
+      expect(readSubseries).to.have.been.calledOnceWithExactly(11);
+    });
+
+    it('answers not found when no active public series has the id, before reading its subseries', async () => {
+      sinon.stub(SeriesRepository.prototype, 'findPublicSeries').resolves(undefined);
+      const readSubseries = sinon.stub(SeriesRepository.prototype, 'getPublicSubseries');
+
+      const error = await captureRejection(service.getPublicSeries(11));
+
+      expect(error).to.be.instanceOf(ApiNotFoundError);
+      expect((error as ApiNotFoundError).message).to.equal('Series not found');
+      expect(readSubseries).to.have.callCount(0);
     });
   });
 });

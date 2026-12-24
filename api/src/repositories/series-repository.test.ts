@@ -7,6 +7,7 @@ import { CountResult } from '../models/count';
 import {
   AccessibleSeries,
   MatchedSeries,
+  PublicSeries,
   SeriesRecord,
   SeriesWithAccessiblePath,
   SeriesWithCounts,
@@ -16,7 +17,7 @@ import {
   Subseries
 } from '../models/series';
 import { SeriesRepository } from './series-repository';
-import { buildSeriesPathSubquery } from './sql-fragments';
+import { buildSeriesIsPublicPredicate, buildSeriesPathSubquery } from './sql-fragments';
 
 chai.use(sinonChai);
 
@@ -594,6 +595,68 @@ describe('SeriesRepository', () => {
       );
       expect(statement.values).to.deep.equal([5, 7]);
       expect(sqlStub.firstCall.args[1]).to.equal(SubmissionWithUploadCount);
+    });
+  });
+
+  describe('findPublicSeries', () => {
+    it('reads the active public series with its path from the root down', async () => {
+      const row: PublicSeries = {
+        series_id: 7,
+        name: '2025',
+        description: null,
+        path: [
+          { series_id: 3, name: 'Moose' },
+          { series_id: 7, name: '2025' }
+        ]
+      };
+      const sqlStub = sinon.stub().resolves(mockQueryResult([row]));
+      const repository = new SeriesRepository(getMockDBConnection({ sql: sqlStub }));
+
+      const result = await repository.findPublicSeries(7);
+
+      expect(result).to.equal(row);
+      const statement = sqlStub.firstCall.args[0];
+      expect(toSingleLine(statement.text)).to.equal(
+        'SELECT s.series_id, s.name, s.description, sp.path FROM series s ' +
+          `JOIN LATERAL ${toSingleLine(buildSeriesPathSubquery('s.series_id'))} sp ON true ` +
+          'WHERE s.series_id = $1 AND s.record_end_date IS NULL ' +
+          `AND ${toSingleLine(buildSeriesIsPublicPredicate('s.series_id'))};`
+      );
+      expect(statement.values).to.deep.equal([7]);
+      expect(sqlStub.firstCall.args[1]).to.equal(PublicSeries);
+    });
+
+    it('resolves undefined when no active public series has the id', async () => {
+      const sqlStub = sinon.stub().resolves(mockQueryResult([]));
+      const repository = new SeriesRepository(getMockDBConnection({ sql: sqlStub }));
+
+      const result = await repository.findPublicSeries(7);
+
+      expect(result).to.be.undefined;
+    });
+  });
+
+  describe('getPublicSubseries', () => {
+    it('returns the active public direct subseries, by name', async () => {
+      const rows: Subseries[] = [
+        { series_id: 9, name: '2024', description: null },
+        { series_id: 8, name: '2025', description: 'Annual surveys' }
+      ];
+      const sqlStub = sinon.stub().resolves(mockQueryResult(rows));
+      const repository = new SeriesRepository(getMockDBConnection({ sql: sqlStub }));
+
+      const result = await repository.getPublicSubseries(7);
+
+      expect(result).to.equal(rows);
+      const statement = sqlStub.firstCall.args[0];
+      expect(toSingleLine(statement.text)).to.equal(
+        'SELECT child.series_id, child.name, child.description FROM series child ' +
+          'WHERE child.parent_series_id = $1 AND child.record_end_date IS NULL ' +
+          `AND ${toSingleLine(buildSeriesIsPublicPredicate('child.series_id'))} ` +
+          'ORDER BY lower(child.name), child.series_id;'
+      );
+      expect(statement.values).to.deep.equal([7]);
+      expect(sqlStub.firstCall.args[1]).to.equal(Subseries);
     });
   });
 });

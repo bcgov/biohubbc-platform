@@ -14,7 +14,12 @@ import {
   isAndEqualityExpression
 } from './expression-predicate-sql';
 import { applySearchQueryOptions } from './search-feature-pagination-sql';
-import { buildCallerGrantsQuery, buildSecurityFilter, isSubmissionFeatureCurrent } from './sql-fragments';
+import {
+  buildCallerGrantsQuery,
+  buildSecurityFilter,
+  buildSeriesSubtreeSubquery,
+  isSubmissionFeatureCurrent
+} from './sql-fragments';
 
 /**
  * Pure SQL builders that compile an expression tree into Knex
@@ -228,7 +233,7 @@ export function buildUrnExpressionTreeFeatureIdsSubquery(
 /**
  * Build a Knex subquery that returns the submission_feature_id of every feature a search shows its caller: the
  * expression's matches, or every visible current feature of the type when there is no expression, limited to the
- * submission or upload scope.
+ * submission, series or upload scope.
  *
  * The feature search list and the map's feature set (`MartinContextService`) both resolve their features here, so
  * the map draws exactly what the list returns for the same caller, feature type, expression and scope.
@@ -236,7 +241,7 @@ export function buildUrnExpressionTreeFeatureIdsSubquery(
  * @param {string | null} anchorFeatureType - Result type; null searches all published types for wildcard policy screening.
  * @param {(NormalizedExpressionTree | null)} expression - Validated and optimized criteria, or null for all features in scope.
  * @param {number | null | undefined} systemUserId - Security context (null = anonymous, undefined = unrestricted).
- * @param {SearchFeatureFilters} [filters] - Submission/upload scope.
+ * @param {SearchFeatureFilters} [filters] - Submission, series or upload scope.
  * @param {SearchFeatureQueryOptions} [options] - Optional anchor ordering and pagination.
  * @return {Knex.QueryBuilder} Unexecuted subquery returning submission_feature_id rows.
  */
@@ -261,14 +266,32 @@ export function buildSearchFeatureIdsSubquery(
 }
 
 /**
- * Limit a search's candidate features to a submission or upload scope, before pagination.
+ * Build the test that a feature in a search scope is current: its closure holds its own self-loop.
  *
- * A submission scope keeps the scope's current features (those with a closure self-loop); an upload scope keeps the
- * upload's features that are not end-dated. Without a submission or upload id the query is left unchanged.
+ * The submission and series scopes share it, so both keep the same features. It is correlated to the
+ * `submission_feature` row of the scope query it is placed in.
+ *
+ * @param {Knex} knex - Knex instance the scope query is built with.
+ * @return {Knex.QueryBuilder} Unexecuted `SELECT 1` over the feature's closure self-loop.
+ */
+function buildScopeClosureSelfLoopQuery(knex: Knex): Knex.QueryBuilder {
+  return knex('submission_feature_closure as scope_closure')
+    .select(knex.raw('1'))
+    .whereRaw('scope_closure.source_submission_feature_id = submission_feature.submission_feature_id')
+    .whereRaw('scope_closure.target_submission_feature_id = submission_feature.submission_feature_id');
+}
+
+/**
+ * Limit a search's candidate features to a submission, series or upload scope, before pagination.
+ *
+ * A submission scope keeps the scope's current features (those with a closure self-loop). A series scope keeps the
+ * current features of the active submissions filed in the series or in an active series under it; a series that does
+ * not exist or has ended holds none. An upload scope keeps the upload's features that are not end-dated. Scopes given
+ * together all apply. Without a submission, series or upload id the query is left unchanged.
  *
  * @param {Knex.QueryBuilder} query - Candidate query, modified in place.
  * @param {string} featureIdColumn - Qualified feature identifier column of `query`.
- * @param {SearchFeatureFilters} [filters] - Submission/upload scope.
+ * @param {SearchFeatureFilters} [filters] - Submission, series or upload scope.
  * @return {void}
  */
 export function applySearchFeatureFilters(
@@ -276,21 +299,29 @@ export function applySearchFeatureFilters(
   featureIdColumn: string,
   filters?: SearchFeatureFilters
 ): void {
-  if (!filters || (!filters.submissionIds?.length && !filters.submissionUploadIds?.length)) {
+  if (
+    !filters ||
+    (!filters.submissionIds?.length && filters.seriesId === undefined && !filters.submissionUploadIds?.length)
+  ) {
     return;
   }
   const knex = getKnex();
 
   const scopedFeatures = knex('submission_feature').select('submission_feature_id');
   if (filters.submissionIds?.length) {
-    scopedFeatures
-      .whereIn('submission_id', filters.submissionIds)
-      .whereExists(
-        knex('submission_feature_closure as scope_closure')
-          .select(knex.raw('1'))
-          .whereRaw('scope_closure.source_submission_feature_id = submission_feature.submission_feature_id')
-          .whereRaw('scope_closure.target_submission_feature_id = submission_feature.submission_feature_id')
-      );
+    scopedFeatures.whereIn('submission_id', filters.submissionIds);
+  }
+  if (filters.seriesId !== undefined) {
+    scopedFeatures.whereIn(
+      'submission_id',
+      knex('submission as series_submission')
+        .select('series_submission.submission_id')
+        .whereNull('series_submission.record_end_date')
+        .whereRaw(`series_submission.series_id IN ${buildSeriesSubtreeSubquery('?')}`, [filters.seriesId])
+    );
+  }
+  if (filters.submissionIds?.length || filters.seriesId !== undefined) {
+    scopedFeatures.whereExists(buildScopeClosureSelfLoopQuery(knex));
   }
   if (filters.submissionUploadIds?.length) {
     scopedFeatures.whereIn('submission_upload_id', filters.submissionUploadIds).whereNull('record_end_date');
