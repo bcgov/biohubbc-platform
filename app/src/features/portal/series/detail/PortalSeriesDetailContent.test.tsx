@@ -119,6 +119,7 @@ describe('PortalSeriesDetailContent', () => {
   const getSeries = vi.fn();
   const createSeries = vi.fn();
   const listContributorSubmitters = vi.fn();
+  const listMyContributors = vi.fn();
   const setOkDialog = vi.fn();
 
   beforeEach(() => {
@@ -132,9 +133,10 @@ describe('PortalSeriesDetailContent', () => {
       return page;
     });
     listContributorSubmitters.mockResolvedValue({ submitters: [] });
+    listMyContributors.mockResolvedValue({ contributors: [{ contributor_id: 3, client_id: 'SIMS' }] });
     (useApi as Mock).mockReturnValue({
       series: { getSeries, createSeries },
-      contributors: { listContributorSubmitters }
+      contributors: { listContributorSubmitters, listMyContributors }
     });
     (useDialogContext as Mock).mockReturnValue({ setOkDialog });
   });
@@ -286,6 +288,15 @@ describe('PortalSeriesDetailContent', () => {
     renderSeries(7);
 
     expect(await screen.findByRole('heading', { level: 2, name: 'Subseries' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Create' })).toBeNull();
+  });
+
+  it("offers no Create action to someone who is not a member of the series' contributor", async () => {
+    listMyContributors.mockResolvedValue({ contributors: [{ contributor_id: 9, client_id: 'OTHER' }] });
+    renderSeries(3);
+
+    expect(await screen.findByRole('heading', { level: 2, name: 'Subseries' })).toBeVisible();
+    await waitFor(() => expect(listMyContributors.mock.calls).toEqual([[signal]]));
     expect(screen.queryByRole('button', { name: 'Create' })).toBeNull();
   });
 

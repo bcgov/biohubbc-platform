@@ -15,6 +15,7 @@ import { ISeriesSubmission, ISubseries } from 'interfaces/useSeriesApi.interface
 import { useMemo, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { getPageQueryState } from 'utils/page-query';
+import { contributorQueryKeys } from 'utils/query-keys/contributor-query-keys';
 import { seriesQueryKeys } from 'utils/query-keys/series-query-keys';
 import { buildPortalSeriesPath } from 'utils/routes';
 import { buildSeriesBreadcrumbItems } from 'utils/series';
@@ -29,8 +30,9 @@ interface IPortalSeriesDetailContentProps {
 /**
  * Content of the Portal page of a series: its name and description under breadcrumbs, the subseries the user can open,
  * and the submissions filed in it that the user can open. A series above it links to its own page only when the user is
- * on that series' team. Create adds a subseries, and is offered only while the series can have one. A user who is not on
- * the series' team is led to the forbidden page, and a series that does not exist or has ended to the not-found page.
+ * on that series' team. Create adds a subseries, and is offered only while the series can have one and only to a member
+ * of the series' contributor, since nobody else may create one. A user who is not on the series' team is led to the
+ * forbidden page, and a series that does not exist or has ended to the not-found page.
  *
  * @param {IPortalSeriesDetailContentProps} props The series shown.
  * @returns {JSX.Element} The series header, its subseries and its submissions.
@@ -48,6 +50,10 @@ export const PortalSeriesDetailContent = (props: IPortalSeriesDetailContentProps
     }),
     { 403: '/forbidden', 404: '/page-not-found' }
   );
+  const contributorsQuery = useQuery({
+    queryKey: contributorQueryKeys.mine(),
+    queryFn: ({ signal }) => api.contributors.listMyContributors({ signal })
+  });
 
   const subseriesColumns: GridColDef<ISubseries>[] = useMemo(
     () => [
@@ -76,10 +82,18 @@ export const PortalSeriesDetailContent = (props: IPortalSeriesDetailContentProps
   }
 
   const data = seriesQuery.data;
+  const canCreateSubseries =
+    Boolean(data?.series.can_have_subseries) &&
+    Boolean(
+      contributorsQuery.data?.contributors.some(
+        (contributor) => contributor.contributor_id === data?.series.contributor_id
+      )
+    );
 
   return (
     <>
       <QueryErrorDialog error={seriesQuery.error} label="series" />
+      <QueryErrorDialog error={contributorsQuery.error} label="contributors" />
       <LoadingGuard isLoading={seriesQuery.isPending} isLoadingFallback={<SkeletonPage maxWidth="lg" />}>
         {data && (
           <>
@@ -109,7 +123,7 @@ export const PortalSeriesDetailContent = (props: IPortalSeriesDetailContentProps
                 <PageSection
                   id="portal-series-subseries"
                   label="Subseries"
-                  onAdd={data.series.can_have_subseries ? () => setIsDialogOpen(true) : undefined}
+                  onAdd={canCreateSubseries ? () => setIsDialogOpen(true) : undefined}
                   addLabel="Create">
                   <CustomDataGrid<ISubseries>
                     autoHeight
