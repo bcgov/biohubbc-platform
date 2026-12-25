@@ -681,7 +681,7 @@ describe('admin series (integration)', function () {
 
       await submissionService.updateSubmissionSeries(submissionId, null, year2025.series_id);
 
-      expect((await readSubmissionFiling(connection, submissionId)).series_id).to.equal(null);
+      expect((await readSubmissionFiling(connection, submissionId)).series_id).to.be.null;
     });
 
     it('answers not found for a missing or ended submission and for a missing or ended series', async () => {
