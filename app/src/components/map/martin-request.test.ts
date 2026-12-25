@@ -29,7 +29,7 @@ describe('martin-request', () => {
     it('attaches the token to a tile minted from the template', () => {
       const transform = buildMartinRequestTransform(RELATIVE_TEMPLATE, buildTokenRef('token-abc'));
 
-      expect(transform('https://biohub.test/martin/search/5/5/11')).toEqual({
+      expect(transform('https://biohub.test/martin/search/5/5/11', 'Tile')).toEqual({
         url: 'https://biohub.test/martin/search/5/5/11',
         headers: { Authorization: 'Bearer token-abc' }
       });
@@ -38,7 +38,7 @@ describe('martin-request', () => {
     it('matches a tile carrying the cache-busting query', () => {
       const transform = buildMartinRequestTransform(RELATIVE_TEMPLATE, buildTokenRef('token-abc'));
 
-      expect(transform('https://biohub.test/martin/search/5/5/11?ctx=ctx-1')).toEqual({
+      expect(transform('https://biohub.test/martin/search/5/5/11?ctx=ctx-1', 'Tile')).toEqual({
         url: 'https://biohub.test/martin/search/5/5/11?ctx=ctx-1',
         headers: { Authorization: 'Bearer token-abc' }
       });
@@ -47,7 +47,7 @@ describe('martin-request', () => {
     it('attaches the token to tiles of an absolute template', () => {
       const transform = buildMartinRequestTransform(ABSOLUTE_TEMPLATE, buildTokenRef('token-abc'));
 
-      expect(transform('https://tiles.example/martin/search/5/5/11')).toEqual({
+      expect(transform('https://tiles.example/martin/search/5/5/11', 'Tile')).toEqual({
         url: 'https://tiles.example/martin/search/5/5/11',
         headers: { Authorization: 'Bearer token-abc' }
       });
@@ -57,10 +57,10 @@ describe('martin-request', () => {
       const transform = buildMartinRequestTransform(RELATIVE_TEMPLATE, buildTokenRef('token-abc'));
 
       // The basemap provider receives the request exactly as MapLibre built it: no header, so no preflight.
-      expect(transform('https://tiles.openfreemap.org/styles/bright')).toEqual({
+      expect(transform('https://tiles.openfreemap.org/styles/bright', 'Style')).toEqual({
         url: 'https://tiles.openfreemap.org/styles/bright'
       });
-      expect(transform('https://tiles.openfreemap.org/planet/5/5/11.pbf')).toEqual({
+      expect(transform('https://tiles.openfreemap.org/planet/5/5/11.pbf', 'Tile')).toEqual({
         url: 'https://tiles.openfreemap.org/planet/5/5/11.pbf'
       });
     });
@@ -68,13 +68,13 @@ describe('martin-request', () => {
     it('leaves a same-origin request outside the tile path untouched', () => {
       const transform = buildMartinRequestTransform(RELATIVE_TEMPLATE, buildTokenRef('token-abc'));
 
-      expect(transform('https://biohub.test/config')).toEqual({ url: 'https://biohub.test/config' });
+      expect(transform('https://biohub.test/config', 'Unknown')).toEqual({ url: 'https://biohub.test/config' });
     });
 
     it('sends Martin requests bare until a token exists', () => {
       const transform = buildMartinRequestTransform(RELATIVE_TEMPLATE, buildTokenRef(null));
 
-      expect(transform('https://biohub.test/martin/search/5/5/11')).toEqual({
+      expect(transform('https://biohub.test/martin/search/5/5/11', 'Tile')).toEqual({
         url: 'https://biohub.test/martin/search/5/5/11'
       });
     });
@@ -82,7 +82,7 @@ describe('martin-request', () => {
     it('sends every request bare when there is no template to scope the token to', () => {
       const transform = buildMartinRequestTransform(undefined, buildTokenRef('token-abc'));
 
-      expect(transform('https://biohub.test/martin/search/5/5/11')).toEqual({
+      expect(transform('https://biohub.test/martin/search/5/5/11', 'Tile')).toEqual({
         url: 'https://biohub.test/martin/search/5/5/11'
       });
     });
@@ -91,10 +91,10 @@ describe('martin-request', () => {
       const tokenRef = buildTokenRef('token-1');
       const transform = buildMartinRequestTransform(RELATIVE_TEMPLATE, tokenRef);
 
-      transform('https://biohub.test/martin/search/5/5/11');
+      transform('https://biohub.test/martin/search/5/5/11', 'Tile');
       tokenRef.current = 'token-2';
 
-      expect(transform('https://biohub.test/martin/search/5/5/11')).toEqual({
+      expect(transform('https://biohub.test/martin/search/5/5/11', 'Tile')).toEqual({
         url: 'https://biohub.test/martin/search/5/5/11',
         headers: { Authorization: 'Bearer token-2' }
       });
