@@ -29,6 +29,7 @@ const MAX_UPLOAD_FILE_SIZE = Number(process.env.MAX_UPLOAD_FILE_SIZE) || 5242880
 
 // Get initial express app
 const app: express.Express = express();
+app.disable('x-powered-by');
 
 // Enable CORS
 app.use(function (req: Request, res: Response, next: NextFunction) {
