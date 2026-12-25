@@ -2,8 +2,9 @@ import { useApi } from 'hooks/useApi';
 import { IMyContributor } from 'interfaces/useContributorsApi.interface';
 import { ISeriesDetailResponse } from 'interfaces/useSeriesApi.interface';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
-import { fireEvent, render, screen, waitFor, within } from 'test-helpers/test-utils';
+import { act, fireEvent, render, screen, waitFor, within } from 'test-helpers/test-utils';
 import { Mock } from 'vitest';
+import { PortalSeriesYupSchema } from '../form/PortalSeriesYupSchema';
 import { IPortalSeriesParent, PortalSeriesDialog } from './PortalSeriesDialog';
 
 vi.mock('hooks/useApi', () => ({ useApi: vi.fn() }));
@@ -208,6 +209,31 @@ describe('PortalSeriesDialog', () => {
     expect(await screen.findByText('Contributor is required')).toBeVisible();
     expect(screen.getByText('Name is required')).toBeVisible();
     expect(createSeries).toHaveBeenCalledTimes(0);
+  });
+
+  it('sends nothing when a save reaches it without a contributor', async () => {
+    // The schema refuses a save without a contributor, so it is passed here to reach the dialog's own check.
+    const validate = vi
+      .spyOn(PortalSeriesYupSchema, 'validate')
+      .mockResolvedValue({ clientId: '', name: 'Moose Monitoring' });
+    try {
+      render(buildTree({ contributors: [sims, wild] }));
+      typeName('Moose Monitoring');
+
+      clickCreate();
+
+      await waitFor(() => expect(validate).toHaveBeenCalledTimes(1));
+      // Let the save that follows the validation run.
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(createSeries).toHaveBeenCalledTimes(0);
+      expect(screen.getByRole('dialog', { name: 'Create Series' })).toBeVisible();
+      expect(onClose).toHaveBeenCalledTimes(0);
+      expect(readCurrentPath()).toBe('/portal/series');
+    } finally {
+      validate.mockRestore();
+    }
   });
 
   it('creates one series when Create is clicked twice in the same tick', async () => {
