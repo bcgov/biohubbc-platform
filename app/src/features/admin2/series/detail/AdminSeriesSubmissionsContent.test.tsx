@@ -229,7 +229,7 @@ describe('AdminSeriesSubmissionsContent', () => {
 
     await waitFor(() => expect(readSubmissionNames()).toEqual(['Moose 2026']));
     expect(setYesNoDialog).toHaveBeenLastCalledWith({ open: false });
-    expect(updateSubmissionSeries.mock.calls).toEqual([[12, null]]);
+    expect(updateSubmissionSeries.mock.calls).toEqual([[12, null, 3]]);
     expect(getAdminSeriesSubmissions).toHaveBeenCalledTimes(2);
     expect(setSnackbar.mock.calls).toEqual([
       [{ open: true, snackbarMessage: 'Removed submission Moose 2025 from the series' }]
@@ -287,8 +287,8 @@ describe('AdminSeriesSubmissionsContent', () => {
 
     await waitFor(() =>
       expect(updateSubmissionSeries.mock.calls).toEqual([
-        [12, null],
-        [13, null]
+        [12, null, 3],
+        [13, null, 3]
       ])
     );
     await act(async () => rejections[0](new Error('First failed')));

@@ -123,10 +123,16 @@ export const useSeriesApi = (axios: AxiosInstance) => {
    *
    * @param {number} submissionId The submission.
    * @param {number | null} seriesId The series to file it in; null to leave it in no series.
+   * @param {number} [fromSeriesId] The series the submission was last seen in. When given, a submission that has since
+   * been moved to another series is left there and the request fails.
    * @return {*} {Promise<void>} Resolves once the change is saved.
    */
-  const updateSubmissionSeries = async (submissionId: number, seriesId: number | null): Promise<void> => {
-    await axios.put(`/api/administrative/submission/${submissionId}/series`, { seriesId });
+  const updateSubmissionSeries = async (
+    submissionId: number,
+    seriesId: number | null,
+    fromSeriesId?: number
+  ): Promise<void> => {
+    await axios.put(`/api/administrative/submission/${submissionId}/series`, { seriesId, fromSeriesId });
   };
 
   return {

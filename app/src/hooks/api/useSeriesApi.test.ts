@@ -163,4 +163,12 @@ describe('useSeriesApi', () => {
 
     expect(mock.history.put.map((request) => JSON.parse(request.data))).toEqual([{ seriesId }]);
   });
+
+  it('updateSubmissionSeries names the series the submission was last seen in when one is given', async () => {
+    mock.onPut('/api/administrative/submission/12/series').reply(204);
+
+    expect(await useSeriesApi(axios).updateSubmissionSeries(12, null, 3)).toBeUndefined();
+
+    expect(mock.history.put.map((request) => JSON.parse(request.data))).toEqual([{ seriesId: null, fromSeriesId: 3 }]);
+  });
 });

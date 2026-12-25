@@ -48,7 +48,7 @@ export const AdminSeriesSubmissionsContent = (props: IAdminSeriesSubmissionsCont
     queryFn: ({ signal }) => api.series.getAdminSeriesSubmissions(seriesId, grid.apiPagination, { signal }),
     placeholderData: keepPreviousDataWithin(seriesQueryKeys.adminSubmissionsAll(seriesId))
   });
-  const { mutate: removeSubmission } = useRemoveSeriesSubmissionMutation();
+  const { mutate: removeSubmission } = useRemoveSeriesSubmissionMutation(seriesId);
 
   /**
    * Asks for confirmation before taking a submission out of the series.

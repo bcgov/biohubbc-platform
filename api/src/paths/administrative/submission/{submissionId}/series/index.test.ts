@@ -60,6 +60,17 @@ describe('paths/administrative/submission/{submissionId}/series', () => {
     expect(validate({ seriesId: 4, contributorId: 1 })).to.be.false;
   });
 
+  it('takes an optional fromSeriesId that is an integer id', () => {
+    const validate = new Ajv({ strict: false }).compile(getRequestBodySchema(PUT));
+
+    expect(validate({ seriesId: null, fromSeriesId: 3 })).to.be.true;
+    expect(validate({ seriesId: 4, fromSeriesId: MAX_INTEGER_ID })).to.be.true;
+    expect(validate({ seriesId: null, fromSeriesId: null })).to.be.false;
+    expect(validate({ seriesId: null, fromSeriesId: 0 })).to.be.false;
+    expect(validate({ seriesId: null, fromSeriesId: MAX_INTEGER_ID + 1 })).to.be.false;
+    expect(validate({ seriesId: null, fromSeriesId: '3' })).to.be.false;
+  });
+
   it('accepts a submissionId from 1 to the largest integer id', () => {
     const validate = new Ajv({ strict: false }).compile(getParameterSchema(PUT, 'submissionId'));
 
@@ -78,7 +89,7 @@ describe('paths/administrative/submission/{submissionId}/series', () => {
 
     await updateSubmissionSeries()(mockReq, mockRes, mockNext);
 
-    expect(update).to.have.been.calledOnceWithExactly(7, 9);
+    expect(update).to.have.been.calledOnceWithExactly(7, 9, undefined);
     expect(mockRes.statusValue).to.equal(204);
     expect(mockRes.send).to.have.been.calledOnceWithExactly();
     expect(commit).to.have.been.calledOnce;
@@ -94,7 +105,20 @@ describe('paths/administrative/submission/{submissionId}/series', () => {
 
     await updateSubmissionSeries()(mockReq, mockRes, mockNext);
 
-    expect(update.firstCall.args).to.deep.equal([7, null]);
+    expect(update.firstCall.args).to.deep.equal([7, null, undefined]);
+    expect(mockRes.statusValue).to.equal(204);
+  });
+
+  it('PUT passes on the series the caller last saw the submission in', async () => {
+    registerTransactionStubs();
+    const update = sinon.stub(SubmissionService.prototype, 'updateSubmissionSeries').resolves();
+    const { mockReq, mockRes, mockNext } = getRequestHandlerMocks();
+    mockReq.params = { submissionId: '7' };
+    mockReq.body = { seriesId: null, fromSeriesId: 3 };
+
+    await updateSubmissionSeries()(mockReq, mockRes, mockNext);
+
+    expect(update.firstCall.args).to.deep.equal([7, null, 3]);
     expect(mockRes.statusValue).to.equal(204);
   });
 

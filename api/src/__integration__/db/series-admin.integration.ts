@@ -666,6 +666,24 @@ describe('admin series (integration)', function () {
       expect(await readSubmissionFiling(connection, submissionId)).to.deep.equal(filed);
     });
 
+    it('removes a submission only from the series the caller last saw it in', async () => {
+      const { alpha, year2025 } = tree;
+      await submissionService.updateSubmissionSeries(submissionId, year2025.series_id);
+      const filed = await readSubmissionFiling(connection, submissionId);
+
+      const error = await captureRejection(
+        submissionService.updateSubmissionSeries(submissionId, null, alpha.series_id)
+      );
+
+      expect(error).to.be.instanceOf(ApiConflictError);
+      expect((error as ApiConflictError).message).to.equal('Submission has been moved to another series');
+      expect(await readSubmissionFiling(connection, submissionId)).to.deep.equal(filed);
+
+      await submissionService.updateSubmissionSeries(submissionId, null, year2025.series_id);
+
+      expect((await readSubmissionFiling(connection, submissionId)).series_id).to.equal(null);
+    });
+
     it('answers not found for a missing or ended submission and for a missing or ended series', async () => {
       const { alpha, year2024, contributorA } = tree;
       const [ended] = await createTestSubmissions(connection, contributorA.contributor_id, ['Ended']);

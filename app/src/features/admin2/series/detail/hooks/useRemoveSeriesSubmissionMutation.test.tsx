@@ -28,9 +28,9 @@ describe('useRemoveSeriesSubmissionMutation', () => {
     (useDialogContext as Mock).mockReturnValue({ setSnackbar });
   });
 
-  it('takes the submission out of its series and says so', async () => {
+  it('takes the submission out of the series it was listed in and says so', async () => {
     updateSubmissionSeries.mockResolvedValue(undefined);
-    const { result } = renderHook(() => useRemoveSeriesSubmissionMutation());
+    const { result } = renderHook(() => useRemoveSeriesSubmissionMutation(3));
 
     act(() => result.current.mutate(submission));
 
@@ -39,7 +39,7 @@ describe('useRemoveSeriesSubmissionMutation', () => {
         [{ open: true, snackbarMessage: 'Removed submission Moose 2025 from the series' }]
       ])
     );
-    expect(updateSubmissionSeries.mock.calls).toEqual([[12, null]]);
+    expect(updateSubmissionSeries.mock.calls).toEqual([[12, null, 3]]);
   });
 
   it('reports every failure when two removals overlap', async () => {
@@ -50,7 +50,7 @@ describe('useRemoveSeriesSubmissionMutation', () => {
           rejections.push(reject);
         })
     );
-    const { result } = renderHook(() => useRemoveSeriesSubmissionMutation());
+    const { result } = renderHook(() => useRemoveSeriesSubmissionMutation(3));
 
     act(() => result.current.mutate(submission));
     act(() => result.current.mutate(otherSubmission));
@@ -74,7 +74,7 @@ describe('useRemoveSeriesSubmissionMutation', () => {
     const queryClient = createTestQueryClient();
     const submissionsKey = seriesQueryKeys.adminSubmissions(3, { page: 1, limit: 10 });
     queryClient.setQueryData(submissionsKey, 'old');
-    const { result } = renderHook(() => useRemoveSeriesSubmissionMutation(), { queryClient });
+    const { result } = renderHook(() => useRemoveSeriesSubmissionMutation(3), { queryClient });
 
     act(() => result.current.mutate(submission));
 
