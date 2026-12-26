@@ -1,6 +1,7 @@
 import { searchQueryKeys } from 'utils/query-keys/search-query-keys';
 import { QueryClient } from '@tanstack/react-query';
 import { submissionUploadQueryKeys } from 'features/admin/reviews/submission-upload-query-keys';
+import { seriesQueryKeys } from 'utils/query-keys/series-query-keys';
 import { submissionQueryKeys } from 'utils/query-keys/submission-query-keys';
 import { createTestQueryClient, spyOnInvalidatedQueryKeys } from 'test-helpers/query-client';
 import { act, fireEvent, render, screen, waitFor } from 'test-helpers/test-utils';
@@ -82,6 +83,7 @@ describe('FeatureSecurityRulesList', () => {
       submissionQueryKeys.submission(1),
       submissionQueryKeys.allFeatures(),
       searchQueryKeys.features(),
+      seriesQueryKeys.all(),
       submissionUploadQueryKeys.securityRules(props),
       submissionUploadQueryKeys.featureSearchResultsAll(props)
     ]);

@@ -6,6 +6,7 @@ import {
   ICreateSeries,
   IPortalSeriesListResponse,
   IPortalSeriesResponse,
+  IPublicSeriesResponse,
   ISeriesDetailResponse,
   ISeriesListResponse,
   ISeriesSearchResponse,
@@ -247,6 +248,24 @@ describe('useSeriesApi', () => {
     expect(mock.history.post.map((request) => JSON.parse(request.data))).toEqual([series]);
   });
 
+  it('getPublicSeries reads one public series with its public subseries', async () => {
+    const response: IPublicSeriesResponse = {
+      series: {
+        series_id: 11,
+        name: '2025',
+        description: null,
+        path: [
+          { series_id: 4, name: 'Moose Monitoring' },
+          { series_id: 11, name: '2025' }
+        ]
+      },
+      subseries: [{ series_id: 12, name: 'Spring', description: 'Spring flights' }]
+    };
+    mock.onGet('/api/series/11/public').reply(200, response);
+
+    expect(await useSeriesApi(axios).getPublicSeries(11)).toEqual(response);
+  });
+
   it('passes the cancellation signal to each read of series data', async () => {
     const { signal } = new AbortController();
     const page = { page: 1, limit: 10 };
@@ -261,9 +280,10 @@ describe('useSeriesApi', () => {
     await api.getAdminSubmissionSeries(7, { signal });
     await api.getSeriesList(page, { signal });
     await api.getSeries(7, { signal });
+    await api.getPublicSeries(7, { signal });
 
     const requests = [...mock.history.get, ...mock.history.post];
-    expect(requests).toHaveLength(8);
+    expect(requests).toHaveLength(9);
     expect(requests.every((request) => request.signal === signal)).toBe(true);
   });
 

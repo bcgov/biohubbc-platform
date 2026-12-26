@@ -27,7 +27,8 @@ export const useSearchApi = (axios: AxiosInstance) => {
    * @param {string} featureType - Feature type to search.
    * @param {ExpressionTreeExpression | null} [expressionTree] - Optional expression tree search parameters
    * @param {ApiCursorPaginationRequestOptions} [pagination] - Cursor, limit, and sort options.
-   * @param {Pick<AxiosRequestConfig, 'signal'>} [options] - Optional cancellation signal.
+   * @param {Pick<AxiosRequestConfig, 'signal'> & { submissionIds?: number[]; seriesId?: number }} [options] - Request
+   * cancellation signal, and the submissions or the series, with every series under it, to limit the search to.
    * @returns {Promise<SearchFeatureResponse>} Matching features, property metadata, and adjacent-page cursors.
    */
   const searchFeatures = useCallback(
@@ -35,12 +36,13 @@ export const useSearchApi = (axios: AxiosInstance) => {
       featureType: string,
       expressionTree?: ExpressionTreeExpression | null,
       pagination?: ApiCursorPaginationRequestOptions,
-      options?: Pick<AxiosRequestConfig, 'signal'> & { submissionIds?: number[] }
+      options?: Pick<AxiosRequestConfig, 'signal'> & { submissionIds?: number[]; seriesId?: number }
     ): Promise<SearchFeatureResponse> => {
       const body = {
         ...(expressionTree ? { expression: expressionTree } : {}),
         pagination,
-        ...(options?.submissionIds?.length ? { submissionIds: options.submissionIds } : {})
+        ...(options?.submissionIds?.length ? { submissionIds: options.submissionIds } : {}),
+        ...(options?.seriesId === undefined ? {} : { seriesId: options.seriesId })
       };
       const { data } = await axios.post<SearchFeatureResponse>(`/api/search/feature/${featureType}`, body, {
         signal: options?.signal
@@ -56,18 +58,20 @@ export const useSearchApi = (axios: AxiosInstance) => {
    *
    * @param {string} featureType - Feature type route segment.
    * @param {ExpressionTreeExpression | null} expressionTree - Expression tree search parameters, or null for all features.
-   * @param {{ signal: AbortSignal }} options - Request cancellation signal.
+   * @param {{ signal: AbortSignal; submissionIds?: number[]; seriesId?: number }} options - Request cancellation signal,
+   * and the submissions or the series, with every series under it, to limit the count to.
    * @returns {Promise<SearchFeatureCountResponse>} Matching feature count.
    */
   const countFeatures = useCallback(
     async (
       featureType: string,
       expressionTree: ExpressionTreeExpression | null,
-      options: { signal: AbortSignal; submissionIds?: number[] }
+      options: { signal: AbortSignal; submissionIds?: number[]; seriesId?: number }
     ): Promise<SearchFeatureCountResponse> => {
       const body = {
         ...(expressionTree ? { expression: expressionTree } : {}),
-        ...(options.submissionIds?.length ? { submissionIds: options.submissionIds } : {})
+        ...(options.submissionIds?.length ? { submissionIds: options.submissionIds } : {}),
+        ...(options.seriesId === undefined ? {} : { seriesId: options.seriesId })
       };
       const { data } = await axios.post<SearchFeatureCountResponse>(`/api/search/feature/${featureType}/count`, body, {
         signal: options.signal

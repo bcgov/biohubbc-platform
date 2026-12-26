@@ -114,6 +114,14 @@ const userList = (params: ISeriesListParams) => [...userLists(), params] as cons
 const userDetail = (seriesId: number) => [...all(), 'user', 'detail', seriesId] as const;
 
 /**
+ * Key of a series as its public page shows it: its name, description and path, and its public subseries.
+ *
+ * @param {number} seriesId The series.
+ * @returns The public series key.
+ */
+const publicDetail = (seriesId: number) => [...all(), 'public', seriesId] as const;
+
+/**
  * Query keys for series, ordered from broad to narrow so that each prefix names the set of queries a change
  * invalidates.
  */
@@ -130,5 +138,6 @@ export const seriesQueryKeys = {
   submissionSeries,
   userLists,
   userList,
-  userDetail
+  userDetail,
+  publicDetail
 };

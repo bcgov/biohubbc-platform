@@ -5,6 +5,7 @@ import {
   ICreateSeries,
   IPortalSeriesListResponse,
   IPortalSeriesResponse,
+  IPublicSeriesResponse,
   ISeriesDetailResponse,
   ISeriesListParams,
   ISeriesListResponse,
@@ -218,6 +219,21 @@ export const useSeriesApi = (axios: AxiosInstance) => {
     return data;
   };
 
+  /**
+   * Get a public series, with its path from the root series down and its public direct subseries.
+   *
+   * @param {number} seriesId The series.
+   * @param {Pick<AxiosRequestConfig, 'signal'>} [options] Request cancellation.
+   * @return {*} {Promise<IPublicSeriesResponse>} The series and its public subseries.
+   */
+  const getPublicSeries = async (
+    seriesId: number,
+    options?: Pick<AxiosRequestConfig, 'signal'>
+  ): Promise<IPublicSeriesResponse> => {
+    const { data } = await axios.get<IPublicSeriesResponse>(`/api/series/${seriesId}/public`, options);
+    return data;
+  };
+
   return {
     getAdminSeriesList,
     createAdminSeries,
@@ -230,6 +246,7 @@ export const useSeriesApi = (axios: AxiosInstance) => {
     getAdminSubmissionSeries,
     getSeriesList,
     getSeries,
-    createSeries
+    createSeries,
+    getPublicSeries
   };
 };

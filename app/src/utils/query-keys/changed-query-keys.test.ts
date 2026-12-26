@@ -100,6 +100,43 @@ describe('changedQueryKeys', () => {
     client.clear();
   });
 
+  it('refreshes the ticket, submissions, searches and series after an upload decision', () => {
+    expect(changedQueryKeys.uploadDecision('ticket')).toEqual([
+      ticketQueryKeys.detail('admin', 'ticket'),
+      ticketQueryKeys.detail('user', 'ticket'),
+      ['submission'],
+      searchQueryKeys.features(),
+      searchQueryKeys.keyword(),
+      ['series']
+    ]);
+  });
+
+  it('refreshes the submission, features, feature searches and series after its security changes', () => {
+    expect(changedQueryKeys.submissionSecurity(5)).toEqual([
+      submissionQueryKeys.submission(5),
+      submissionQueryKeys.allFeatures(),
+      searchQueryKeys.features(),
+      ['series']
+    ]);
+  });
+
+  it('discards a public series page and the searches limited to the series after an upload decision', async () => {
+    const client = createTestQueryClient();
+    const reads = [
+      seriesQueryKeys.publicDetail(7),
+      searchQueryKeys.featureCount('survey', undefined, null, 7),
+      searchQueryKeys.featureResults('survey', undefined, null, { limit: 10 }, 7)
+    ];
+    for (const key of reads) {
+      client.setQueryData(key, 'before publication');
+    }
+
+    await refreshChangedQueries(client, changedQueryKeys.uploadDecision('ticket'));
+
+    expect(reads.map((key) => client.getQueryData(key))).toEqual([undefined, undefined, undefined]);
+    client.clear();
+  });
+
   it("refreshes only the changed tag's rules after a rule is created or enabled, and ticket tags after an edit or delete", async () => {
     const client = createTestQueryClient();
     const page = { page: 1, limit: 10 };
@@ -149,26 +186,30 @@ describe('changedQueryKeys', () => {
     client.clear();
   });
 
-  it('refreshes every series query after a submission is filed in, moved between or taken out of a series', async () => {
-    expect(changedQueryKeys.seriesSubmission()).toEqual([['series']]);
+  it('refreshes every series query and feature search after a submission is filed in, moved between or taken out of a series', async () => {
+    expect(changedQueryKeys.seriesSubmission()).toEqual([['series'], searchQueryKeys.features()]);
 
     const client = createTestQueryClient();
     const page = { page: 1, limit: 10 };
-    const seriesKeys = [
+    const changedKeys = [
       seriesQueryKeys.adminDetail(3),
       seriesQueryKeys.adminList(3, page),
       seriesQueryKeys.adminSubmissions(3, page),
       seriesQueryKeys.assignableSubmissions(3, 'moose'),
-      seriesQueryKeys.submissionSeries(12)
+      seriesQueryKeys.submissionSeries(12),
+      seriesQueryKeys.publicDetail(3),
+      searchQueryKeys.featureCount('survey', undefined, null, 3)
     ];
     const submissionKey = submissionQueryKeys.record(12);
-    for (const key of [...seriesKeys, submissionKey]) {
+    for (const key of [...changedKeys, submissionKey]) {
       client.setQueryData(key, 'old');
     }
 
     await refreshChangedQueries(client, changedQueryKeys.seriesSubmission());
 
-    expect(seriesKeys.map((key) => client.getQueryData(key))).toEqual([
+    expect(changedKeys.map((key) => client.getQueryData(key))).toEqual([
+      undefined,
+      undefined,
       undefined,
       undefined,
       undefined,

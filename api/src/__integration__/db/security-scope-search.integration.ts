@@ -15,14 +15,22 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
 import SQL from 'sql-template-strings';
+import { MAX_INTEGER_ID } from '../../constants/database';
 import { defaultPoolConfig, getAPIUserDBConnection, IDBConnection, initDBPool } from '../../database/db';
+import { SearchFeatureFilters, SearchFeatureSecurityContext } from '../../models/search';
 import { SecurityScopeRepository } from '../../repositories/authorization/security-scope-repository';
 import { TeamAuthorizationRepository } from '../../repositories/authorization/team-authorization-repository';
 import { SearchFeatureRepository } from '../../repositories/search-feature-repository';
 import { SecurityScopeService } from '../../services/access-policy/security-scope-service';
+import { SearchFeatureService } from '../../services/search-feature-service';
 import { SubmissionFeatureClosureService } from '../../services/submission-feature-closure-service';
 import { computeScopeHash } from '../../utils/scope-hash';
-import { createTestUpload } from '../helpers/test-feature-property-helpers';
+import { allOf, predicate } from '../helpers/test-expression-helpers';
+import {
+  addPropertyValue,
+  createAssignedFeatureProperty,
+  createTestUpload
+} from '../helpers/test-feature-property-helpers';
 import {
   addTeamMember,
   buildScopeFeatureBitmap,
@@ -34,7 +42,77 @@ import {
   setupFullAccess,
   setupScopeChain
 } from '../helpers/test-rbac-helpers';
+import {
+  assignTestSubmissionToSeries,
+  createTestSeries,
+  endTestSeries,
+  getTestSubmissionContributorId
+} from '../helpers/test-series-helpers';
 import { createTestFeature, createTestSubmission } from '../helpers/test-submission-helpers';
+
+/** A submission with one open `survey` feature. */
+interface SurveySubmission {
+  submissionId: number;
+  featureId: number;
+}
+
+/** A series with a subseries, and an unrelated series, each holding one submission. */
+interface SeriesScopeFixture {
+  rootSeriesId: number;
+  childSeriesId: number;
+  unrelatedSeriesId: number;
+  /** The submission filed in the root series. */
+  root: SurveySubmission;
+  /** The submission filed in the subseries of the root series. */
+  child: SurveySubmission;
+  /** The submission filed in the unrelated series. */
+  unrelated: SurveySubmission;
+}
+
+/**
+ * Create a submission holding one current `survey` feature that is not secured.
+ *
+ * @param {IDBConnection} connection - The open connection the fixture is written on.
+ * @return {Promise<SurveySubmission>} The submission and its feature.
+ */
+async function createSurveySubmission(connection: IDBConnection): Promise<SurveySubmission> {
+  const submissionId = await createTestSubmission(connection);
+  const featureId = await createTestFeature(connection, submissionId, 'survey', { name: 'Series survey' });
+  await new SubmissionFeatureClosureService(connection).computeClosureForSubmission(submissionId);
+
+  return { submissionId, featureId };
+}
+
+/**
+ * Create a series with a subseries, an unrelated series, one submission filed in each, and one filed in no series.
+ *
+ * @param {IDBConnection} connection - The open connection the fixture is written on.
+ * @return {Promise<SeriesScopeFixture>} The series and the submissions filed in them.
+ */
+async function seedSeriesScope(connection: IDBConnection): Promise<SeriesScopeFixture> {
+  const root = await createSurveySubmission(connection);
+  const child = await createSurveySubmission(connection);
+  const unrelated = await createSurveySubmission(connection);
+  await createSurveySubmission(connection);
+
+  const contributorId = await getTestSubmissionContributorId(connection, root.submissionId);
+  const rootSeries = await createTestSeries(connection, { contributorId });
+  const childSeries = await createTestSeries(connection, { contributorId, parentSeriesId: rootSeries.series_id });
+  const unrelatedSeries = await createTestSeries(connection, { contributorId });
+
+  await assignTestSubmissionToSeries(connection, root.submissionId, rootSeries.series_id);
+  await assignTestSubmissionToSeries(connection, child.submissionId, childSeries.series_id);
+  await assignTestSubmissionToSeries(connection, unrelated.submissionId, unrelatedSeries.series_id);
+
+  return {
+    rootSeriesId: rootSeries.series_id,
+    childSeriesId: childSeries.series_id,
+    unrelatedSeriesId: unrelatedSeries.series_id,
+    root,
+    child,
+    unrelated
+  };
+}
 
 describe('Security scope search (integration)', function () {
   this.timeout(15000);
@@ -415,6 +493,30 @@ describe('Security scope search (integration)', function () {
         submission_feature_id: r.submission_feature_id,
         is_secured: r.is_secured
       }));
+  }
+
+  /**
+   * Run the three queries of a feature search for `survey` features: the list, the count and the hidden-secured probe.
+   *
+   * @param {SearchFeatureSecurityContext} securityContext - The caller.
+   * @param {SearchFeatureFilters} filters - The scope of the search.
+   * @return {Promise<{ featureIds: number[]; count: number; hasInaccessible: boolean }>} The listed feature ids in
+   * ascending order, the count, and whether the search hides secured features from the caller.
+   */
+  async function searchSurveys(
+    securityContext: SearchFeatureSecurityContext,
+    filters: SearchFeatureFilters
+  ): Promise<{ featureIds: number[]; count: number; hasInaccessible: boolean }> {
+    const rows = await searchRepo.searchFeaturesByExpressionTree('survey', null, undefined, securityContext, filters);
+    const count = await searchRepo.countFeaturesByExpressionTree('survey', null, securityContext, filters);
+    const hasInaccessible = await searchRepo.hasInaccessibleSecuredFeaturesByExpressionTree(
+      'survey',
+      null,
+      securityContext,
+      filters
+    );
+
+    return { featureIds: rows.map((row) => row.submission_feature_id).sort((a, b) => a - b), count, hasInaccessible };
   }
 
   let _userSeq = 0;
@@ -927,6 +1029,169 @@ describe('Security scope search (integration)', function () {
       });
 
       expect(hasHidden).to.be.true;
+    });
+  });
+
+  describe('Search limited to a series', () => {
+    const anonymous: SearchFeatureSecurityContext = { type: 'anonymous' };
+    let fixture: SeriesScopeFixture;
+
+    beforeEach(async () => {
+      fixture = await seedSeriesScope(connection);
+    });
+
+    it('returns and counts the features of the series and of the series under it', async () => {
+      expect(await searchSurveys(anonymous, { seriesId: fixture.rootSeriesId })).to.deep.equal({
+        featureIds: [fixture.root.featureId, fixture.child.featureId],
+        count: 2,
+        hasInaccessible: false
+      });
+      expect(await searchSurveys(anonymous, { seriesId: fixture.childSeriesId })).to.deep.equal({
+        featureIds: [fixture.child.featureId],
+        count: 1,
+        hasInaccessible: false
+      });
+    });
+
+    it('limits a series scope to the named submissions', async () => {
+      const result = await searchSurveys(anonymous, {
+        seriesId: fixture.rootSeriesId,
+        submissionIds: [fixture.child.submissionId, fixture.unrelated.submissionId]
+      });
+
+      expect(result).to.deep.equal({ featureIds: [fixture.child.featureId], count: 1, hasInaccessible: false });
+    });
+
+    it('shows a secured feature of the series only to a caller with access, in the list, the count and the hidden-secured probe', async () => {
+      const { rootSeriesId, root, child } = fixture;
+      await secureFeature(connection, child.featureId);
+      await rebuildClosureForSubmission(child.submissionId);
+      const member = connection.systemUserId();
+      await setupFullAccess(connection, scopeRepo, `urn:${child.submissionId}:*:*`, member, 'Series Access Team');
+      const outsider = await createOtherUser();
+
+      const withoutAccess = { featureIds: [root.featureId], count: 1, hasInaccessible: true };
+      expect(await searchSurveys(anonymous, { seriesId: rootSeriesId })).to.deep.equal(withoutAccess);
+      expect(await searchSurveys({ type: 'user', systemUserId: outsider }, { seriesId: rootSeriesId })).to.deep.equal(
+        withoutAccess
+      );
+      expect(await searchSurveys({ type: 'user', systemUserId: member }, { seriesId: rootSeriesId })).to.deep.equal({
+        featureIds: [root.featureId, child.featureId],
+        count: 2,
+        hasInaccessible: false
+      });
+    });
+
+    it('answers for a series holding only secured features as it does for an id no series has', async () => {
+      const { rootSeriesId, root, child } = fixture;
+      const property = await createAssignedFeatureProperty(connection, 'number', ['survey']);
+      for (const { submissionId, featureId } of [root, child]) {
+        await addPropertyValue(connection, 'number', featureId, property.assignments.survey, 8);
+        await secureFeature(connection, featureId);
+        await rebuildClosureForSubmission(submissionId);
+      }
+      const service = new SearchFeatureService(connection);
+      const outsider: SearchFeatureSecurityContext = { type: 'user', systemUserId: await createOtherUser() };
+      const submissionIds = [root.submissionId, child.submissionId];
+      const expression = allOf(predicate(property.featurePropertyId, 'Equals', 8));
+
+      for (const caller of [anonymous, outsider]) {
+        for (const criteria of [null, expression]) {
+          // The submissions hold hidden matches, so only the series scope can clear the flag.
+          const bySubmission = await service.searchFeaturesByExpressionTreeWithMetadata(
+            'survey',
+            criteria,
+            undefined,
+            caller,
+            { submissionIds }
+          );
+          expect(bySubmission.has_inaccessible_secured_features).to.be.true;
+
+          for (const scope of [{}, { submissionIds }]) {
+            const [secured, unknown] = await Promise.all(
+              [rootSeriesId, MAX_INTEGER_ID].map(async (seriesId) => ({
+                search: await service.searchFeaturesByExpressionTreeWithMetadata(
+                  'survey',
+                  criteria,
+                  undefined,
+                  caller,
+                  { ...scope, seriesId }
+                ),
+                total: await service.countSearchFeaturesByExpressionTree('survey', criteria, caller, {
+                  ...scope,
+                  seriesId
+                })
+              }))
+            );
+
+            expect(secured).to.deep.equal(unknown);
+            expect(secured.search.features).to.be.empty;
+            expect(secured.search.has_inaccessible_secured_features).to.be.false;
+            expect(secured.total).to.equal(0);
+          }
+        }
+      }
+    });
+
+    it('reports the hidden matches of a public series, and not those of a private series under it', async () => {
+      const { rootSeriesId, childSeriesId, child } = fixture;
+      await secureFeature(connection, child.featureId);
+      await rebuildClosureForSubmission(child.submissionId);
+      const hidden = { featureIds: [], count: 0 };
+
+      expect(
+        await searchSurveys(anonymous, { seriesId: rootSeriesId, submissionIds: [child.submissionId] })
+      ).to.deep.equal({ ...hidden, hasInaccessible: true });
+      expect(await searchSurveys(anonymous, { seriesId: childSeriesId })).to.deep.equal({
+        ...hidden,
+        hasInaccessible: false
+      });
+    });
+
+    it('keeps the hidden-secured probe inside the series', async () => {
+      await secureFeature(connection, fixture.child.featureId);
+      await rebuildClosureForSubmission(fixture.child.submissionId);
+
+      expect(await searchSurveys(anonymous, { seriesId: fixture.unrelatedSeriesId })).to.deep.equal({
+        featureIds: [fixture.unrelated.featureId],
+        count: 1,
+        hasInaccessible: false
+      });
+    });
+
+    it('finds nothing for an id no series has', async () => {
+      expect(await searchSurveys(anonymous, { seriesId: MAX_INTEGER_ID })).to.deep.equal({
+        featureIds: [],
+        count: 0,
+        hasInaccessible: false
+      });
+    });
+
+    it('finds nothing for an ended series, and still searches an active series under it', async () => {
+      await endTestSeries(connection, fixture.rootSeriesId);
+
+      expect(await searchSurveys(anonymous, { seriesId: fixture.rootSeriesId })).to.deep.equal({
+        featureIds: [],
+        count: 0,
+        hasInaccessible: false
+      });
+      expect(await searchSurveys(anonymous, { seriesId: fixture.childSeriesId })).to.deep.equal({
+        featureIds: [fixture.child.featureId],
+        count: 1,
+        hasInaccessible: false
+      });
+    });
+
+    it('leaves out the features of an ended submission in the series', async () => {
+      await connection.sql(
+        SQL`UPDATE submission SET record_end_date = now() WHERE submission_id = ${fixture.child.submissionId};`
+      );
+
+      expect(await searchSurveys(anonymous, { seriesId: fixture.rootSeriesId })).to.deep.equal({
+        featureIds: [fixture.root.featureId],
+        count: 1,
+        hasInaccessible: false
+      });
     });
   });
 
