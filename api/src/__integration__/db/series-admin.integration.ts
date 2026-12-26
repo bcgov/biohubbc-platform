@@ -1,5 +1,6 @@
 // Integration tests for the administrative series API: the series lists and their counts, one series with its path, the
-// submissions of a series, the search for submissions to add, filing a submission, and creating a series.
+// submissions of a series, the search for submissions to add, filing a submission, the series of a submission, and
+// creating a series.
 
 import { expect } from 'chai';
 import { randomUUID } from 'node:crypto';
@@ -700,6 +701,65 @@ describe('admin series (integration)', function () {
         () => submissionService.updateSubmissionSeries(submissionId, year2024.series_id),
         'Series not found'
       );
+    });
+  });
+
+  describe('submission series', () => {
+    let submissionId: number;
+
+    beforeEach(async () => {
+      const [submission] = await createTestSubmissions(connection, tree.contributorA.contributor_id, ['Moose survey']);
+      submissionId = submission.submission_id;
+    });
+
+    it('returns a filed submission with its series id and the path from the root series', async () => {
+      const { alpha, year2025, spring } = tree;
+      await assignTestSubmissionToSeries(connection, submissionId, spring.series_id);
+
+      const result = await seriesService.getSubmissionWithSeriesPath(submissionId);
+
+      expect(result).to.deep.equal({
+        submission_id: submissionId,
+        name: 'Moose survey',
+        series_id: spring.series_id,
+        series_path: [
+          { series_id: alpha.series_id, name: `Alpha ${token}` },
+          { series_id: year2025.series_id, name: '2025' },
+          { series_id: spring.series_id, name: 'Spring' }
+        ]
+      });
+    });
+
+    it('lists an ended ancestor in the path', async () => {
+      const { alpha, year2025 } = tree;
+      await assignTestSubmissionToSeries(connection, submissionId, year2025.series_id);
+      await endTestSeries(connection, alpha.series_id);
+
+      const result = await seriesService.getSubmissionWithSeriesPath(submissionId);
+
+      expect(result.series_path).to.deep.equal([
+        { series_id: alpha.series_id, name: `Alpha ${token}` },
+        { series_id: year2025.series_id, name: '2025' }
+      ]);
+    });
+
+    it('returns a null series id and a null path for a submission filed in no series', async () => {
+      const result = await seriesService.getSubmissionWithSeriesPath(submissionId);
+
+      expect(result).to.deep.equal({
+        submission_id: submissionId,
+        name: 'Moose survey',
+        series_id: null,
+        series_path: null
+      });
+    });
+
+    it('answers not found for a missing and for an ended submission', async () => {
+      await assignTestSubmissionToSeries(connection, submissionId, tree.alpha.series_id);
+      await endSubmission(connection, submissionId);
+
+      await expectNotFound(() => seriesService.getSubmissionWithSeriesPath(0), 'Submission not found');
+      await expectNotFound(() => seriesService.getSubmissionWithSeriesPath(submissionId), 'Submission not found');
     });
   });
 

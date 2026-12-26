@@ -306,4 +306,23 @@ export class SeriesService extends DBService {
   getMatchedSeries(contributorId: number, keyword: string): Promise<MatchedSeries[]> {
     return this.seriesRepository.getMatchedSeries(contributorId, keyword.trim());
   }
+
+  /**
+   * Get an active submission with the series it is filed in and that series' path.
+   *
+   * @param {number} submissionId - The submission to get.
+   * @return {Promise<SubmissionWithSeriesPath>} The submission. Its series id and path are null when it is filed in no
+   * series.
+   * @throws {ApiNotFoundError} If the submission does not exist or has ended.
+   * @memberof SeriesService
+   */
+  async getSubmissionWithSeriesPath(submissionId: number): Promise<SubmissionWithSeriesPath> {
+    const submission = await this.seriesRepository.findSubmissionWithSeriesPath(submissionId);
+
+    if (!submission) {
+      throw new ApiNotFoundError('Submission not found');
+    }
+
+    return submission;
+  }
 }

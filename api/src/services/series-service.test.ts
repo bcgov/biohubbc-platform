@@ -555,4 +555,47 @@ describe('SeriesService', () => {
       expect(search).to.have.been.calledOnceWithExactly(7, '');
     });
   });
+
+  describe('getSubmissionWithSeriesPath', () => {
+    it('returns the submission with its series id and path', async () => {
+      const submission: SubmissionWithSeriesPath = {
+        submission_id: 7,
+        name: 'Moose 2025',
+        series_id: 11,
+        series_path: [
+          { series_id: 10, name: 'Moose Monitoring' },
+          { series_id: 11, name: '2025' }
+        ]
+      };
+      const find = sinon.stub(SeriesRepository.prototype, 'findSubmissionWithSeriesPath').resolves(submission);
+
+      const result = await service.getSubmissionWithSeriesPath(7);
+
+      expect(result).to.equal(submission);
+      expect(find).to.have.been.calledOnceWithExactly(7);
+    });
+
+    it('returns a submission filed in no series with a null series id and path', async () => {
+      const submission: SubmissionWithSeriesPath = {
+        submission_id: 7,
+        name: 'Moose 2025',
+        series_id: null,
+        series_path: null
+      };
+      sinon.stub(SeriesRepository.prototype, 'findSubmissionWithSeriesPath').resolves(submission);
+
+      const result = await service.getSubmissionWithSeriesPath(7);
+
+      expect(result).to.equal(submission);
+    });
+
+    it('answers not found when no active submission has the id', async () => {
+      sinon.stub(SeriesRepository.prototype, 'findSubmissionWithSeriesPath').resolves(undefined);
+
+      const error = await captureRejection(service.getSubmissionWithSeriesPath(7));
+
+      expect(error).to.be.instanceOf(ApiNotFoundError);
+      expect((error as ApiNotFoundError).message).to.equal('Submission not found');
+    });
+  });
 });

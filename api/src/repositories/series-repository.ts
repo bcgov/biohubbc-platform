@@ -362,4 +362,34 @@ export class SeriesRepository extends BaseRepository {
 
     return response.rows;
   }
+
+  /**
+   * Find an active submission with the series it is filed in and that series' path, the root first.
+   *
+   * The series id and the path are null for a submission filed in no series. Ancestors are listed whatever their end
+   * date.
+   *
+   * @param {number} submissionId - The submission to find.
+   * @return {Promise<SubmissionWithSeriesPath | undefined>} The submission, or undefined when it does not exist or has
+   * ended.
+   * @memberof SeriesRepository
+   */
+  async findSubmissionWithSeriesPath(submissionId: number): Promise<SubmissionWithSeriesPath | undefined> {
+    // The path subquery is raw, zero-placeholder SQL and must be appended as text.
+    const sqlStatement = SQL`
+      SELECT
+        sub.submission_id,
+        sub.name,
+        sub.series_id,
+        sp.path AS series_path
+      FROM submission sub
+      JOIN LATERAL `.append(buildSeriesPathSubquery('sub.series_id')).append(SQL` sp ON true
+      WHERE sub.submission_id = ${submissionId}
+        AND sub.record_end_date IS NULL;
+    `);
+
+    const response = await this.connection.sql(sqlStatement, SubmissionWithSeriesPath);
+
+    return response.rows[0];
+  }
 }
