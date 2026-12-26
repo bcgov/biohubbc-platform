@@ -157,3 +157,10 @@ export interface NormalizedDeleteSubmissionFeatureSecurity {
   submissionUploadId: string;
   featureScope: NormalizedSubmissionFeatureSecurityFeatureScope;
 }
+
+/** Assignment rows whose coverage a writer recomputes: those of one upload, for all rules unless some are named. */
+export interface SubmissionFeatureSecurityCoverageScope {
+  submissionUploadId: string;
+  /** Omitted means every rule; an empty list selects no row. */
+  securityRuleIds?: number[];
+}
