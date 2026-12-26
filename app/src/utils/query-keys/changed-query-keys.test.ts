@@ -6,7 +6,9 @@ import { searchQueryKeys } from './search-query-keys';
 import { seriesQueryKeys } from './series-query-keys';
 import { submissionQueryKeys } from './submission-query-keys';
 import { tagQueryKeys } from './tag-query-keys';
+import { teamQueryKeys } from './team-query-keys';
 import { ticketQueryKeys } from './ticket-query-keys';
+import { userQueryKeys } from './user-query-keys';
 
 describe('changedQueryKeys', () => {
   it.each([
@@ -27,7 +29,9 @@ describe('changedQueryKeys', () => {
         submissionQueryKeys.featureDetail(2),
         submissionQueryKeys.featureProperties(2, { page: 1, limit: 10 }),
         downloadQueryKeys.detail('download'),
-        ticketQueryKeys.detail('user', 'ticket')
+        ticketQueryKeys.detail('user', 'ticket'),
+        seriesQueryKeys.userList({ page: 1, limit: 10 }),
+        seriesQueryKeys.userDetail(3)
       ];
       for (const key of reads) {
         client.setQueryData(key, 'old access');
@@ -44,6 +48,40 @@ describe('changedQueryKeys', () => {
       client.clear();
     }
   );
+
+  it('refreshes the teams tables and every access-scoped read, series included, after a team membership change', () => {
+    expect(changedQueryKeys.teamMembership()).toEqual([
+      teamQueryKeys.lists(),
+      searchQueryKeys.features(),
+      ['submission'],
+      ['download'],
+      ticketQueryKeys.all('user'),
+      ['series']
+    ]);
+  });
+
+  it("refreshes the administrative contributor pages, the Portal's contributor reads, series and submissions after a contributor change", () => {
+    expect(changedQueryKeys.contributor()).toEqual([
+      ['administration', 'contributors'],
+      ['contributor'],
+      ['series'],
+      ['submission']
+    ]);
+  });
+
+  it('refreshes the user reads, the contributor reads and the access-scoped reads after a user change', () => {
+    expect(changedQueryKeys.systemUser()).toEqual([
+      userQueryKeys.lists(),
+      userQueryKeys.availableAll(),
+      userQueryKeys.selfAll(),
+      ['contributor'],
+      searchQueryKeys.features(),
+      ['submission'],
+      ['download'],
+      ticketQueryKeys.all('user'),
+      ['series']
+    ]);
+  });
 
   it('discards keyword summaries as well as feature searches after upload approval', async () => {
     const client = createTestQueryClient();

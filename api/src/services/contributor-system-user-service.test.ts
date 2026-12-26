@@ -2,6 +2,7 @@ import chai, { expect } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import { getMockDBConnection } from '../__mocks__/db';
+import { ContributorSubmitter } from '../models/system-user';
 import { ContributorSystemUserRepository } from '../repositories/contributor-system-user-repository';
 import { ContributorSystemUserService } from './contributor-system-user-service';
 
@@ -47,6 +48,22 @@ describe('ContributorSystemUserService', () => {
 
       expect(findStub).to.have.been.calledOnceWith(123, 456);
       expect(createStub).to.not.have.been.called;
+    });
+  });
+
+  describe('getContributorSubmitters', () => {
+    it("returns the contributor's other members", async () => {
+      const submitters: ContributorSubmitter[] = [
+        { user_guid: 'g1', user_identifier: 'aperson', display_name: 'Alpha Person', identity_source: 'IDIR' }
+      ];
+      const read = sinon
+        .stub(ContributorSystemUserRepository.prototype, 'getContributorSubmitters')
+        .resolves(submitters);
+
+      const result = await new ContributorSystemUserService(getMockDBConnection()).getContributorSubmitters(3, 5);
+
+      expect(result).to.equal(submitters);
+      expect(read).to.have.been.calledOnceWithExactly(3, 5);
     });
   });
 });

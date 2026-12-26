@@ -14,5 +14,8 @@ export const SERIES_PATH_SEPARATOR = ' / ';
 /** The longest keyword the API accepts when searching for submissions to file in a series. */
 export const ASSIGNABLE_SUBMISSION_KEYWORD_MAX_LENGTH = 200;
 
-/** The longest keyword the API accepts when searching a contributor's series. */
+/** The longest keyword the API accepts when searching series by their path. */
 export const SERIES_SEARCH_KEYWORD_MAX_LENGTH = 200;
+
+/** The most submitters the API accepts for a new series. */
+export const SERIES_SUBMITTERS_MAX_COUNT = 100;

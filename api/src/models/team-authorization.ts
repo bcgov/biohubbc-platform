@@ -27,3 +27,10 @@ export const SubmissionRecord = z.object({
 });
 
 export type SubmissionRecord = z.infer<typeof SubmissionRecord>;
+
+export const SeriesTeamRecord = z.object({
+  series_id: z.number(),
+  record_end_date: z.string().nullable()
+});
+
+export type SeriesTeamRecord = z.infer<typeof SeriesTeamRecord>;

@@ -5,12 +5,15 @@ import { getMockDBConnection, mockQueryResult } from '../__mocks__/db';
 import { MAX_ASSIGNABLE_SUBMISSION_RESULTS, MAX_SERIES_DEPTH, MAX_SERIES_SEARCH_RESULTS } from '../constants/series';
 import { CountResult } from '../models/count';
 import {
+  AccessibleSeries,
   MatchedSeries,
   SeriesRecord,
+  SeriesWithAccessiblePath,
   SeriesWithCounts,
   SeriesWithPath,
   SubmissionWithSeriesPath,
-  SubmissionWithUploadCount
+  SubmissionWithUploadCount,
+  Subseries
 } from '../models/series';
 import { SeriesRepository } from './series-repository';
 import { buildSeriesPathSubquery } from './sql-fragments';
@@ -31,6 +34,10 @@ const SERIES_SUBMISSION_LIST_SELECT =
   'select "sub"."submission_id", "sub"."name", "sub"."submitted_timestamp", ' +
   '(SELECT count(*)::integer FROM submission_upload su WHERE su.submission_id = sub.submission_id AND su.record_end_date IS NULL) AS upload_count ' +
   'from "submission" as "sub" where "sub"."series_id" = ? and "sub"."record_end_date" is null';
+
+const MEMBER_TEAM_CTE =
+  'WITH member_team AS ( SELECT tm.team_id FROM team_member tm JOIN team t ON t.team_id = tm.team_id ' +
+  'WHERE tm.system_user_id = $1 AND tm.record_end_date IS NULL AND t.record_end_date IS NULL )';
 
 const mockRecord: SeriesRecord = {
   series_id: 10,
@@ -68,6 +75,15 @@ const mockSeriesWithPath: SeriesWithPath = {
 function toSingleLine(sql: string): string {
   return sql.replace(/\s+/g, ' ').trim();
 }
+
+const ACCESSIBLE_SERIES_SOURCE =
+  'FROM series s JOIN contributor c ON c.contributor_id = s.contributor_id ' +
+  `JOIN LATERAL ${toSingleLine(buildSeriesPathSubquery('s.series_id'))} sp ON true ` +
+  'WHERE s.record_end_date IS NULL AND s.team_id IN (SELECT team_id FROM member_team)';
+
+const ACCESSIBLE_SERIES_LIST_SELECT =
+  `${MEMBER_TEAM_CTE} SELECT s.series_id, s.name, s.create_date, c.client_id AS contributor_name, sp.path ` +
+  ACCESSIBLE_SERIES_SOURCE;
 
 describe('SeriesRepository', () => {
   afterEach(() => sinon.restore());
@@ -405,6 +421,179 @@ describe('SeriesRepository', () => {
       const result = await repository.findSubmissionWithSeriesPath(7);
 
       expect(result).to.be.undefined;
+    });
+  });
+
+  describe('getAccessibleSeriesList', () => {
+    it('limits the list to series whose team the user is on, by path, and pages it', async () => {
+      const rows: AccessibleSeries[] = [
+        {
+          series_id: 7,
+          name: 'Moose',
+          create_date: '2026-12-24T00:00:00.000Z',
+          contributor_name: 'SIMS',
+          path: [{ series_id: 7, name: 'Moose' }]
+        }
+      ];
+      const sqlStub = sinon.stub().resolves(mockQueryResult(rows));
+      const repository = new SeriesRepository(getMockDBConnection({ sql: sqlStub }));
+
+      const result = await repository.getAccessibleSeriesList(5, {}, { page: 3, limit: 10 });
+
+      expect(result).to.equal(rows);
+      const statement = sqlStub.firstCall.args[0];
+      expect(toSingleLine(statement.text)).to.equal(
+        `${ACCESSIBLE_SERIES_LIST_SELECT} ORDER BY sp.path_names ASC, s.series_id LIMIT $2 OFFSET $3;`
+      );
+      expect(statement.values).to.deep.equal([5, 10, 20]);
+      expect(sqlStub.firstCall.args[1]).to.equal(AccessibleSeries);
+    });
+
+    it('matches the keyword against the path text', async () => {
+      const sqlStub = sinon.stub().resolves(mockQueryResult([]));
+      const repository = new SeriesRepository(getMockDBConnection({ sql: sqlStub }));
+
+      await repository.getAccessibleSeriesList(5, { keyword: 'moose' }, { page: 1, limit: 10 });
+
+      const statement = sqlStub.firstCall.args[0];
+      expect(toSingleLine(statement.text)).to.equal(
+        `${ACCESSIBLE_SERIES_LIST_SELECT} AND sp.path_text ILIKE '%' || $2 || '%' ` +
+          'ORDER BY sp.path_names ASC, s.series_id LIMIT $3 OFFSET $4;'
+      );
+      expect(statement.values).to.deep.equal([5, 'moose', 10, 0]);
+    });
+
+    for (const { sort, order, orderBy } of [
+      { sort: 'path', order: 'asc', orderBy: 'sp.path_names ASC' },
+      { sort: 'path', order: 'desc', orderBy: 'sp.path_names DESC' },
+      { sort: 'contributor_name', order: 'desc', orderBy: 'contributor_name DESC' },
+      { sort: 'create_date', order: 'desc', orderBy: 's.create_date DESC' },
+      { sort: 'name; DROP TABLE series', order: 'asc', orderBy: 'sp.path_names ASC' }
+    ] as const) {
+      it(`orders by ${orderBy} for the sort "${sort}" ${order}`, async () => {
+        const sqlStub = sinon.stub().resolves(mockQueryResult([]));
+        const repository = new SeriesRepository(getMockDBConnection({ sql: sqlStub }));
+
+        await repository.getAccessibleSeriesList(5, {}, { page: 1, limit: 10, sort, order });
+
+        const statement = sqlStub.firstCall.args[0];
+        expect(toSingleLine(statement.text)).to.equal(
+          `${ACCESSIBLE_SERIES_LIST_SELECT} ORDER BY ${orderBy}, s.series_id LIMIT $2 OFFSET $3;`
+        );
+        expect(statement.values).to.deep.equal([5, 10, 0]);
+      });
+    }
+  });
+
+  describe('getAccessibleSeriesCount', () => {
+    it('counts the series the list pages over', async () => {
+      const sqlStub = sinon.stub().resolves(mockQueryResult([{ count: 4 }]));
+      const repository = new SeriesRepository(getMockDBConnection({ sql: sqlStub }));
+
+      const result = await repository.getAccessibleSeriesCount(5, { keyword: 'moose' });
+
+      expect(result).to.equal(4);
+      const statement = sqlStub.firstCall.args[0];
+      expect(toSingleLine(statement.text)).to.equal(
+        `${MEMBER_TEAM_CTE} SELECT count(*)::integer AS count ${ACCESSIBLE_SERIES_SOURCE} ` +
+          "AND sp.path_text ILIKE '%' || $2 || '%';"
+      );
+      expect(statement.values).to.deep.equal([5, 'moose']);
+      expect(sqlStub.firstCall.args[1]).to.equal(CountResult);
+    });
+  });
+
+  describe('findSeriesWithAccessiblePath', () => {
+    it("flags each path entry by the user's membership of that entry's own team", async () => {
+      const row: SeriesWithAccessiblePath = {
+        series_id: 7,
+        contributor_id: 1,
+        name: '2025',
+        description: null,
+        contributor_name: 'SIMS',
+        depth: 2,
+        can_have_subseries: true,
+        path: [
+          { series_id: 3, name: 'Moose', is_accessible: false },
+          { series_id: 7, name: '2025', is_accessible: true }
+        ]
+      };
+      const sqlStub = sinon.stub().resolves(mockQueryResult([row]));
+      const repository = new SeriesRepository(getMockDBConnection({ sql: sqlStub }));
+
+      const result = await repository.findSeriesWithAccessiblePath(7, 5);
+
+      expect(result).to.equal(row);
+      const statement = sqlStub.firstCall.args[0];
+      expect(toSingleLine(statement.text)).to.equal(
+        `${MEMBER_TEAM_CTE} SELECT s.series_id, s.contributor_id, s.name, s.description, ` +
+          'c.client_id AS contributor_name, sp.depth, (sp.depth < $2) AS can_have_subseries, ' +
+          "( SELECT jsonb_agg( item.value || jsonb_build_object('is_accessible', EXISTS ( " +
+          'SELECT 1 FROM series member_series ' +
+          "WHERE member_series.series_id = (item.value->>'series_id')::integer " +
+          'AND member_series.record_end_date IS NULL ' +
+          'AND member_series.team_id IN (SELECT team_id FROM member_team) )) ORDER BY item.ordinality ) ' +
+          'FROM jsonb_array_elements(sp.path) WITH ORDINALITY AS item(value, ordinality) ) AS path ' +
+          'FROM series s JOIN contributor c ON c.contributor_id = s.contributor_id ' +
+          `JOIN LATERAL ${toSingleLine(buildSeriesPathSubquery('s.series_id'))} sp ON true ` +
+          'WHERE s.series_id = $3 AND s.record_end_date IS NULL;'
+      );
+      expect(statement.values).to.deep.equal([5, MAX_SERIES_DEPTH, 7]);
+      expect(sqlStub.firstCall.args[1]).to.equal(SeriesWithAccessiblePath);
+    });
+
+    it('resolves undefined when no active series has the id', async () => {
+      const sqlStub = sinon.stub().resolves(mockQueryResult([]));
+      const repository = new SeriesRepository(getMockDBConnection({ sql: sqlStub }));
+
+      const result = await repository.findSeriesWithAccessiblePath(7, 5);
+
+      expect(result).to.be.undefined;
+    });
+  });
+
+  describe('getAccessibleSubseries', () => {
+    it('returns the direct subseries whose team the user is on, by name', async () => {
+      const rows: Subseries[] = [{ series_id: 9, name: '2025', description: null }];
+      const sqlStub = sinon.stub().resolves(mockQueryResult(rows));
+      const repository = new SeriesRepository(getMockDBConnection({ sql: sqlStub }));
+
+      const result = await repository.getAccessibleSubseries(7, 5);
+
+      expect(result).to.equal(rows);
+      const statement = sqlStub.firstCall.args[0];
+      expect(toSingleLine(statement.text)).to.equal(
+        `${MEMBER_TEAM_CTE} SELECT child.series_id, child.name, child.description FROM series child ` +
+          'WHERE child.parent_series_id = $2 AND child.record_end_date IS NULL ' +
+          'AND child.team_id IN (SELECT team_id FROM member_team) ORDER BY lower(child.name), child.series_id;'
+      );
+      expect(statement.values).to.deep.equal([5, 7]);
+      expect(sqlStub.firstCall.args[1]).to.equal(Subseries);
+    });
+  });
+
+  describe('getAccessibleSeriesSubmissions', () => {
+    it('returns the submissions of the series whose team the user is on, newest first', async () => {
+      const rows: SubmissionWithUploadCount[] = [
+        { submission_id: 12, name: 'Moose survey', submitted_timestamp: '2026-10-01T00:00:00.000Z', upload_count: 2 }
+      ];
+      const sqlStub = sinon.stub().resolves(mockQueryResult(rows));
+      const repository = new SeriesRepository(getMockDBConnection({ sql: sqlStub }));
+
+      const result = await repository.getAccessibleSeriesSubmissions(7, 5);
+
+      expect(result).to.equal(rows);
+      const statement = sqlStub.firstCall.args[0];
+      expect(toSingleLine(statement.text)).to.equal(
+        `${MEMBER_TEAM_CTE} SELECT sub.submission_id, sub.name, sub.submitted_timestamp, ` +
+          '(SELECT count(*)::integer FROM submission_upload su WHERE su.submission_id = sub.submission_id ' +
+          'AND su.record_end_date IS NULL) AS upload_count FROM submission sub ' +
+          'WHERE sub.series_id = $2 AND sub.record_end_date IS NULL ' +
+          'AND sub.team_id IN (SELECT team_id FROM member_team) ' +
+          'ORDER BY sub.submitted_timestamp DESC, sub.submission_id DESC;'
+      );
+      expect(statement.values).to.deep.equal([5, 7]);
+      expect(sqlStub.firstCall.args[1]).to.equal(SubmissionWithUploadCount);
     });
   });
 });

@@ -1,4 +1,5 @@
 import SQL from 'sql-template-strings';
+import { SUBMITTER_IDENTITY_SOURCES } from '../constants/database';
 import { getKnex } from '../database/db';
 import { ApiExecuteSQLError } from '../errors/api-error';
 import {
@@ -8,7 +9,7 @@ import {
   ContributorSystemUserInput
 } from '../models/contributor-system-user';
 import { CountResult } from '../models/count';
-import { SystemUser } from '../models/system-user';
+import { ContributorSubmitter, SystemUser } from '../models/system-user';
 import { ApiPaginationOptions } from '../zod-schema/pagination';
 import { BaseRepository } from './base-repository';
 
@@ -70,6 +71,34 @@ export class ContributorSystemUserRepository extends BaseRepository {
     `;
 
     await this.connection.sql(sql);
+  }
+
+  /**
+   * Get the active members of a contributor who can be named as submitters, leaving out one user. Members are people:
+   * service accounts are not listed.
+   *
+   * @param {number} contributorId - The contributor whose members are read.
+   * @param {number} excludedSystemUserId - The user to leave out.
+   * @return {Promise<ContributorSubmitter[]>} The members, by display name, or by identifier for one without a name.
+   * @memberof ContributorSystemUserRepository
+   */
+  async getContributorSubmitters(contributorId: number, excludedSystemUserId: number): Promise<ContributorSubmitter[]> {
+    const sqlStatement = SQL`
+      SELECT su.user_guid, su.user_identifier, su.display_name, uis.name AS identity_source
+      FROM contributor_system_user csu
+      JOIN "system_user" su ON su.system_user_id = csu.system_user_id
+      JOIN user_identity_source uis ON uis.user_identity_source_id = su.user_identity_source_id
+      WHERE csu.contributor_id = ${contributorId}
+        AND csu.record_end_date IS NULL
+        AND su.record_end_date IS NULL
+        AND su.system_user_id <> ${excludedSystemUserId}
+        AND uis.name = ANY(${SUBMITTER_IDENTITY_SOURCES})
+      ORDER BY lower(coalesce(su.display_name, su.user_identifier)), su.system_user_id;
+    `;
+
+    const response = await this.connection.sql(sqlStatement, ContributorSubmitter);
+
+    return response.rows;
   }
 
   /**

@@ -2,8 +2,7 @@ import Box from '@mui/material/Box';
 import FormHelperText from '@mui/material/FormHelperText';
 import Stack from '@mui/material/Stack';
 import CustomAutocompleteFormik from 'components/fields/CustomAutocompleteFormik';
-import CustomTextFieldFormik from 'components/fields/CustomTextFieldFormik';
-import { SERIES_DESCRIPTION_MAX_LENGTH, SERIES_NAME_MAX_LENGTH } from 'constants/series';
+import { SeriesDetailsFields } from 'components/series/SeriesDetailsFields';
 import { IContributorOptions } from '../hooks/useContributorOptions';
 
 export interface ISeriesFormValues {
@@ -69,19 +68,7 @@ export const SeriesForm = (props: ISeriesFormProps) => {
           {error && <FormHelperText error>{error}</FormHelperText>}
         </Box>
       )}
-      <CustomTextFieldFormik
-        label="Name"
-        name="name"
-        required
-        slotProps={{ htmlInput: { maxLength: SERIES_NAME_MAX_LENGTH } }}
-      />
-      <CustomTextFieldFormik
-        label="Description"
-        name="description"
-        multiline
-        minRows={3}
-        slotProps={{ htmlInput: { maxLength: SERIES_DESCRIPTION_MAX_LENGTH } }}
-      />
+      <SeriesDetailsFields />
     </Stack>
   );
 };

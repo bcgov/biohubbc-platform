@@ -95,6 +95,16 @@ export const ContributorSystemUserOption = SystemUser.pick({
 });
 export type ContributorSystemUserOption = z.infer<typeof ContributorSystemUserOption>;
 
+/** A member of a contributor with the identity claims that name them as a submitter. */
+export const ContributorSubmitter = SystemUser.pick({
+  user_guid: true,
+  user_identifier: true,
+  display_name: true
+}).extend({
+  identity_source: z.string()
+});
+export type ContributorSubmitter = z.infer<typeof ContributorSubmitter>;
+
 export interface ContributorSystemUserOptionFilters {
   keyword?: string;
 }

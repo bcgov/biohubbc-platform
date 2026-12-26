@@ -8,6 +8,7 @@ export const QUERY_KEY_ROOT = {
   API_KEY: 'api-key',
   BOARD: 'board',
   CODE: 'code',
+  CONTRIBUTOR: 'contributor',
   DOWNLOAD: 'download',
   GALLERY: 'gallery',
   POLICY: 'policy',

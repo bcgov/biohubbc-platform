@@ -13,6 +13,7 @@ describe('PortalPage', () => {
     expect(getByRole('heading', { name: 'Portal' })).toBeVisible();
     expect(getAllByRole('link').map((link) => [link.textContent, link.getAttribute('href')])).toEqual([
       ['Submissions', '/portal/submission'],
+      ['Series', '/portal/series'],
       ['Downloads', '/portal/download'],
       ['Data Requests', '/portal/data-request'],
       ['Tickets', '/portal/ticket'],

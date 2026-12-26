@@ -2,14 +2,21 @@ import Ajv from 'ajv';
 import chai, { expect } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
-import { createSeries, POST } from '.';
+import { createSeries, GET, getAccessibleSeriesList, POST } from '.';
 import { expectForbidden, prepareContributorAuthorization } from '../../__mocks__/contributor-authorization';
 import { getRequestHandlerMocks, registerTransactionStubs } from '../../__mocks__/db';
-import { getOperationHandler, getRequestBodySchema, getResponseBodySchema } from '../../__mocks__/operation';
+import {
+  getOperationHandler,
+  getParameterSchema,
+  getRequestBodySchema,
+  getResponseBodySchema
+} from '../../__mocks__/operation';
 import { MAX_INTEGER_ID } from '../../constants/database';
 import { ApiConflictError } from '../../errors/api-error';
-import { SeriesWithPath } from '../../models/series';
+import { AccessibleSeries, SeriesWithPath } from '../../models/series';
+import { authorizationDependencies } from '../../request-handlers/security/authorization';
 import { SeriesService } from '../../services/series-service';
+import { ApiPaginationResults } from '../../zod-schema/pagination';
 
 chai.use(sinonChai);
 
@@ -30,8 +37,92 @@ const series: SeriesWithPath = {
   ]
 };
 
+const accessibleSeriesPage: { series: AccessibleSeries[]; pagination: ApiPaginationResults } = {
+  series: [
+    {
+      series_id: 12,
+      name: '2025',
+      contributor_name: 'SIMS',
+      create_date: '2026-12-24T00:00:00.000Z',
+      path: [
+        { series_id: 4, name: 'Moose' },
+        { series_id: 12, name: '2025' }
+      ]
+    }
+  ],
+  pagination: { total: 11, per_page: 10, current_page: 2, last_page: 2, sort: 'create_date', order: 'desc' }
+};
+
 describe('paths/series', () => {
   afterEach(() => sinon.restore());
+
+  it('GET authorizes any system user', async () => {
+    const authorize = sinon.stub(authorizationDependencies, 'authorizeRequest').resolves(true);
+    const { mockReq, mockRes, mockNext } = getRequestHandlerMocks();
+
+    await getOperationHandler(GET, 0)(mockReq, mockRes, mockNext);
+
+    expect(authorize.firstCall.args[0].authorization_scheme).to.deep.equal({
+      and: [{ discriminator: 'SystemUser' }]
+    });
+    expect(mockNext).to.have.been.calledOnce;
+  });
+
+  it('GET answers with the requested page of the series whose team the caller is on', async () => {
+    const { commit, rollback, release } = registerTransactionStubs({ systemUserId: () => 42 });
+    const list = sinon.stub(SeriesService.prototype, 'getAccessibleSeriesList').resolves(accessibleSeriesPage);
+    const { mockReq, mockRes, mockNext } = getRequestHandlerMocks();
+    mockReq.query = { keyword: 'moose', page: '2', limit: '10', sort: 'create_date', order: 'desc' };
+
+    await getAccessibleSeriesList()(mockReq, mockRes, mockNext);
+
+    expect(list).to.have.been.calledOnceWithExactly(
+      42,
+      { keyword: 'moose' },
+      { page: 2, limit: 10, sort: 'create_date', order: 'desc' }
+    );
+    expect(mockRes.statusValue).to.equal(200);
+    expect(mockRes.jsonValue).to.deep.equal(accessibleSeriesPage);
+    const validate = new Ajv({ strict: false }).compile(getResponseBodySchema(GET, 200));
+    expect(validate(mockRes.jsonValue), JSON.stringify(validate.errors)).to.be.true;
+    expect(commit).to.have.been.calledOnce;
+    expect(rollback).to.have.callCount(0);
+    expect(release).to.have.been.calledOnce;
+    expect(commit).to.have.been.calledBefore(release);
+  });
+
+  it('GET rolls back and rethrows when the service fails', async () => {
+    const { commit, rollback, release } = registerTransactionStubs();
+    const failure = new Error('Read failed');
+    sinon.stub(SeriesService.prototype, 'getAccessibleSeriesList').rejects(failure);
+    const { mockReq, mockRes, mockNext } = getRequestHandlerMocks();
+
+    try {
+      await getAccessibleSeriesList()(mockReq, mockRes, mockNext);
+      expect.fail('Expected the service error');
+    } catch (error) {
+      expect(error).to.equal(failure);
+    }
+
+    expect(commit).to.have.callCount(0);
+    expect(rollback).to.have.been.calledOnce;
+    expect(release).to.have.been.calledOnce;
+  });
+
+  it('GET sorts by path, contributor name or created date, and by path when the request names no sort', () => {
+    expect(getParameterSchema(GET, 'sort')).to.deep.equal({
+      type: 'string',
+      enum: ['path', 'contributor_name', 'create_date'],
+      default: 'path'
+    });
+  });
+
+  it('GET takes a keyword of up to 200 characters', () => {
+    const validate = new Ajv({ strict: false }).compile(getParameterSchema(GET, 'keyword'));
+
+    expect(validate('x'.repeat(200))).to.be.true;
+    expect(validate('x'.repeat(201))).to.be.false;
+  });
 
   for (const { source, client, token, selected } of [
     {

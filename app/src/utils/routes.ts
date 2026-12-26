@@ -226,3 +226,11 @@ export const buildPublicPropertyValuePathResolvers = (search = ''): SubmissionPr
  * @returns {string} Administrative series page path.
  */
 export const buildAdminSeriesPath = (seriesId: number): string => `/admin/series/${seriesId}`;
+
+/**
+ * Builds the path of a series' Portal page.
+ *
+ * @param {number} seriesId - The series.
+ * @returns {string} Portal series page path.
+ */
+export const buildPortalSeriesPath = (seriesId: number): string => `/portal/series/${seriesId}`;

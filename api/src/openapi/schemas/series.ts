@@ -316,3 +316,87 @@ export const SeriesSearchResponseSchema: OpenAPIV3.SchemaObject = {
     series: { type: 'array', maxItems: MAX_SERIES_SEARCH_RESULTS, items: MatchedSeriesSchema }
   }
 };
+
+/** A series in the list of the series whose team the caller is on. */
+export const AccessibleSeriesListItemSchema: OpenAPIV3.SchemaObject = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['series_id', 'name', 'contributor_name', 'create_date', 'path'],
+  properties: {
+    series_id: { type: 'integer', minimum: 1 },
+    name: { type: 'string' },
+    contributor_name: { type: 'string' },
+    create_date: { type: 'string' },
+    path: SeriesPathSchema
+  }
+};
+
+/** One page of the series whose team the caller is on. */
+export const AccessibleSeriesListResponseSchema: OpenAPIV3.SchemaObject = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['series', 'pagination'],
+  properties: {
+    series: { type: 'array', items: AccessibleSeriesListItemSchema },
+    pagination: paginationResponseSchema
+  }
+};
+
+/** One entry of a series path, flagged with whether the caller is on that series' team. */
+export const AccessibleSeriesPathItemSchema: OpenAPIV3.SchemaObject = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['series_id', 'name', 'is_accessible'],
+  properties: {
+    series_id: { type: 'integer', minimum: 1 },
+    name: { type: 'string' },
+    is_accessible: { type: 'boolean' }
+  }
+};
+
+/** A direct child of a series. */
+export const SubseriesSchema: OpenAPIV3.SchemaObject = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['series_id', 'name', 'description'],
+  properties: {
+    series_id: { type: 'integer', minimum: 1 },
+    name: { type: 'string' },
+    description: { type: 'string', nullable: true }
+  }
+};
+
+/** A series with the subseries and the submissions the caller can open. */
+export const AccessibleSeriesResponseSchema: OpenAPIV3.SchemaObject = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['series', 'subseries', 'submissions'],
+  properties: {
+    series: {
+      type: 'object',
+      additionalProperties: false,
+      required: [
+        'series_id',
+        'contributor_id',
+        'contributor_name',
+        'name',
+        'description',
+        'depth',
+        'can_have_subseries',
+        'path'
+      ],
+      properties: {
+        series_id: { type: 'integer', minimum: 1 },
+        contributor_id: { type: 'integer', minimum: 1 },
+        contributor_name: { type: 'string' },
+        name: { type: 'string' },
+        description: { type: 'string', nullable: true },
+        depth: { type: 'integer', minimum: 1, maximum: MAX_SERIES_DEPTH },
+        can_have_subseries: { type: 'boolean' },
+        path: { type: 'array', items: AccessibleSeriesPathItemSchema }
+      }
+    },
+    subseries: { type: 'array', items: SubseriesSchema },
+    submissions: { type: 'array', items: SubmissionWithUploadCountSchema }
+  }
+};

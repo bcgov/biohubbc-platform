@@ -1,4 +1,11 @@
-import { mdiCubeOutline, mdiDownloadOutline, mdiHandBackRightOutline, mdiKeyOutline, mdiTicketOutline } from '@mdi/js';
+import {
+  mdiCubeOutline,
+  mdiDownloadOutline,
+  mdiFolderMultipleOutline,
+  mdiHandBackRightOutline,
+  mdiKeyOutline,
+  mdiTicketOutline
+} from '@mdi/js';
 import Icon from '@mdi/react';
 import ButtonBase from '@mui/material/ButtonBase';
 import Card from '@mui/material/Card';
@@ -10,6 +17,7 @@ import { Link as RouterLink } from 'react-router-dom';
 
 const PORTAL_SECTIONS = [
   { label: 'Submissions', icon: mdiCubeOutline, to: '/portal/submission' },
+  { label: 'Series', icon: mdiFolderMultipleOutline, to: '/portal/series' },
   { label: 'Downloads', icon: mdiDownloadOutline, to: '/portal/download' },
   { label: 'Data Requests', icon: mdiHandBackRightOutline, to: '/portal/data-request' },
   { label: 'Tickets', icon: mdiTicketOutline, to: '/portal/ticket' },
