@@ -88,6 +88,9 @@ describe('SubmissionFeatureSecurityService assignment-state scope', () => {
             .stub(service.expressionTreeNormalizationService, 'normalize')
             .resolves(normalizedExpression);
           const mutate = sinon.stub(service.submissionFeatureSecurityRepository, method).resolves();
+          const deleteEmpty = sinon
+            .stub(service.submissionFeatureSecurityRepository, 'deleteEmptySubmissionUploadSecurityAssignments')
+            .resolves();
           const input = {
             submissionId: 7,
             submissionUploadId: 'upload',
@@ -112,8 +115,35 @@ describe('SubmissionFeatureSecurityService assignment-state scope', () => {
           // typed assertions cannot accept; compare the recorded call instead.
           expect(mutate.callCount).to.equal(1);
           expect(mutate.firstCall.args).to.deep.equal([{ ...input, featureScope }]);
+          // The write can leave a bitmap row empty; the empty rows of the upload are deleted after it.
+          sinon.assert.calledOnceWithExactly(deleteEmpty, 'upload');
+          sinon.assert.callOrder(mutate, deleteEmpty);
         });
       }
     }
+
+    it(`${method} deletes no bitmap row when the write fails`, async () => {
+      const service = new SubmissionFeatureSecurityService(getMockDBConnection());
+      sinon.stub(service.submissionFeatureSecurityRepository, method).rejects(new Error('write failed'));
+      const deleteEmpty = sinon
+        .stub(service.submissionFeatureSecurityRepository, 'deleteEmptySubmissionUploadSecurityAssignments')
+        .resolves();
+
+      let thrown: unknown;
+      try {
+        await service[method]({
+          submissionId: 7,
+          submissionUploadId: 'upload',
+          featureScope: { submissionFeatureIds: [12] },
+          securityRuleIds: [8],
+          submissionUploadReviewId: 'review'
+        });
+      } catch (error) {
+        thrown = error;
+      }
+
+      expect(thrown).to.be.instanceOf(Error).with.property('message', 'write failed');
+      sinon.assert.notCalled(deleteEmpty);
+    });
   }
 });
