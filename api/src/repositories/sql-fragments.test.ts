@@ -1,9 +1,11 @@
 import { expect } from 'chai';
 import { describe, it } from 'mocha';
+import { MAX_SERIES_DEPTH } from '../constants/series';
 import { getKnex } from '../database/db';
 import {
   buildCallerGrantsQuery,
   buildSecurityFilter,
+  buildSeriesPathSubquery,
   buildSubmissionFeatureTerminalSubquery,
   codePropertyValueJson,
   featureReferencePropertyValueJson,
@@ -61,6 +63,43 @@ describe('sql-fragments', () => {
 
     it('contains zero bound placeholders', () => {
       const sql = buildSubmissionFeatureTerminalSubquery('sf.submission_feature_id');
+
+      expect(sql.match(/\?/g) || []).to.be.empty;
+    });
+  });
+
+  describe('buildSeriesPathSubquery', () => {
+    it('walks from the given series up to its root, at most the depth limit, and aggregates the path root first', () => {
+      const sql = buildSeriesPathSubquery('s.series_id').replace(/\s+/g, ' ').trim();
+
+      expect(sql).to.equal(
+        '( WITH RECURSIVE series_path_chain AS ( ' +
+          'SELECT series_path_anchor.series_id, series_path_anchor.parent_series_id, series_path_anchor.name, ' +
+          '1 AS distance FROM series series_path_anchor WHERE series_path_anchor.series_id = s.series_id ' +
+          'UNION ALL ' +
+          'SELECT series_path_parent.series_id, series_path_parent.parent_series_id, series_path_parent.name, ' +
+          'series_path_child.distance + 1 FROM series_path_chain series_path_child ' +
+          'JOIN series series_path_parent ON series_path_parent.series_id = series_path_child.parent_series_id ' +
+          `WHERE series_path_child.distance < ${MAX_SERIES_DEPTH} ) ` +
+          "SELECT jsonb_agg( jsonb_build_object('series_id', series_path_chain.series_id, 'name', " +
+          'series_path_chain.name) ORDER BY series_path_chain.distance DESC ) AS path, ' +
+          'count(*)::integer AS depth FROM series_path_chain )'
+      );
+    });
+
+    it('reads the given series reference once, in the anchor of the walk', () => {
+      const sql = buildSeriesPathSubquery('filed.series_id');
+
+      expect(sql).to.equal(
+        buildSeriesPathSubquery('s.series_id').replace(
+          'series_path_anchor.series_id = s.series_id',
+          'series_path_anchor.series_id = filed.series_id'
+        )
+      );
+    });
+
+    it('contains zero bound placeholders', () => {
+      const sql = buildSeriesPathSubquery('s.series_id');
 
       expect(sql.match(/\?/g) || []).to.be.empty;
     });

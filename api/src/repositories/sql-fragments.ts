@@ -7,6 +7,7 @@
  */
 
 import { Knex } from 'knex';
+import { MAX_SERIES_DEPTH } from '../constants/series';
 
 /**
  * Predicate for a submission_feature row that has been published at least once.
@@ -141,6 +142,64 @@ export function buildSubmissionFeatureTerminalSubquery(submissionFeatureId: stri
   FROM successor_chain chain
   WHERE ${isSubmissionFeatureCurrent('chain')}
   LIMIT 1)`;
+}
+
+/**
+ * The path of a series: every series from its root down to itself, and how many there are.
+ *
+ * Returns one row with two columns:
+ * - `path`: a JSON array of `{ series_id, name }`, the root series first and the series itself last.
+ * - `depth`: the number of entries in `path`, so 1 for a root series.
+ *
+ * The subquery always returns exactly one row. For a null or unknown series id `path` is NULL and `depth` is 0, so a
+ * caller can place it with `JOIN LATERAL ... ON true` and keep rows that are in no series.
+ *
+ * Ancestors are read whatever their `record_end_date`, so a path is never cut short. Whether the series itself is
+ * active is for the caller's own `WHERE` to decide.
+ *
+ * The recursion is `UNION ALL` bounded by {@link MAX_SERIES_DEPTH}. Each row carries its distance from the starting
+ * series, which the path is ordered by. With that counter in the row no two rows of a cycle are equal, so `UNION`
+ * would not end a malformed cycle the way it does in {@link buildSubmissionFeatureTerminalSubquery}, whose rows hold
+ * only stable columns. The bound ends it: the walk reads at most {@link MAX_SERIES_DEPTH} series.
+ *
+ * Every name the subquery declares starts with `series_path_`, so it cannot capture an alias of the query it is placed
+ * in. The names are `series_path_chain`, `series_path_anchor`, `series_path_parent` and `series_path_child`; the
+ * reference passed in must not use any of them.
+ *
+ * @param seriesIdColumn Trusted SQL reference to the series id the path is built for (e.g. 's.series_id').
+ * @returns Lateral subquery SQL with `path` and `depth` columns and zero placeholders.
+ */
+export function buildSeriesPathSubquery(seriesIdColumn: string): string {
+  return `(
+    WITH RECURSIVE series_path_chain AS (
+      SELECT
+        series_path_anchor.series_id,
+        series_path_anchor.parent_series_id,
+        series_path_anchor.name,
+        1 AS distance
+      FROM series series_path_anchor
+      WHERE series_path_anchor.series_id = ${seriesIdColumn}
+
+      UNION ALL
+
+      SELECT
+        series_path_parent.series_id,
+        series_path_parent.parent_series_id,
+        series_path_parent.name,
+        series_path_child.distance + 1
+      FROM series_path_chain series_path_child
+      JOIN series series_path_parent
+        ON series_path_parent.series_id = series_path_child.parent_series_id
+      WHERE series_path_child.distance < ${MAX_SERIES_DEPTH}
+    )
+    SELECT
+      jsonb_agg(
+        jsonb_build_object('series_id', series_path_chain.series_id, 'name', series_path_chain.name)
+        ORDER BY series_path_chain.distance DESC
+      ) AS path,
+      count(*)::integer AS depth
+    FROM series_path_chain
+  )`;
 }
 
 /**
