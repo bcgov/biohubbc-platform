@@ -217,3 +217,11 @@ export const buildPublicPropertyValuePathResolvers = (search = ''): SubmissionPr
   ...buildSubmissionPropertyValuePathResolvers('/submission', search),
   getSubmissionFeaturePath: (_submissionId, submissionFeatureId) => buildFeaturePath(submissionFeatureId, search)
 });
+
+/**
+ * Builds the path of a series' administrative page.
+ *
+ * @param {number} seriesId - The series.
+ * @returns {string} Administrative series page path.
+ */
+export const buildAdminSeriesPath = (seriesId: number): string => `/admin/series/${seriesId}`;

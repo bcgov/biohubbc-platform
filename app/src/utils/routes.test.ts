@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildAdminSeriesPath,
   buildFeatureSearchString,
   buildSearchReturnPath,
   buildSubmissionPropertyValuePathResolvers,
@@ -109,5 +110,11 @@ describe('search return path', () => {
 
   it('keeps a hand-edited feature type within one path segment', () => {
     expect(buildSearchReturnPath('?feature_type=a%2Fb%3Fc')).toBe('/search/a%2Fb%3Fc');
+  });
+});
+
+describe('buildAdminSeriesPath', () => {
+  it("builds the path of a series' administrative page", () => {
+    expect(buildAdminSeriesPath(7)).toBe('/admin/series/7');
   });
 });

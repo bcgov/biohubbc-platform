@@ -22,6 +22,7 @@ import { useObjectStorageApi } from './api/useObjectStorageApi';
 import usePoliciesApi from './api/usePoliciesApi';
 import { useSearchApi } from './api/useSearchApi';
 import useSecurityApi from './api/useSecurityApi';
+import { useSeriesApi } from './api/useSeriesApi';
 import { useSubmissionsStatusApi } from './api/useSubmissionStatusApi';
 import useSubmissionsApi from './api/useSubmissionsApi';
 import { useTagRulesApi } from './api/useTagRulesApi';
@@ -86,6 +87,8 @@ export const useApi = () => {
 
   const boards = useBoardsApi(apiAxios);
 
+  const series = useSeriesApi(apiAxios);
+
   const dataRequest = useDataRequestApi(apiAxios);
 
   const apiKeys = useApiKeysApi(apiAxios);
@@ -130,6 +133,7 @@ export const useApi = () => {
     tags,
     tagRules,
     boards,
+    series,
     dataRequest,
     apiKeys,
     objectStorage
