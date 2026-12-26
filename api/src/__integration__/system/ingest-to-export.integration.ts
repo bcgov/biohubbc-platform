@@ -207,10 +207,7 @@ describe('Ingest → Download → Export (system integration)', function () {
       statements
     });
     // Split the stored set by feature type once, as the job does: each file is written from its part.
-    const fileFeatureSets = await pipelineService.listDownloadVersionFileFeatureSets(
-      downloadVersionId,
-      statements.map((statement) => statement.urn_feature_type)
-    );
+    const fileFeatureSets = await pipelineService.listDownloadVersionFileFeatureSets(downloadVersionId);
     for (const { featureTypeName, featureIds, featureCount } of fileFeatureSets) {
       await pipelineService.writeFeatureTypeParquet({
         downloadId,

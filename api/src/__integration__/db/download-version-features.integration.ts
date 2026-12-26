@@ -312,8 +312,8 @@ describe('Download version features (integration)', function () {
   }
 
   /**
-   * Write one Parquet file per statement with the Parquet writer and the upload stubbed, and return
-   * the features of the rows the files received, ascending. A row is mapped to its feature through
+   * Write one Parquet file per feature type in the stored set with the Parquet writer and the upload
+   * stubbed, and return the features of the rows the files received, ascending. A row is mapped to its feature through
    * its `uuid`.
    */
   async function writeFilesAndCaptureFeatureIds(fixture: FeatureSetFixture): Promise<number[]> {
@@ -328,21 +328,16 @@ describe('Download version features (integration)', function () {
 
     const featureIds: number[] = [];
     // Split the stored set by feature type once, as the job does: each file is written from its part.
-    const fileFeatureSets = await pipelineService.listDownloadVersionFileFeatureSets(
-      fixture.downloadVersionId,
-      fixture.statements.map((statement) => statement.urn_feature_type)
-    );
-    for (const statement of fixture.statements) {
+    const fileFeatureSets = await pipelineService.listDownloadVersionFileFeatureSets(fixture.downloadVersionId);
+    for (const { featureTypeName, featureIds: fileFeatureIds, featureCount } of fileFeatureSets) {
       currentRows = [];
-      const featureTypeName = statement.urn_feature_type;
-      const fileFeatureSet = fileFeatureSets.find((set) => set.featureTypeName === featureTypeName);
       await pipelineService.writeFeatureTypeParquet({
         downloadId: fixture.downloadId,
         downloadVersionId: fixture.downloadVersionId,
         properties: fixture.schemaLookup.get(featureTypeName) ?? [],
         featureTypeName,
-        featureIds: fileFeatureSet?.featureIds ?? null,
-        featureCount: fileFeatureSet?.featureCount ?? 0
+        featureIds: fileFeatureIds,
+        featureCount
       });
 
       const uuids = currentRows.map((row) => String(row.uuid));

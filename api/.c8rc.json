@@ -1,7 +1,18 @@
 {
   "all": true,
   "include": ["src/**/*.ts"],
-  "exclude": ["src/**/*.@(test|spec).ts", "src/__mocks__/**", "src/__integration__/**"],
+  "exclude": [
+    "src/**/*.@(test|spec).ts",
+    "src/**/*.d.ts",
+    "src/**/*.interface.ts",
+    "!src/services/ingestion/submission-ingestion-codes-service.interface.ts",
+    "!src/services/ingestion/submission-ingestion-service.interface.ts",
+    "!src/services/property-search-service.interface.ts",
+    "!src/services/search-feature-service.interface.ts",
+    "src/models/expression-tree-internal.ts",
+    "src/__mocks__/**",
+    "src/__integration__/**"
+  ],
   "reporter": ["text", "lcov"],
   "extension": [".ts"]
 }

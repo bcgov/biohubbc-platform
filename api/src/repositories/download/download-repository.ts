@@ -457,13 +457,12 @@ export class DownloadRepository extends BaseRepository {
    * features in the file, not the size of the version or of the table. Membership in the set is
    * the only rule: no current, closure, security or feature type predicate is applied here,
    * because the set was resolved under those rules when it was stored and split by type after.
-   * A null `featureIds` (a feature type with no features in the version) yields no rows.
    *
    * Must be called within an open transaction (cursors require tx context).
    *
    * @param {string} downloadId - The download ID (used for cursor naming).
    * @param {string} featureTypeName - The feature type being streamed (used for cursor naming).
-   * @param {(Buffer | null)} featureIds - The feature type's serialized feature-id bitmap, or null for none.
+   * @param {Buffer} featureIds - The feature type's serialized feature-id bitmap.
    * @param {number} [batchSize=DOWNLOAD_FEATURE_BATCH_SIZE] - Rows per FETCH.
    * @yields {BaseFeatureRow[]} Batches of base feature rows.
    * @memberof DownloadRepository
@@ -471,7 +470,7 @@ export class DownloadRepository extends BaseRepository {
   async *streamFeatureBaseByFeatureIds(
     downloadId: string,
     featureTypeName: string,
-    featureIds: Buffer | null,
+    featureIds: Buffer,
     batchSize = DOWNLOAD_FEATURE_BATCH_SIZE
   ): AsyncGenerator<BaseFeatureRow[]> {
     yield* this.streamWithCursor<BaseFeatureRow>({

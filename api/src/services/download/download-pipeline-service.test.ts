@@ -334,7 +334,6 @@ describe('DownloadPipelineService', () => {
 
       const result = await service.resolveParquetSchema(TEST_SOURCE);
 
-      expect(result.featureTypes).to.deep.equal(['observation', 'survey']);
       expect(result.statements).to.deep.equal([
         { ...submissionStatement, urn_feature_type: 'observation' },
         { ...submissionStatement, urn_feature_type: 'survey' }
@@ -375,7 +374,6 @@ describe('DownloadPipelineService', () => {
 
       expect(findTypeStub).to.have.been.calledOnceWithExactly('7');
       expect(result.statements).to.deep.equal([{ ...featureStatement, urn_feature_type: 'survey' }]);
-      expect(result.featureTypes).to.deep.equal(['survey']);
     });
 
     it('drops a statement over any feature type whose one feature no longer exists', async () => {
@@ -391,7 +389,6 @@ describe('DownloadPipelineService', () => {
       const result = await service.resolveParquetSchema(TEST_SOURCE);
 
       expect(result.statements).to.deep.equal([surveyStatement]);
-      expect(result.featureTypes).to.deep.equal(['survey']);
     });
 
     it('reads no feature type for a statement that names its type or names no feature', async () => {
@@ -411,7 +408,7 @@ describe('DownloadPipelineService', () => {
 
     it('returns a submission-limited statement beside another allow statement, each with its own submission part and expression', async () => {
       // Verifies: an unfiltered statement limited to a submission does not stand for its feature types, so the
-      // statement beside it is kept, and a feature type with two statements is listed once
+      // statement beside it is kept
       const service = new DownloadPipelineService(getMockDBConnection());
       sinon.stub(CodeService.prototype, 'getFeatureTypeProperties').resolves(mockCodes);
       const submissionStatement = { ...stmt('*'), urn_submission_id: '14' };
@@ -427,7 +424,6 @@ describe('DownloadPipelineService', () => {
         { ...submissionStatement, urn_feature_type: 'survey' },
         surveyStatement
       ]);
-      expect(result.featureTypes).to.deep.equal(['observation', 'survey']);
     });
 
     it('keeps a wildcard statement that names a feature to its feature, beside another statement', async () => {
@@ -452,7 +448,7 @@ describe('DownloadPipelineService', () => {
       ]);
     });
 
-    it('returns the statements and their feature types alongside the schema lookup', async () => {
+    it('returns the statements alongside the schema lookup', async () => {
       const mockDBConnection = getMockDBConnection();
       const service = new DownloadPipelineService(mockDBConnection);
 
@@ -465,7 +461,6 @@ describe('DownloadPipelineService', () => {
 
       const result = await service.resolveParquetSchema(TEST_SOURCE);
 
-      expect(result.featureTypes).to.deep.equal(['observation', 'survey']);
       expect(result.statements).to.deep.equal([observationStatement, surveyStatement]);
       expect(result.schemaLookup.has('survey')).to.be.true;
       expect(result.schemaLookup.has('observation')).to.be.true;
@@ -487,26 +482,6 @@ describe('DownloadPipelineService', () => {
       const result = await service.resolveParquetSchema(TEST_SOURCE);
 
       expect(result.statements).to.deep.equal([stmt('a'), stmt('b'), firstC, secondC]);
-      expect(result.featureTypes).to.deep.equal(['a', 'b', 'c']);
-    });
-
-    it('lists a feature type once in featureTypes when several statements select it', async () => {
-      // Verifies: featureTypes is the distinct feature types of the statements
-      const service = new DownloadPipelineService(getMockDBConnection());
-      sinon.stub(CodeService.prototype, 'getFeatureTypeProperties').resolves(mockCodes);
-      sinon
-        .stub(PolicyStatementRepository.prototype, 'getActiveStatementsWithExpressionByPolicyId')
-        .resolves([
-          stmt('observation', EXPRESSION_ID),
-          { ...stmt('survey'), urn_submission_id: '14' },
-          { ...stmt('survey'), urn_feature_id: '77' },
-          stmt('survey', EXPRESSION_ID)
-        ]);
-
-      const result = await service.resolveParquetSchema(TEST_SOURCE);
-
-      expect(result.statements).to.have.length(4);
-      expect(result.featureTypes).to.deep.equal(['observation', 'survey']);
     });
 
     it('expands wildcard statements into concrete sorted feature type statements', async () => {
@@ -521,7 +496,6 @@ describe('DownloadPipelineService', () => {
 
       const result = await service.resolveParquetSchema(TEST_SOURCE);
 
-      expect(result.featureTypes).to.deep.equal(['observation', 'survey']);
       expect(result.statements).to.deep.equal([
         { ...wildcardStatement, urn_feature_type: 'observation' },
         { ...wildcardStatement, urn_feature_type: 'survey' }
@@ -544,7 +518,6 @@ describe('DownloadPipelineService', () => {
 
       const result = await service.resolveParquetSchema(TEST_SOURCE);
 
-      expect(result.featureTypes).to.deep.equal(['observation', 'survey']);
       expect(result.statements).to.deep.equal([
         { ...wildcardStatement, urn_feature_type: 'observation' },
         { ...wildcardStatement, urn_feature_type: 'survey' }
@@ -565,7 +538,6 @@ describe('DownloadPipelineService', () => {
 
       const result = await service.resolveParquetSchema(TEST_SOURCE);
 
-      expect(result.featureTypes).to.deep.equal(['observation', 'survey']);
       expect(result.statements).to.deep.equal([
         { ...wildcardStatement, urn_feature_type: 'observation' },
         observationStatement,
@@ -640,11 +612,10 @@ describe('DownloadPipelineService', () => {
 
       const result = await service.resolveParquetSchema(TEST_SOURCE);
 
-      expect(result.featureTypes).to.deep.equal(['observation', 'survey']);
       expect(result.statements).to.deep.equal([...observationStatements, surveyAllow]);
     });
 
-    it('returns empty featureTypes and statements for a policy with no active statements', async () => {
+    it('returns no statements for a policy with no active statements', async () => {
       const mockDBConnection = getMockDBConnection();
       const service = new DownloadPipelineService(mockDBConnection);
 
@@ -653,7 +624,6 @@ describe('DownloadPipelineService', () => {
 
       const result = await service.resolveParquetSchema(TEST_SOURCE);
 
-      expect(result.featureTypes).to.deep.equal([]);
       expect(result.statements).to.deep.equal([]);
     });
   });
@@ -959,43 +929,37 @@ describe('DownloadPipelineService', () => {
   });
 
   describe('listDownloadVersionFileFeatureSets', () => {
-    it('returns one entry per feature type of the given types and the stored set, sorted, each with its ids', async () => {
-      // Verifies: a type only in the stored set is added, a type in both appears once with its
-      // bitmap and count, a type with a statement and no stored feature gets null ids and a count of
-      // 0, and the result is ordered by name whatever order the inputs came in
+    it('returns one entry per feature type in the stored set, in the order the split gives, each with its ids and count', async () => {
+      // Verifies: each file is one feature type of the stored set, carrying that type's bitmap and count
 
-      // Step 1: The stored set holds 'survey' and 'capture' features
+      // Step 1: The stored set holds 'capture' and 'survey' features, split by type in name order
       const service = new DownloadPipelineService(getMockDBConnection());
       const captureIds = Buffer.from('capture-bitmap');
       const surveyIds = Buffer.from('survey-bitmap');
       const listStub = sinon.stub(DownloadVersionRepository.prototype, 'listDownloadVersionFeatureIdsByType').resolves([
-        { name: 'survey', feature_ids: surveyIds, feature_count: 5 },
-        { name: 'capture', feature_ids: captureIds, feature_count: 2 }
+        { name: 'capture', feature_ids: captureIds, feature_count: 2 },
+        { name: 'survey', feature_ids: surveyIds, feature_count: 5 }
       ]);
 
-      // Step 2: The resolved statements cover 'survey' and 'observation'
-      const result = await service.listDownloadVersionFileFeatureSets(TEST_DOWNLOAD_VERSION_ID, [
-        'survey',
-        'observation'
-      ]);
+      // Step 2: List the version's files
+      const result = await service.listDownloadVersionFileFeatureSets(TEST_DOWNLOAD_VERSION_ID);
 
-      // Step 3: The stored set is read once for the version, and the union is sorted and de-duplicated
+      // Step 3: The stored set is read once for the version, and each type keeps its own part
       expect(listStub).to.have.been.calledOnceWithExactly(TEST_DOWNLOAD_VERSION_ID);
       expect(result).to.deep.equal([
         { featureTypeName: 'capture', featureIds: captureIds, featureCount: 2 },
-        { featureTypeName: 'observation', featureIds: null, featureCount: 0 },
         { featureTypeName: 'survey', featureIds: surveyIds, featureCount: 5 }
       ]);
     });
 
-    it('keeps a feature type that has a statement but no feature in the stored set', async () => {
-      // Verifies: an empty stored set does not drop the statements' types (they get an empty file)
+    it('returns no files for an empty stored set', async () => {
+      // Verifies: a version whose set holds no feature gets no file, whatever its statements cover
       const service = new DownloadPipelineService(getMockDBConnection());
       sinon.stub(DownloadVersionRepository.prototype, 'listDownloadVersionFeatureIdsByType').resolves([]);
 
-      const result = await service.listDownloadVersionFileFeatureSets(TEST_DOWNLOAD_VERSION_ID, ['survey']);
+      const result = await service.listDownloadVersionFileFeatureSets(TEST_DOWNLOAD_VERSION_ID);
 
-      expect(result).to.deep.equal([{ featureTypeName: 'survey', featureIds: null, featureCount: 0 }]);
+      expect(result).to.be.empty;
     });
   });
 
