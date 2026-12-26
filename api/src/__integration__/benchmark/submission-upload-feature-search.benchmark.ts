@@ -153,8 +153,8 @@ async function createScreeningRules(connection: IDBConnection, fixture: Benchmar
     });
     const { expression_id } = await new ExpressionTreeService(connection).writeExpressionTree(expression);
     await connection.sql(SQL`
-      INSERT INTO security_rule_expression (security_rule_id, expression_id)
-      VALUES (${rule.security_rule_id}, ${expression_id}::uuid)
+      UPDATE security_rule SET expression_id = ${expression_id}::uuid
+      WHERE security_rule_id = ${rule.security_rule_id}
     `);
   }
 
