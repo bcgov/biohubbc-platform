@@ -61,6 +61,8 @@ export interface ICreateSubmission {
   comment: string;
   /** Blueprint for uploads that do not name one; null falls back to the system default blueprint. */
   default_blueprint_id: number | null;
+  /** Series the submission is filed in; null for none. */
+  series_id: number | null;
 }
 
 export interface ICreateSubmissionWithTeam extends ICreateSubmission {
@@ -326,7 +328,7 @@ export class SubmissionRepository extends BaseRepository {
   }
 
   /**
-   * Insert a new submission record.
+   * Insert a new submission record, filed in its series when it has one.
    *
    * @param {ICreateSubmissionWithTeam} submissionData
    * @returns {Promise<{ submission_id: number }>}
@@ -342,7 +344,8 @@ export class SubmissionRepository extends BaseRepository {
         name,
         description,
         comment,
-        default_blueprint_id
+        default_blueprint_id,
+        series_id
       ) VALUES (
         ${submissionData.uuid},
         ${submissionData.system_user_id},
@@ -351,7 +354,8 @@ export class SubmissionRepository extends BaseRepository {
         ${submissionData.name},
         ${submissionData.description},
         ${submissionData.comment},
-        ${submissionData.default_blueprint_id}
+        ${submissionData.default_blueprint_id},
+        ${submissionData.series_id}
       )
       RETURNING
         submission_id;

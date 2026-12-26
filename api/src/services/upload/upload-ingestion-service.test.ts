@@ -55,7 +55,8 @@ describe('UploadIngestionService', () => {
     name: 'Test Submission',
     description: 'Test Description',
     comment: 'Test Comment',
-    default_blueprint_id: 7
+    default_blueprint_id: 7,
+    series_id: null
   };
 
   const mockBlueprintId = 7;
@@ -90,6 +91,42 @@ describe('UploadIngestionService', () => {
       expect(start.firstCall.args[1]).to.include({ contributor_id: 3, default_blueprint_id: 9 });
       expect(start.firstCall.args[3]).to.equal(9);
     });
+
+    it('files the new submission in the requested series', async () => {
+      sinon.stub(SubmissionUploadService.prototype, 'resolveBlueprintIdForNewSubmission').resolves(9);
+      const start = sinon.stub(service, 'startArchiveUpload').resolves({} as any);
+
+      await service.createSubmissionArchiveUpload({
+        contributorId: 3,
+        bytes: 5_000_000,
+        name: 'Name',
+        description: 'Description',
+        comment: 'Comment',
+        seriesId: 12
+      });
+
+      expect(start).to.have.been.calledOnce;
+      expect(start.firstCall.args[1]).to.include({ contributor_id: 3, series_id: 12 });
+    });
+
+    for (const seriesId of [undefined, null]) {
+      it(`files the new submission in no series when seriesId is ${seriesId}`, async () => {
+        sinon.stub(SubmissionUploadService.prototype, 'resolveBlueprintIdForNewSubmission').resolves(9);
+        const start = sinon.stub(service, 'startArchiveUpload').resolves({} as any);
+
+        await service.createSubmissionArchiveUpload({
+          contributorId: 3,
+          bytes: 5_000_000,
+          name: 'Name',
+          description: 'Description',
+          comment: 'Comment',
+          seriesId
+        });
+
+        expect(start).to.have.been.calledOnce;
+        expect(start.firstCall.args[1].series_id).to.be.null;
+      });
+    }
 
     it('does not create a submission when the requested Blueprint cannot be resolved', async () => {
       const error = new Error('Requested Blueprint is not available');

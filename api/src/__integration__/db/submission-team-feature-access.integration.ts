@@ -50,7 +50,8 @@ describe('Submission team feature access (integration)', function () {
       name: 'Team Access Submission',
       description: 'description',
       comment: 'comment',
-      default_blueprint_id: null
+      default_blueprint_id: null,
+      series_id: null
     });
     submissionId = created.submission_id;
 
@@ -61,7 +62,7 @@ describe('Submission team feature access (integration)', function () {
   afterEach(async () => {
     sinon.restore();
     await connection.rollback();
-    connection.release();
+    await connection.release();
   });
 
   /**

@@ -1,6 +1,6 @@
 import { OpenAPIV3 } from 'openapi-types';
 import { MAX_INTEGER_ID } from '../../constants/database';
-import { MAX_ASSIGNABLE_SUBMISSION_RESULTS, MAX_SERIES_DEPTH } from '../../constants/series';
+import { MAX_ASSIGNABLE_SUBMISSION_RESULTS, MAX_SERIES_DEPTH, MAX_SERIES_SEARCH_RESULTS } from '../../constants/series';
 import { paginationRequestQueryParamSchema, paginationResponseSchema } from './pagination';
 import { SubmitterSchema } from './upload';
 
@@ -221,5 +221,91 @@ export const UpdateSubmissionSeriesRequestSchema: OpenAPIV3.SchemaObject = {
       nullable: true,
       description: 'The series the submission is filed in; null removes it from its series.'
     }
+  }
+};
+
+/** The body of a contributor member's request to create a series for the contributor. */
+export const CreateContributorSeriesRequestSchema: OpenAPIV3.SchemaObject = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['name', 'parentSeriesId'],
+  properties: {
+    clientId: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 100,
+      description:
+        "Contributor client ID that owns the new series. When omitted, defaults to the token's clientId or azp. Active membership in the contributor is required."
+    },
+    name: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 200,
+      description: 'Name of the series. Unique, ignoring case, among the active series at its level.'
+    },
+    description: {
+      type: 'string',
+      maxLength: 3000,
+      nullable: true,
+      description: 'Optional description of the series.'
+    },
+    parentSeriesId: {
+      type: 'integer',
+      minimum: 1,
+      maximum: MAX_INTEGER_ID,
+      nullable: true,
+      description: 'The series the new series is created under; null creates a root series.'
+    },
+    submitters: {
+      type: 'array',
+      maxItems: 100,
+      items: SubmitterSchema,
+      description:
+        "Optional people to add, with the caller, to the new series' team. Active existing users are reused and missing users are created."
+    }
+  }
+};
+
+/** The body of a search of a contributor's series. */
+export const SeriesSearchRequestSchema: OpenAPIV3.SchemaObject = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['keyword'],
+  properties: {
+    clientId: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 100,
+      description:
+        "Contributor client ID whose series are searched. When omitted, defaults to the token's clientId or azp. Active membership in the contributor is required."
+    },
+    keyword: {
+      type: 'string',
+      maxLength: 200,
+      description:
+        'Text the series path (the names from the root down, joined by " / ") must contain, ignoring case. An empty keyword lists the first series by path.'
+    }
+  }
+};
+
+/** A series found by a series search, with its path from the root down to itself. */
+export const MatchedSeriesSchema: OpenAPIV3.SchemaObject = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['series_id', 'name', 'path'],
+  properties: {
+    series_id: { type: 'integer', minimum: 1 },
+    name: { type: 'string' },
+    path: SeriesPathSchema
+  }
+};
+
+/** The series found by a series search. */
+export const SeriesSearchResponseSchema: OpenAPIV3.SchemaObject = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['series'],
+  properties: {
+    series: { type: 'array', maxItems: MAX_SERIES_SEARCH_RESULTS, items: MatchedSeriesSchema }
   }
 };
