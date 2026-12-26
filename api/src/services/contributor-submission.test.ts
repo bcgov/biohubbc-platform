@@ -1,6 +1,7 @@
 import Ajv from 'ajv';
-import { expect } from 'chai';
+import chai, { expect } from 'chai';
 import sinon from 'sinon';
+import sinonChai from 'sinon-chai';
 import { getMockDBConnection } from '../__mocks__/db';
 import { SYSTEM_ROLE } from '../constants/roles';
 import { ApiNotFoundError, ApiValidationError } from '../errors/api-error';
@@ -12,6 +13,8 @@ import { ContributorService } from './contributor-service';
 import { SubmissionService } from './submission-service';
 import { UploadIngestionService } from './upload/upload-ingestion-service';
 import { PresignedUploadUrlResponse } from './upload/upload-ingestion-service.interface';
+
+chai.use(sinonChai);
 
 /**
  * Builds an active system user holding the given system roles.
@@ -93,11 +96,9 @@ describe('Explicit submission contributor selection', () => {
     }
   });
 
-  it('attributes the new submission explicitly and deduplicates optional submitters', async () => {
+  it('attributes the new submission explicitly and passes its resolved submitters to the upload', async () => {
     const uploadIngestionService = new UploadIngestionService(getMockDBConnection({ systemUserId: () => 5 }));
-    const ensure = sinon
-      .stub(uploadIngestionService.userService, 'ensureSystemUser')
-      .resolves({ system_user_id: 12 } as any);
+    const ensure = sinon.stub(uploadIngestionService.userService, 'ensureSystemUsers').resolves([12]);
     const start = sinon.stub(uploadIngestionService, 'startArchiveUpload').resolves({} as PresignedUploadUrlResponse);
     sinon.stub(uploadIngestionService.submissionUploadService, 'resolveBlueprintIdForNewSubmission').resolves(7);
     await uploadIngestionService.createSubmissionArchiveUpload({
@@ -108,59 +109,13 @@ describe('Explicit submission contributor selection', () => {
       description: 'Description',
       comment: 'Comment',
       blueprintId: 7,
-      submitters: [
-        { guid: 'ABC', identifier: 'user', identitySource: 'IDIR' },
-        { guid: 'abc', identifier: 'user', identitySource: 'IDIR' }
-      ]
+      submitters: [{ guid: 'ABC', identifier: 'user', identitySource: 'IDIR' }]
     });
-    expect(ensure.calledOnce).is.true;
+    expect(ensure).to.have.been.calledOnceWithExactly([{ guid: 'ABC', identifier: 'user', identitySource: 'IDIR' }]);
     expect(start.firstCall.args[1]).include({ contributor_id: 2, system_user_id: 5, default_blueprint_id: 7 });
     expect(start.firstCall.args[2]).eql([12]);
     expect(start.firstCall.args[3]).equals(7);
     expect(start.firstCall.args[4]).equals('tar.gz');
-  });
-
-  it('waits for all submitters before propagating a failure to the transaction boundary', async () => {
-    const service = new UploadIngestionService(getMockDBConnection({ systemUserId: () => 5 }));
-    const failure = new HTTP403('Inactive submitter');
-    let finishPending!: (value: SystemUserExtended) => void;
-    const pending = new Promise<SystemUserExtended>((resolve) => {
-      finishPending = resolve;
-    });
-    const ensure = sinon.stub(service.userService, 'ensureSystemUser');
-    ensure.onFirstCall().rejects(failure);
-    ensure.onSecondCall().returns(pending);
-    const start = sinon.stub(service, 'startArchiveUpload');
-    let settled = false;
-    const operation = (async () => {
-      try {
-        await service.createSubmissionArchiveUpload({
-          contributorId: 2,
-          bytes: 100,
-          name: 'Test',
-          description: '',
-          comment: '',
-          submitters: [
-            { guid: 'first', identifier: 'first', identitySource: 'IDIR' },
-            { guid: 'second', identifier: 'second', identitySource: 'IDIR' }
-          ]
-        });
-        return undefined;
-      } catch (error_) {
-        return error_;
-      } finally {
-        settled = true;
-      }
-    })();
-
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    const settledBeforePendingFinished = settled;
-    finishPending({ system_user_id: 12 } as SystemUserExtended);
-    const error = await operation;
-
-    expect(settledBeforePendingFinished).to.be.false;
-    expect(error).to.equal(failure);
-    expect(start.called).to.be.false;
   });
 
   for (const schema of [CreateSubmissionUploadRequestSchema, SubmissionUploadRequestSchema]) {

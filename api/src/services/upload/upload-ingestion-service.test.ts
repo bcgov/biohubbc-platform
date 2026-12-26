@@ -408,7 +408,7 @@ describe('UploadIngestionService', () => {
       });
     });
 
-    it('resolves duplicate submitter GUIDs once and forwards the requested Blueprint', async () => {
+    it('forwards the resolved submitters and the requested Blueprint', async () => {
       sinon.stub(SubmissionService.prototype, 'getSubmissionIdByUUID').resolves({ submission_id: 456 });
       sinon.stub(SubmissionService.prototype, 'getSubmissionRecordBySubmissionId').resolves({
         uuid: mockSubmission.uuid,
@@ -419,7 +419,7 @@ describe('UploadIngestionService', () => {
       await service.startArchiveUploadForExistingSubmissionByUuid({
         bytes: 3_000_000,
         submissionUuid: mockSubmission.uuid,
-        submitters: [submitters[0], { ...submitters[0], guid: '42-GUID' }],
+        submitters: [submitters[0]],
         blueprintId: 7
       });
 

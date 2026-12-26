@@ -1,6 +1,18 @@
+import { Knex } from 'knex';
 import SQL from 'sql-template-strings';
-import { MAX_SERIES_DEPTH } from '../constants/series';
-import { CreateSeriesWithTeam, SeriesRecord, SeriesWithPath } from '../models/series';
+import { MAX_ASSIGNABLE_SUBMISSION_RESULTS, MAX_SERIES_DEPTH } from '../constants/series';
+import { getKnex } from '../database/db';
+import { CountResult } from '../models/count';
+import {
+  CreateSeriesWithTeam,
+  SeriesListFilters,
+  SeriesRecord,
+  SeriesWithCounts,
+  SeriesWithPath,
+  SubmissionWithSeriesPath,
+  SubmissionWithUploadCount
+} from '../models/series';
+import { ApiPaginationOptions } from '../zod-schema/pagination';
 import { BaseRepository } from './base-repository';
 import { buildSeriesPathSubquery } from './sql-fragments';
 
@@ -128,5 +140,193 @@ export class SeriesRepository extends BaseRepository {
     const response = await this.connection.sql(sqlStatement, SeriesRecord);
 
     return response.rows[0];
+  }
+
+  /**
+   * Get one page of active series with the name of each one's contributor and the numbers of its active direct
+   * subseries and of the active submissions filed directly in it. Lists the root series of every contributor, or the
+   * direct subseries of one series.
+   *
+   * @param {SeriesListFilters} filters - The parent whose subseries are listed (null for roots) and an optional keyword.
+   * @param {ApiPaginationOptions} pagination - Page, page size and a sort column restricted by the endpoint.
+   * @return {Promise<SeriesWithCounts[]>} The page of series, with stable ordering.
+   * @memberof SeriesRepository
+   */
+  async getSeriesList(filters: SeriesListFilters, pagination: ApiPaginationOptions): Promise<SeriesWithCounts[]> {
+    const knex = getKnex();
+
+    // Every sortable field is a selected output column, which Postgres prefers over same-named input columns.
+    const query = knex('series as s')
+      .select(
+        's.series_id',
+        's.name',
+        's.description',
+        's.contributor_id',
+        'c.client_id as contributor_name',
+        knex.raw(
+          '(SELECT count(*)::integer FROM series child WHERE child.parent_series_id = s.series_id AND child.record_end_date IS NULL) AS subseries_count'
+        ),
+        knex.raw(
+          '(SELECT count(*)::integer FROM submission sub WHERE sub.series_id = s.series_id AND sub.record_end_date IS NULL) AS submission_count'
+        )
+      )
+      .join('contributor as c', 'c.contributor_id', 's.contributor_id');
+
+    this._applySeriesListFilters(query, filters);
+
+    query
+      .orderBy(pagination.sort ?? 'name', pagination.order ?? 'asc')
+      .orderBy('s.series_id', 'asc')
+      .limit(pagination.limit)
+      .offset((pagination.page - 1) * pagination.limit);
+
+    const response = await this.connection.knex(query, SeriesWithCounts);
+
+    return response.rows;
+  }
+
+  /**
+   * Get the number of active series matching the filters of a series list.
+   *
+   * @param {SeriesListFilters} filters - The parent whose subseries are counted (null for roots) and an optional keyword.
+   * @return {Promise<number>} The number of matching series.
+   * @memberof SeriesRepository
+   */
+  async getSeriesCount(filters: SeriesListFilters): Promise<number> {
+    const knex = getKnex();
+
+    const query = knex('series as s').select(knex.raw('count(*)::integer as count'));
+
+    this._applySeriesListFilters(query, filters);
+
+    const response = await this.connection.knex(query, CountResult);
+
+    return response.rows[0].count;
+  }
+
+  /**
+   * Restrict a query over `series as s` to the active series a series list shows, so the page and its count
+   * cannot disagree.
+   *
+   * @param {Knex.QueryBuilder} query - A query whose series table is aliased `s`.
+   * @param {SeriesListFilters} filters - The parent whose subseries are listed (null for roots) and an optional keyword.
+   * @return {void}
+   * @private
+   * @memberof SeriesRepository
+   */
+  private _applySeriesListFilters(query: Knex.QueryBuilder, filters: SeriesListFilters): void {
+    query.whereNull('s.record_end_date');
+
+    if (filters.parentSeriesId === null) {
+      query.whereNull('s.parent_series_id');
+    } else {
+      query.where('s.parent_series_id', filters.parentSeriesId);
+    }
+
+    if (filters.keyword) {
+      query.whereILike('s.name', `%${filters.keyword}%`);
+    }
+  }
+
+  /**
+   * Get one page of the active submissions filed directly in a series, each with the number of its active uploads.
+   * Submissions filed in a subseries are not included.
+   *
+   * @param {number} seriesId - The series whose submissions are listed.
+   * @param {ApiPaginationOptions} pagination - Page, page size and a sort column restricted by the endpoint.
+   * @return {Promise<SubmissionWithUploadCount[]>} The page of submissions, newest first unless a sort is given.
+   * @memberof SeriesRepository
+   */
+  async getSeriesSubmissionList(
+    seriesId: number,
+    pagination: ApiPaginationOptions
+  ): Promise<SubmissionWithUploadCount[]> {
+    const knex = getKnex();
+
+    // Every sortable field is a selected output column, which Postgres prefers over same-named input columns.
+    const query = knex('submission as sub')
+      .select(
+        'sub.submission_id',
+        'sub.name',
+        'sub.submitted_timestamp',
+        knex.raw(
+          '(SELECT count(*)::integer FROM submission_upload su WHERE su.submission_id = sub.submission_id AND su.record_end_date IS NULL) AS upload_count'
+        )
+      )
+      .where('sub.series_id', seriesId)
+      .whereNull('sub.record_end_date')
+      .orderBy(pagination.sort ?? 'submitted_timestamp', pagination.order ?? 'desc')
+      .orderBy('sub.submission_id', 'desc')
+      .limit(pagination.limit)
+      .offset((pagination.page - 1) * pagination.limit);
+
+    const response = await this.connection.knex(query, SubmissionWithUploadCount);
+
+    return response.rows;
+  }
+
+  /**
+   * Get the number of active submissions filed directly in a series.
+   *
+   * @param {number} seriesId - The series whose submissions are counted.
+   * @return {Promise<number>} The number of submissions.
+   * @memberof SeriesRepository
+   */
+  async getSeriesSubmissionCount(seriesId: number): Promise<number> {
+    const knex = getKnex();
+
+    const query = knex('submission as sub')
+      .select(knex.raw('count(*)::integer as count'))
+      .where('sub.series_id', seriesId)
+      .whereNull('sub.record_end_date');
+
+    const response = await this.connection.knex(query, CountResult);
+
+    return response.rows[0].count;
+  }
+
+  /**
+   * Get the active submissions that can be added to an active series: those of the series' contributor that are
+   * not already filed in it and whose id and name, written `<id> <name>`, contain the keyword. Each carries the series
+   * it is filed in now and that series' path. A submission whose id equals the keyword comes first, then by name. An
+   * empty keyword matches every submission.
+   *
+   * @param {number} seriesId - The series submissions would be added to.
+   * @param {string} keyword - Text that `<id> <name>` must contain, ignoring case.
+   * @return {Promise<SubmissionWithSeriesPath[]>} At most `MAX_ASSIGNABLE_SUBMISSION_RESULTS` submissions.
+   * @memberof SeriesRepository
+   */
+  async getAssignableSubmissions(seriesId: number, keyword: string): Promise<SubmissionWithSeriesPath[]> {
+    const sqlStatement = SQL`
+      SELECT
+        sub.submission_id,
+        sub.name,
+        sub.series_id,
+        sp.path AS series_path
+      FROM
+        series target
+      JOIN
+        submission sub ON sub.contributor_id = target.contributor_id
+      JOIN LATERAL `
+      .append(buildSeriesPathSubquery('sub.series_id'))
+      .append(
+        SQL` sp ON true
+      WHERE
+        target.series_id = ${seriesId}
+        AND target.record_end_date IS NULL
+        AND sub.record_end_date IS NULL
+        AND sub.series_id IS DISTINCT FROM target.series_id
+        AND (sub.submission_id::text || ' ' || sub.name) ILIKE '%' || ${keyword} || '%'
+      ORDER BY
+        (sub.submission_id::text = ${keyword}) DESC,
+        lower(sub.name),
+        sub.submission_id
+      LIMIT ${MAX_ASSIGNABLE_SUBMISSION_RESULTS};
+    `
+      );
+
+    const response = await this.connection.sql(sqlStatement, SubmissionWithSeriesPath);
+
+    return response.rows;
   }
 }

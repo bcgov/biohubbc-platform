@@ -131,6 +131,32 @@ describe('ContributorRepository', () => {
     });
   });
 
+  describe('findContributorById', () => {
+    it('reads the active contributor with the id', async () => {
+      const contributor = { contributor_id: 4, client_id: 'SIMS' };
+      const sql = sinon.stub().resolves({ rowCount: 1, rows: [contributor] });
+      const repository = new ContributorRepository(getMockDBConnection({ sql }));
+
+      const result = await repository.findContributorById(4);
+
+      expect(result).to.deep.equal({ contributor_id: 4, client_id: 'SIMS' });
+      const statement = sql.firstCall.args[0];
+      expect(statement.text.replace(/\s+/g, ' ').trim()).to.equal(
+        'SELECT contributor_id, client_id FROM contributor WHERE contributor_id = $1 AND record_end_date IS NULL;'
+      );
+      expect(statement.values).to.deep.equal([4]);
+    });
+
+    it('resolves undefined when no active contributor has the id', async () => {
+      const sql = sinon.stub().resolves({ rowCount: 0, rows: [] });
+      const repository = new ContributorRepository(getMockDBConnection({ sql }));
+
+      const result = await repository.findContributorById(4);
+
+      expect(result).to.be.undefined;
+    });
+  });
+
   describe('getContributorBySubmissionUploadId', () => {
     it('queries submission.contributor_id through submission_upload and submission CTEs', async () => {
       const mockDBConnection = getMockDBConnection({

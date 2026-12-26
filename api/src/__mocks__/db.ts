@@ -21,6 +21,28 @@ export const registerMockDBConnection = (config?: Partial<IDBConnection>): IDBCo
 };
 
 /**
+ * Registers a mock `IDBConnection` and returns the stubs that end its transaction, so a test can assert whether a
+ * handler committed or rolled back, and that it released the connection.
+ *
+ * @return {*}  {{ commit: sinon.SinonStub; rollback: sinon.SinonStub; release: sinon.SinonStub }} The connection's stubs.
+ */
+export const registerTransactionStubs = (): {
+  commit: sinon.SinonStub;
+  rollback: sinon.SinonStub;
+  release: sinon.SinonStub;
+} => {
+  const stubs = {
+    commit: sinon.stub().resolves(),
+    rollback: sinon.stub().resolves(),
+    release: sinon.stub().resolves()
+  };
+
+  registerMockDBConnection(stubs);
+
+  return stubs;
+};
+
+/**
  * Returns a mock `IDBConnection` with empty methods.
  *
  * @param {Partial<IDBConnection>} [config] Initial method overrides

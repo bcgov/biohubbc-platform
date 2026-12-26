@@ -32,6 +32,7 @@ import { TeamPolicyService } from './access-policy/team-policy-service';
 import { TeamService } from './access-policy/team-service';
 import { BlueprintService } from './blueprint-service';
 import { DBService } from './db-service';
+import { SeriesService } from './series-service';
 import { SubmissionFeatureService } from './submission-feature-service';
 import { UserService } from './user-service';
 
@@ -44,7 +45,14 @@ export class SubmissionService extends DBService {
   teamPolicyService: TeamPolicyService;
   userService: UserService;
   submissionFeatureService: SubmissionFeatureService;
+  seriesService: SeriesService;
 
+  /**
+   * Creates a SubmissionService instance.
+   *
+   * @param {IDBConnection} connection - The active database connection.
+   * @memberof SubmissionService
+   */
   constructor(connection: IDBConnection) {
     super(connection);
 
@@ -56,6 +64,7 @@ export class SubmissionService extends DBService {
     this.teamPolicyService = new TeamPolicyService(connection);
     this.userService = new UserService(connection);
     this.submissionFeatureService = new SubmissionFeatureService(connection);
+    this.seriesService = new SeriesService(connection);
   }
 
   /**
@@ -199,6 +208,35 @@ export class SubmissionService extends DBService {
     }
 
     await this.submissionRepository.updateSubmissionDefaultBlueprint(submissionId, availableBlueprintId);
+  }
+
+  /**
+   * File a submission in a series of its own contributor, or remove it from its series. Nothing is written when
+   * the submission is already where the request puts it.
+   *
+   * @param {number} submissionId - The submission to file.
+   * @param {(number | null)} seriesId - The series to file it in; null removes it from its series.
+   * @returns {Promise<void>} Resolves once the submission is filed as requested.
+   * @throws {ApiNotFoundError} When the submission or the series does not exist or has ended.
+   * @throws {ApiConflictError} When the series belongs to another contributor.
+   * @memberof SubmissionService
+   */
+  async updateSubmissionSeries(submissionId: number, seriesId: number | null): Promise<void> {
+    const assignment = await this.submissionRepository.findSubmissionSeriesAssignment(submissionId);
+
+    if (!assignment) {
+      throw new ApiNotFoundError('Submission not found');
+    }
+
+    if (seriesId !== null) {
+      await this.seriesService.getSeriesOwnedByContributor(seriesId, assignment.contributor_id);
+    }
+
+    if (assignment.series_id === seriesId) {
+      return;
+    }
+
+    await this.submissionRepository.updateSubmissionSeries(submissionId, seriesId);
   }
 
   /**
