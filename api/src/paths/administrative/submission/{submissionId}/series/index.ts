@@ -25,7 +25,7 @@ export const PUT: Operation = [
 
 PUT.apiDoc = {
   description:
-    'File a submission in a series of its own contributor, or remove it from its series with a null seriesId. Repeating a request changes nothing.',
+    'File a submission in a series of its own contributor, or remove it from its series with a null seriesId. Repeating a request changes nothing. With a fromSeriesId, a submission that is now in another series is left where it is and the request answers 409.',
   tags: ['series'],
   security: [{ Bearer: [] }],
   parameters: [
@@ -59,7 +59,11 @@ export function updateSubmissionSeries(): RequestHandler {
       await connection.open();
 
       const submissionService = new SubmissionService(connection);
-      await submissionService.updateSubmissionSeries(Number(req.params.submissionId), req.body.seriesId);
+      await submissionService.updateSubmissionSeries(
+        Number(req.params.submissionId),
+        req.body.seriesId,
+        req.body.fromSeriesId
+      );
 
       await connection.commit();
 

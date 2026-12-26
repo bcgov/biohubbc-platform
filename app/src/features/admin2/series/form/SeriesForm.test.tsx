@@ -1,7 +1,7 @@
 import { Formik } from 'formik';
 import { fireEvent, render, screen } from 'test-helpers/test-utils';
 import { IContributorOptions } from '../hooks/useContributorOptions';
-import { ISeriesFormValues, SeriesForm } from './SeriesForm';
+import { ISeriesFormValues, ISeriesParent, SeriesForm } from './SeriesForm';
 
 const sims = { value: 3, label: 'SIMS' };
 const moe = { value: 4, label: 'MOE' };
@@ -27,17 +27,19 @@ const buildContributorOptions = (overrides: Partial<IContributorOptions> = {}): 
  *
  * @param {IContributorOptions} contributorOptions The contributor options.
  * @param {ISeriesFormValues} [initialValues] The values the form starts with.
+ * @param {ISeriesParent} [parent] The parent of a subseries.
  * @returns The RTL render result.
  */
 const renderForm = (
   contributorOptions: IContributorOptions,
-  initialValues: ISeriesFormValues = { contributorId: null, name: '', description: '' }
+  initialValues: ISeriesFormValues = { contributorId: null, name: '', description: '' },
+  parent?: ISeriesParent
 ) =>
   render(
     <Formik initialValues={initialValues} validateOnChange={false} validateOnBlur={false} onSubmit={vi.fn()}>
       {(formikProps) => (
         <>
-          <SeriesForm contributorOptions={contributorOptions} />
+          <SeriesForm contributorOptions={contributorOptions} parent={parent} />
           <output data-testid="form-values">{JSON.stringify(formikProps.values)}</output>
         </>
       )}
@@ -103,5 +105,19 @@ describe('SeriesForm', () => {
     renderForm(buildContributorOptions({ options: [], searchOptions: [], error: 'Failed to load contributors' }));
 
     expect(screen.getByText('Failed to load contributors')).toBeVisible();
+  });
+
+  it('shows the name and description fields alone for a subseries', () => {
+    renderForm(
+      buildContributorOptions(),
+      { contributorId: 4, name: '', description: '' },
+      { series_id: 3, contributor_id: 4 }
+    );
+
+    expect(screen.getAllByRole('textbox')).toEqual([
+      screen.getByLabelText(/Name/),
+      screen.getByLabelText(/Description/)
+    ]);
+    expect(screen.queryAllByRole('combobox')).toHaveLength(0);
   });
 });

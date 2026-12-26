@@ -55,3 +55,32 @@ export interface ISeriesDetail {
 export interface ISeriesDetailResponse {
   series: ISeriesDetail;
 }
+
+/** A submission filed directly in a series, as the series page lists it. */
+export interface ISeriesSubmission {
+  submission_id: number;
+  name: string;
+  submitted_timestamp: string;
+  /** The number of active uploads of the submission, drafts included. */
+  upload_count: number;
+}
+
+/** One page of the submissions filed directly in a series. */
+export interface ISeriesSubmissionListResponse {
+  submissions: ISeriesSubmission[];
+  pagination: ApiPaginationResponseParams;
+}
+
+/** A submission with the series it is filed in. */
+export interface ISubmissionWithSeriesPath {
+  submission_id: number;
+  name: string;
+  series_id: number | null;
+  /** The path of the submission's series, from the root series down; null when it is in no series. */
+  series_path: ISeriesPathItem[] | null;
+}
+
+/** The first submissions that match a search for submissions to file in a series. */
+export interface IAssignableSubmissionsResponse {
+  submissions: ISubmissionWithSeriesPath[];
+}

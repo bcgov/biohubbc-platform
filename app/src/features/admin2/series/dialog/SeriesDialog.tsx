@@ -1,7 +1,7 @@
 import { EditDialog } from 'components/dialog/EditDialog';
 import { useNavigate } from 'react-router-dom';
 import { buildAdminSeriesPath } from 'utils/routes';
-import { ISeriesFormValues, SeriesForm } from '../form/SeriesForm';
+import { ISeriesFormValues, ISeriesParent, SeriesForm } from '../form/SeriesForm';
 import { SeriesYupSchema } from '../form/SeriesYupSchema';
 import { useContributorOptions } from '../hooks/useContributorOptions';
 import { useCreateAdminSeriesMutation } from '../hooks/useCreateAdminSeriesMutation';
@@ -10,23 +10,26 @@ interface ISeriesDialogProps {
   open: boolean;
   /** Closes the dialog: after a cancel, and after the series is created. */
   onClose: () => void;
+  /** The series to create a subseries under; omitted to create a root series. */
+  parent?: ISeriesParent;
 }
 
 /**
- * Dialog for creating a root series: a contributor, a name and an optional description, using the shared
- * `EditDialog`. Saving creates the series, closes the dialog and opens the new series' page. A failed save, such as a
- * name the contributor already uses, is shown in the dialog, which stays open with its values.
+ * Dialog for creating a series, using the shared `EditDialog`. A root series takes a contributor, a name and an
+ * optional description. With a parent, the dialog creates a subseries under it: the contributor is the parent's, and
+ * only the name and description are asked for. Saving creates the series, closes the dialog and opens the new series'
+ * page. A failed save, such as a name already in use, is shown in the dialog, which stays open with its values.
  *
- * @param {ISeriesDialogProps} props Whether the dialog is open, and the close handler.
+ * @param {ISeriesDialogProps} props Whether the dialog is open, the close handler, and the parent of a subseries.
  * @returns {JSX.Element} The series dialog.
  */
 export const SeriesDialog = (props: ISeriesDialogProps) => {
-  const { open, onClose } = props;
+  const { open, onClose, parent } = props;
   const navigate = useNavigate();
-  const contributorOptions = useContributorOptions(open);
+  const contributorOptions = useContributorOptions(open && !parent);
   const { mutation: createSeriesMutation, isCreating } = useCreateAdminSeriesMutation();
 
-  const initialValues: ISeriesFormValues = { contributorId: null, name: '', description: '' };
+  const initialValues: ISeriesFormValues = { contributorId: parent?.contributor_id ?? null, name: '', description: '' };
 
   /**
    * Closes the dialog and clears the error of its last save, so that it reopens clean.
@@ -56,7 +59,7 @@ export const SeriesDialog = (props: ISeriesDialogProps) => {
         contributorId: values.contributorId,
         name: values.name.trim(),
         description: values.description.trim() || null,
-        parentSeriesId: null
+        parentSeriesId: parent?.series_id ?? null
       },
       {
         onSuccess: (response) => {
@@ -70,13 +73,13 @@ export const SeriesDialog = (props: ISeriesDialogProps) => {
   return (
     <EditDialog<ISeriesFormValues>
       open={open}
-      dialogTitle="Create Series"
+      dialogTitle={parent ? 'Create Subseries' : 'Create Series'}
       dialogSaveButtonLabel="Create"
       isLoading={createSeriesMutation.isPending}
       dialogError={createSeriesMutation.error?.message}
       maxWidth="sm"
       component={{
-        element: <SeriesForm contributorOptions={contributorOptions} />,
+        element: <SeriesForm contributorOptions={contributorOptions} parent={parent} />,
         initialValues,
         validationSchema: SeriesYupSchema
       }}

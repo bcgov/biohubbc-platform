@@ -5,6 +5,7 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { createTestQueryClient, spyOnInvalidatedQueryKeys } from 'test-helpers/query-client';
 import { fireEvent, render, screen, waitFor } from 'test-helpers/test-utils';
 import { Mock } from 'vitest';
+import { ISeriesParent } from '../form/SeriesForm';
 import { SeriesDialog } from './SeriesDialog';
 
 vi.mock('hooks/useApi', () => ({ useApi: vi.fn() }));
@@ -65,12 +66,13 @@ describe('SeriesDialog', () => {
    *
    * @param {boolean} open Whether the dialog is open.
    * @param {ReturnType<typeof createTestQueryClient>} [queryClient] The client to render against.
+   * @param {ISeriesParent} [parent] The series to create a subseries under.
    * @returns The RTL render result.
    */
-  const renderDialog = (open: boolean, queryClient = createTestQueryClient()) =>
+  const renderDialog = (open: boolean, queryClient = createTestQueryClient(), parent?: ISeriesParent) =>
     render(
       <MemoryRouter initialEntries={['/admin/series']}>
-        <SeriesDialog open={open} onClose={onClose} />
+        <SeriesDialog open={open} onClose={onClose} parent={parent} />
         <Routes>
           <Route path="*" element={<CurrentPath />} />
         </Routes>
@@ -245,5 +247,21 @@ describe('SeriesDialog', () => {
     resolveCreate(createdSeries);
     await waitFor(() => expect(screen.getByTestId('current-path').textContent).toBe('/admin/series/42'));
     expect(createAdminSeries).toHaveBeenCalledTimes(1);
+  });
+
+  it("creates a subseries of the parent's contributor from a name and description, and requests no contributors", async () => {
+    createAdminSeries.mockResolvedValue(createdSeries);
+    renderDialog(true, createTestQueryClient(), { series_id: 7, contributor_id: 4 });
+    expect(screen.getByRole('dialog', { name: 'Create Subseries' })).toBeVisible();
+    expect(screen.queryAllByRole('combobox')).toHaveLength(0);
+
+    fireEvent.change(screen.getByLabelText(/Name/), { target: { value: ' Caribou ' } });
+    fireEvent.click(screen.getByTestId('edit-dialog-save-button'));
+
+    await waitFor(() => expect(screen.getByTestId('current-path').textContent).toBe('/admin/series/42'));
+    expect(createAdminSeries.mock.calls).toEqual([
+      [{ contributorId: 4, name: 'Caribou', description: null, parentSeriesId: 7 }]
+    ]);
+    expect(listContributors.mock.calls).toEqual([]);
   });
 });
