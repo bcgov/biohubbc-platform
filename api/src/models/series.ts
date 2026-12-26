@@ -212,3 +212,15 @@ export const PublicSeriesWithSubseries = z.object({
   subseries: z.array(Subseries)
 });
 export type PublicSeriesWithSubseries = z.infer<typeof PublicSeriesWithSubseries>;
+
+/**
+ * The public series path of the submission a feature belongs to.
+ */
+export const SubmissionFeatureSeriesPath = z.object({
+  /**
+   * Every series from the root down to the one the submission is filed in, the root first. Null when the submission is
+   * in no series or that series is not public.
+   */
+  series_path: z.array(SeriesPathItem).nullable()
+});
+export type SubmissionFeatureSeriesPath = z.infer<typeof SubmissionFeatureSeriesPath>;

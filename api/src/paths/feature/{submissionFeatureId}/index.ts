@@ -3,7 +3,8 @@ import { Operation } from 'express-openapi';
 import { getAPIUserDBConnection, getDBConnection } from '../../../database/db';
 import { defaultErrorResponses } from '../../../openapi/schemas/http-responses';
 import { authorizeRequestHandler } from '../../../request-handlers/security/authorization';
-import { GetSubmissionFeatureSchema } from '../../../schemas/submission-feature';
+import { GetPublicSubmissionFeatureSchema } from '../../../schemas/submission-feature';
+import { SeriesService } from '../../../services/series-service';
 import { SubmissionFeatureService } from '../../../services/submission-feature-service';
 import { getLogger } from '../../../utils/logger';
 
@@ -24,7 +25,7 @@ export const GET: Operation = [
 ];
 
 GET.apiDoc = {
-  description: 'Retrieves a specific submission feature',
+  description: 'Retrieves a specific submission feature and the public series path of its submission.',
   tags: ['submission'],
   security: [
     {
@@ -45,10 +46,10 @@ GET.apiDoc = {
   ],
   responses: {
     200: {
-      description: 'The requested submission feature',
+      description: 'The requested submission feature, with the public series path of its submission.',
       content: {
         'application/json': {
-          schema: GetSubmissionFeatureSchema
+          schema: GetPublicSubmissionFeatureSchema
         }
       }
     },
@@ -57,7 +58,10 @@ GET.apiDoc = {
 };
 
 /**
- * Retrieves a submission feature by its ID
+ * Retrieves a published submission feature by its ID, with the public series path of its submission.
+ *
+ * The series path is the same for every caller who may read the feature: it is null unless the series the submission
+ * is filed in is public.
  *
  * @returns {RequestHandler}
  */
@@ -73,18 +77,22 @@ export function getSubmissionFeatureById(): RequestHandler {
       await connection.open();
 
       const submissionFeatureService = new SubmissionFeatureService(connection);
+      const seriesService = new SeriesService(connection);
 
+      // The feature lookup throws for a feature this route does not serve, so the series path is read only for a
+      // published feature.
       const feature = await submissionFeatureService.getSubmissionFeatureById(submissionFeatureId);
+      const seriesPath = await seriesService.findPublicSeriesPathBySubmissionFeatureId(submissionFeatureId);
 
       await connection.commit();
 
-      return res.status(200).json({ feature });
+      return res.status(200).json({ feature, series_path: seriesPath });
     } catch (error) {
       defaultLog.error({ label: 'getSubmissionFeatureById', message: 'error', error });
       await connection.rollback();
       throw error;
     } finally {
-      connection.release();
+      await connection.release();
     }
   };
 }

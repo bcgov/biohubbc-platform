@@ -28,6 +28,12 @@ const mockFeature = {
   security_reasons: []
 };
 
+const mockSeriesPath = [
+  { series_id: 1, name: 'Moose Monitoring' },
+  { series_id: 2, name: '2025' },
+  { series_id: 3, name: 'Winter' }
+];
+
 const renderPage = (initialPath = '/feature/10') =>
   render(
     <MemoryRouter initialEntries={[initialPath]}>
@@ -98,6 +104,59 @@ describe('SubmissionFeaturePage', () => {
     expect(searchLink).toHaveAttribute('href', '/search/survey?expr=AbC&cursor=XyZ');
   });
 
+  it('leads the breadcrumb from search through each series of the path to the feature type', async () => {
+    mockGetSubmissionFeatureById.mockResolvedValue({ feature: mockFeature, series_path: mockSeriesPath });
+
+    const { findByRole } = renderPage('/feature/10?keywords=wolf');
+
+    const breadcrumb = await findByRole('navigation', { name: 'breadcrumb' });
+    expect(
+      within(breadcrumb)
+        .getAllByRole('listitem')
+        .map((item) => item.textContent)
+    ).toEqual(['Search', 'Moose Monitoring', '2025', 'Winter', 'Observation']);
+    expect(
+      within(breadcrumb)
+        .getAllByRole('link')
+        .map((link) => [link.textContent, link.getAttribute('href')])
+    ).toEqual([
+      ['Search', '/search/?keywords=wolf'],
+      ['Moose Monitoring', '/series/1'],
+      ['2025', '/series/2'],
+      ['Winter', '/series/3']
+    ]);
+  });
+
+  it('returns to the originating search from a feature that has a series path', async () => {
+    mockGetSubmissionFeatureById.mockResolvedValue({ feature: mockFeature, series_path: mockSeriesPath });
+
+    const { findByRole, getByRole } = renderPage('/feature/10?expr=AbC&cursor=XyZ&feature_type=survey');
+
+    expect(await findByRole('link', { name: 'Search' })).toHaveAttribute('href', '/search/survey?expr=AbC&cursor=XyZ');
+    expect(getByRole('link', { name: 'Winter' })).toHaveAttribute('href', '/series/3');
+  });
+
+  it.each([
+    ['null', null],
+    ['empty', []]
+  ])('keeps the search and feature type breadcrumb when the series path is %s', async (_label, seriesPath) => {
+    mockGetSubmissionFeatureById.mockResolvedValue({ feature: mockFeature, series_path: seriesPath });
+
+    const { findByRole } = renderPage('/feature/10?keywords=wolf');
+
+    const breadcrumb = await findByRole('navigation', { name: 'breadcrumb' });
+    expect(
+      within(breadcrumb)
+        .getAllByRole('listitem')
+        .map((item) => item.textContent)
+    ).toEqual(['Search', 'Observation']);
+    expect(
+      within(breadcrumb)
+        .getAllByRole('link')
+        .map((link) => link.getAttribute('href'))
+    ).toEqual(['/search/?keywords=wolf']);
+  });
+
   it('links a superseded feature to the public page of its current version', async () => {
     mockGetSubmissionFeatureById.mockResolvedValue({
       feature: { ...mockFeature, successor_submission_feature_id: 11, terminal_submission_feature_id: 12 }
@@ -147,6 +206,17 @@ describe('SubmissionFeaturePage', () => {
     const { findByTestId } = renderPage();
 
     expect(await findByTestId('feature-skeleton')).toBeVisible();
+  });
+
+  it('shows a skeleton in place of the breadcrumbs while the feature is loading', async () => {
+    mockGetSubmissionFeatureById.mockReturnValueOnce(new Promise(() => undefined));
+
+    const { findByTestId, queryByRole } = renderPage();
+
+    // The breadcrumb placeholder is the first skeleton of the page header.
+    const skeleton = await findByTestId('feature-skeleton');
+    expect(skeleton.querySelector('.MuiSkeleton-root')).toHaveStyle({ width: '220px', height: '24px' });
+    expect(queryByRole('navigation', { name: 'breadcrumb' })).toBeNull();
   });
 
   it('renders Secured chip when feature is secured', async () => {

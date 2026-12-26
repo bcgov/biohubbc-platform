@@ -186,8 +186,12 @@ describe('changedQueryKeys', () => {
     client.clear();
   });
 
-  it('refreshes every series query and feature search after a submission is filed in, moved between or taken out of a series', async () => {
-    expect(changedQueryKeys.seriesSubmission()).toEqual([['series'], searchQueryKeys.features()]);
+  it('refreshes every series query, feature search and public feature detail after a submission is filed in, moved between or taken out of a series', async () => {
+    expect(changedQueryKeys.seriesSubmission()).toEqual([
+      ['series'],
+      searchQueryKeys.features(),
+      submissionQueryKeys.allFeatures()
+    ]);
 
     const client = createTestQueryClient();
     const page = { page: 1, limit: 10 };
@@ -217,6 +221,20 @@ describe('changedQueryKeys', () => {
       undefined
     ]);
     expect(client.getQueryData(submissionKey)).toBe('old');
+    client.clear();
+  });
+
+  it("discards the public feature details and keeps the team's copy after a submission changes series", async () => {
+    const client = createTestQueryClient();
+    const publicDetail = submissionQueryKeys.featureDetail(2);
+    const teamDetail = submissionQueryKeys.submissionFeatureDetail(1, 2);
+    client.setQueryData(publicDetail, 'old series path');
+    client.setQueryData(teamDetail, 'no series path');
+
+    await refreshChangedQueries(client, changedQueryKeys.seriesSubmission());
+
+    expect(client.getQueryData(publicDetail)).toBeUndefined();
+    expect(client.getQueryData(teamDetail)).toBe('no series path');
     client.clear();
   });
 
