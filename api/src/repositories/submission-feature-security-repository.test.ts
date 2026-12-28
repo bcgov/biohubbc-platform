@@ -199,7 +199,7 @@ describe('SubmissionFeatureSecurityRepository', () => {
       expect(text).to.include('rb_intersect(scheduled.assigned_feature_ids, gained.feature_ids)');
       // So does a row that holds a baseline from a later date: the copy cannot carry the date.
       expect(text).to.match(
-        /UNION ALL\s+(--[^\n]*\s+)*SELECT assignment\.security_rule_id[\s\S]+AND assignment\.record_effective_date > statement_timestamp\(\)\s+AND rb_intersect\(assignment\.assigned_feature_ids, baselines\.feature_ids\)\s+UNION ALL/
+        /UNION ALL\s+(--[^\n]*\n\s*)*SELECT assignment\.security_rule_id[\s\S]+AND assignment\.record_effective_date > statement_timestamp\(\)\s+AND rb_intersect\(assignment\.assigned_feature_ids, baselines\.feature_ids\)\s+UNION ALL/
       );
       expect(text).to.include('WHERE NOT rb_is_empty(missing.feature_ids)');
       // Per rule and source, effective now, with the predecessor rows' one end date.
