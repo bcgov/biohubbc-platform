@@ -179,6 +179,8 @@ describe('Download Worker', function () {
       .whereIn('download_id', createdDownloadIds)
       .pluck('download_version_id');
     if (versionIds.length > 0) {
+      // First, while the Parquet files the exports read are still there.
+      await deleteVersionExports(versionIds);
       const workerArtifactIds = await db('biohub.download_version_artifact')
         .whereIn('download_version_id', versionIds)
         .pluck('artifact_id');
@@ -188,6 +190,37 @@ describe('Download Worker', function () {
     await db('biohub.download_version').whereIn('download_id', createdDownloadIds).del();
     await db('biohub.download_team').whereIn('download_id', createdDownloadIds).del();
     await db('biohub.download').whereIn('download_id', createdDownloadIds).del();
+  }
+
+  /**
+   * Delete the CSV exports of the given versions. The worker queues one when a version becomes ready, so this waits
+   * for them to finish first: an export still running would write rows and a zip after the cleanup.
+   */
+  async function deleteVersionExports(versionIds: string[]): Promise<void> {
+    const groups = () => db('biohub.download_version_export_artifact_group').whereIn('download_version_id', versionIds);
+
+    const deadline = Date.now() + 20000;
+    while (Date.now() < deadline && (await groups().whereNotIn('status', ['ready', 'failed'])).length > 0) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+
+    const groupIds = await groups().pluck('download_version_export_artifact_group_id');
+    const artifacts: { artifact_id: string; object_key: string }[] = await db(
+      'biohub.download_version_export_artifact as dvea'
+    )
+      .join('biohub.artifact as a', 'a.artifact_id', 'dvea.artifact_id')
+      .whereIn('dvea.download_version_export_artifact_group_id', groupIds)
+      .select('a.artifact_id', 'a.object_key');
+    createdS3Keys.push(...artifacts.map((artifact) => artifact.object_key));
+
+    await deleteByIds('biohub.download_version_export_artifact', 'download_version_export_artifact_group_id', groupIds);
+    await db('biohub.download_version_export').whereIn('download_version_id', versionIds).del();
+    await groups().del();
+    await deleteByIds(
+      'biohub.artifact',
+      'artifact_id',
+      artifacts.map((artifact) => artifact.artifact_id)
+    );
   }
 
   /**
@@ -811,9 +844,10 @@ describe('Download Worker', function () {
       expect(String(afterRun2[i].byte_size)).to.equal(String(afterRun1[i].byte_size));
     }
 
-    // S3 key set unchanged (same deterministic per-type keys, S3 overwrites)
+    // S3 key set unchanged (same deterministic per-type keys, S3 overwrites). The version's CSV export is built by
+    // another job and may or may not be stored yet, so it is left out.
     const s3List = await storageService.listFiles(BucketType.MAIN, `downloads/${downloadId}/`);
-    const s3Keys = new Set((s3List.Contents ?? []).map((o) => o.Key!));
+    const s3Keys = new Set((s3List.Contents ?? []).map((o) => o.Key!).filter((key) => !key.includes('/exports/')));
     expect(s3Keys).to.deep.equal(run1Keys);
 
     // Stored checksum still matches current S3 bytes
