@@ -205,15 +205,16 @@ export async function seed(knex: Knex): Promise<void> {
       await insertClosureAndEdges(trx, fixture, idMap);
       await insertArtifactLinks(trx, fixture, idMap, chain, context);
       await insertSecurity(trx, fixture, idMap, chain, context);
-      await buildSecurityAssignmentCoverage(trx);
 
       await assertReplayedCounts(trx, fixture, chain.submissionId);
     });
   }
 
-  // A wildcard scope covers every fixture, so its bitmap is built once every fixture is in place.
+  // Both builds read across fixtures (every assignment row; a wildcard scope's features), so each runs once, after
+  // every fixture is in place.
   await knex.transaction(async (trx) => {
     await trx.raw(`SET SCHEMA 'biohub'; SET SEARCH_PATH = 'biohub','public';`);
+    await buildSecurityAssignmentCoverage(trx);
     await buildScopeFeatureBitmaps(trx);
   });
 }
@@ -804,8 +805,8 @@ async function insertSecurity(
  * backfilled it before any seed ran, so without this step a freshly seeded database has assignment rows with
  * empty coverage.
  *
- * The statement computes every assignment row, not only this fixture's, and writes only the rows whose coverage
- * differs.
+ * The statement computes every assignment row, so it runs once, after every fixture is replayed. It writes only the
+ * rows whose coverage differs.
  */
 async function buildSecurityAssignmentCoverage(knex: Knex): Promise<void> {
   await knex.raw(BUILD_SECURITY_ASSIGNMENT_COVERAGE_SQL);
