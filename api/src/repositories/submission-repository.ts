@@ -18,9 +18,11 @@ import { ApiPaginationOptions } from '../zod-schema/pagination';
 import { BaseRepository } from './base-repository';
 import { SECURITY_APPLIED_STATUS } from './security-repository';
 import {
+  buildActiveSecurityCoverageQuery,
   buildCallerGrantsQuery,
   buildSecurityFilter,
   isEffectivelySecured,
+  isSecurityAssignmentActive,
   isSubmissionFeatureCurrent
 } from './sql-fragments';
 
@@ -879,6 +881,11 @@ export class SubmissionRepository extends BaseRepository {
   /**
    * Get all submissions accessible through submission-team membership.
    *
+   * `security` compares the submission's current features with those an active assignment names: none is unsecured,
+   * all is secured, otherwise partially secured. It counts features assigned a rule themselves, not features that
+   * inherit one, so it can differ from the submission page (`getSubmissionRecordBySubmissionIdWithSecurity`), which
+   * counts effectively secured features.
+   *
    * @param {number} systemUserId - The system user ID to fetch submissions for.
    * @param {ApiPaginationOptions} pagination
    * @param {SubmissionFilters} [filters]
@@ -913,14 +920,32 @@ export class SubmissionRepository extends BaseRepository {
       .innerJoin('submission as s', function () {
         this.on('s.team_id', '=', 'tm.team_id').andOnNull('s.record_end_date');
       })
-      .leftJoin('submission_feature as sf', function () {
-        this.on('sf.submission_id', 's.submission_id').andOn(knex.raw(isSubmissionFeatureCurrent('sf')));
-      })
-      .leftJoin('submission_feature_security as sfs', function () {
-        this.on('sfs.submission_feature_id', '=', 'sf.submission_feature_id')
-          .andOn(knex.raw('sfs.record_effective_date <= now()'))
-          .andOn(knex.raw('(sfs.record_end_date IS NULL OR now() < sfs.record_end_date)'));
-      })
+      // Per submission: how many current features it has, and how many of them an active assignment names. The
+      // submission's active assigned bitmaps are united once, in the lateral's own scalar subquery, which depends on
+      // the submission only and so is evaluated once per submission, not once per feature. A current feature's
+      // assignments are in the rows of its own upload, which is an upload of its submission.
+      .joinRaw(
+        `LEFT JOIN LATERAL (
+          SELECT
+            count(*) AS feature_count,
+            count(*) FILTER (
+              WHERE rb_contains(
+                (
+                  SELECT rb_or_agg(assignment.assigned_feature_ids)
+                  FROM submission_upload su
+                  JOIN submission_upload_security_assignment assignment
+                    ON assignment.submission_upload_id = su.submission_upload_id
+                  WHERE su.submission_id = s.submission_id
+                    AND ${isSecurityAssignmentActive('assignment')}
+                ),
+                sf.submission_feature_id
+              )
+            ) AS assigned_feature_count
+          FROM submission_feature sf
+          WHERE sf.submission_id = s.submission_id
+            AND ${isSubmissionFeatureCurrent('sf')}
+        ) feature_security ON true`
+      )
       .leftJoin('submission_regions as sr', 'sr.submission_id', 's.submission_id')
       .leftJoin('region_lookup as rl', 'rl.region_id', 'sr.region_id')
       .where('tm.system_user_id', systemUserId)
@@ -940,9 +965,9 @@ export class SubmissionRepository extends BaseRepository {
         knex.raw(
           `
           CASE
-            WHEN COUNT(sf.submission_feature_id) = 0 OR s.security_review_timestamp IS NULL THEN ?
-            WHEN COUNT(sfs.submission_feature_security_id) = 0 THEN ?
-            WHEN COUNT(sfs.submission_feature_security_id) = COUNT(sf.submission_feature_id) THEN ?
+            WHEN feature_security.feature_count = 0 OR s.security_review_timestamp IS NULL THEN ?
+            WHEN feature_security.assigned_feature_count = 0 THEN ?
+            WHEN feature_security.assigned_feature_count = feature_security.feature_count THEN ?
             ELSE ?
           END AS security
           `,
@@ -961,6 +986,8 @@ export class SubmissionRepository extends BaseRepository {
         's.system_user_id',
         's.contributor_id',
         's.security_review_timestamp',
+        'feature_security.feature_count',
+        'feature_security.assigned_feature_count',
         's.publish_timestamp',
         's.submitted_timestamp',
         's.name',
@@ -1050,10 +1077,12 @@ export class SubmissionRepository extends BaseRepository {
     const knex = getKnex();
     const tabSecurityFilter = buildSecurityFilter(knex, systemUserId, 'tab_submission_feature.submission_feature_id');
     // caller_grants is declared for every caller: the anonymous filter never reads it, and PostgreSQL does not
-    // evaluate an unreferenced SELECT CTE.
+    // evaluate an unreferenced SELECT CTE. active_security_coverage is read for every caller, by the tab filter and
+    // by the secured feature count.
     const query = knex.raw(
       `
-      WITH caller_grants AS MATERIALIZED (?)
+      WITH caller_grants AS MATERIALIZED (?),
+      active_security_coverage AS MATERIALIZED (?)
       SELECT
         submission.submission_id,
         submission.uuid,
@@ -1158,6 +1187,7 @@ export class SubmissionRepository extends BaseRepository {
     `,
       [
         buildCallerGrantsQuery(knex, systemUserId),
+        buildActiveSecurityCoverageQuery(knex),
         SECURITY_APPLIED_STATUS.PENDING,
         SECURITY_APPLIED_STATUS.UNSECURED,
         SECURITY_APPLIED_STATUS.SECURED,

@@ -22,7 +22,10 @@ export interface ScopeFeatureBitmapSqlOptions {
  * semicolon. The statement expects `biohub` and `public` on the search path.
  *
  * A scope's bitmap holds its anchors, the topmost current features that match its URN and are effectively secured,
- * and every available (current, closure-built) descendant of those anchors, of any feature type. The anchor rules
+ * and every available (current, closure-built) descendant of those anchors, of any feature type. A feature is
+ * effectively secured when the active security coverage holds it, or when it has no closure self-loop. Coverage is
+ * read once for the statement, through the `active_security_coverage` CTE, as the union of `coverage_feature_ids`
+ * over the assignment rows in effect now. The anchor rules
  * mirror `SecurityScopeRepository.buildScopeFeatureIdsQuery` in the api; they are kept here because the database
  * package cannot import api code. Seed 10 runs this text, and the SQL parity integration test holds it to the api's
  * rule.
@@ -57,7 +60,12 @@ export const buildScopeFeatureBitmapUpdateSql = (
       AND ss.feature_ids IS NULL`
     : '';
 
-  return `UPDATE security_scope ss
+  return `WITH active_security_coverage AS MATERIALIZED (
+      SELECT rb_or_agg(active_coverage.coverage_feature_ids) AS feature_ids
+      FROM submission_upload_security_assignment active_coverage
+      WHERE (active_coverage.record_effective_date <= now() AND (active_coverage.record_end_date IS NULL OR now() < active_coverage.record_end_date))
+    )
+    UPDATE security_scope ss
     SET feature_ids = rb_runoptimize(COALESCE((
       SELECT rb_build_agg(member.submission_feature_id)
       FROM submission_feature anchor
@@ -84,17 +92,12 @@ ${submissionPredicate}        -- The anchor matches the scope's URN.
         AND (ss.urn_submission_id = anchor.submission_id::text OR ss.urn_submission_id = '*')
         AND (ss.urn_feature_type = anchor_ft.name OR ss.urn_feature_type = '*')
         AND (ss.urn_feature_id = anchor.submission_feature_id::text OR ss.urn_feature_id = '*')
-        -- The anchor is effectively secured: it or a closure ancestor has an enforcing security assignment,
-        -- or its closure is missing (fail closed).
+        -- The anchor is effectively secured: an active security assignment covers it, or its closure is missing
+        -- (fail closed). NULL coverage is no active assignment anywhere, so nothing is covered.
         AND (
-          EXISTS (
-            SELECT 1
-            FROM submission_feature_closure c
-            JOIN submission_feature_security sfs ON sfs.submission_feature_id = c.target_submission_feature_id
-            WHERE c.source_submission_feature_id = anchor.submission_feature_id
-              AND c.is_ancestor = true
-              AND sfs.record_effective_date <= now()
-              AND (sfs.record_end_date IS NULL OR now() < sfs.record_end_date)
+          COALESCE(
+            rb_contains((SELECT feature_ids FROM active_security_coverage), anchor.submission_feature_id),
+            false
           )
           OR NOT EXISTS (
             SELECT 1
@@ -118,14 +121,9 @@ ${submissionPredicate}        -- The anchor matches the scope's URN.
             AND (ss.urn_feature_type = ancestor_ft.name OR ss.urn_feature_type = '*')
             AND (ss.urn_feature_id = ancestor.submission_feature_id::text OR ss.urn_feature_id = '*')
             AND (
-              EXISTS (
-                SELECT 1
-                FROM submission_feature_closure c
-                JOIN submission_feature_security sfs ON sfs.submission_feature_id = c.target_submission_feature_id
-                WHERE c.source_submission_feature_id = ancestor.submission_feature_id
-                  AND c.is_ancestor = true
-                  AND sfs.record_effective_date <= now()
-                  AND (sfs.record_end_date IS NULL OR now() < sfs.record_end_date)
+              COALESCE(
+                rb_contains((SELECT feature_ids FROM active_security_coverage), ancestor.submission_feature_id),
+                false
               )
               OR NOT EXISTS (
                 SELECT 1

@@ -55,8 +55,7 @@ const mockFeaturesResponse = {
       submission_id: 1,
       feature_type_id: 100,
       feature_type_name: 'Observation',
-      secured: false,
-      submission_feature_security_ids: []
+      secured: false
     }
   ],
   pagination: { total: 1, current_page: 1, last_page: 1, per_page: 10 }

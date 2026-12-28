@@ -1,7 +1,8 @@
 // Integration test for the parity of the security assignment bitmaps with the per-feature rows.
 //
-// Every writer of `submission_feature_security` also writes `submission_upload_security_assignment` in the
-// same transaction. These tests drive the successor copy on its own, and then every writer in turn (review
+// The readers use the bitmaps of `submission_upload_security_assignment`. Until the row table is dropped
+// (SIMSBIOHUB-1269), every writer of the bitmaps also writes `submission_feature_security` in the same statement,
+// for a pod of the release before this one and for a rollback to it. These tests drive the successor copy on its own, and then every writer in turn (review
 // add, remove and reset, screening, re-screening and the successor copy), against the real database, and
 // run the parity query after each step: it returns no rows when the bitmaps and the rows describe the same
 // assignments. Only real SQL can show that.
@@ -27,7 +28,8 @@ import { SubmissionUploadReviewService } from '../../services/upload/submission-
 import { createAssignedFeatureProperty, createTestUpload } from '../helpers/test-feature-property-helpers';
 import {
   getSecurityAssignmentBitmapRows,
-  getSecurityAssignmentParityMismatches
+  getSecurityAssignmentParityMismatches,
+  insertSecurityAssignments
 } from '../helpers/test-security-assignment-helpers';
 import { createTestSubmission } from '../helpers/test-submission-helpers';
 
@@ -202,6 +204,40 @@ describe('Submission upload security assignment bitmap parity (integration)', fu
     return securityRuleId;
   }
 
+  /**
+   * Store assignments of the baseline upload directly, in parity: the bitmap row of the rule and source with the
+   * given dates, then one per-feature row for each feature with the source and dates of its bitmap row.
+   */
+  async function insertBaselineAssignments(
+    securityRuleId: number,
+    submissionFeatureIds: number[],
+    source: { submissionUploadSecurityId: number | null; effectiveInDays: number; endInDays: number | null }
+  ): Promise<void> {
+    await insertSecurityAssignments(connection, {
+      submissionFeatureIds,
+      securityRuleIds: [securityRuleId],
+      ...source
+    });
+    await connection.sql(SQL`
+      INSERT INTO submission_feature_security
+        (submission_feature_id, security_rule_id, submission_upload_review_id, submission_upload_security_id,
+         record_effective_date, record_end_date)
+      SELECT
+        assigned.submission_feature_id,
+        assignment.security_rule_id,
+        assignment.submission_upload_review_id,
+        assignment.submission_upload_security_id,
+        assignment.record_effective_date,
+        assignment.record_end_date
+      FROM submission_upload_security_assignment assignment
+      CROSS JOIN LATERAL rb_iterate(
+        rb_and(assignment.assigned_feature_ids, rb_build(${submissionFeatureIds}::integer[]))
+      ) AS assigned(submission_feature_id)
+      WHERE assignment.submission_upload_id = ${baselineUploadId}::uuid
+        AND assignment.security_rule_id = ${securityRuleId};
+    `);
+  }
+
   /** Assert the bitmaps equal the rows for one upload. */
   async function expectParity(uploadId: string, step: string): Promise<void> {
     expect(await getSecurityAssignmentParityMismatches(connection, uploadId), `parity mismatches after ${step}`).to.eql(
@@ -230,9 +266,9 @@ describe('Submission upload security assignment bitmap parity (integration)', fu
   }
 
   /**
-   * Group the successor upload's `submission_feature_security` rows by rule and source and apply the merge
-   * rule to their dates: the earliest effective date, and no end date if any row has none, otherwise the
-   * latest. Ordered as `getSuccessorBitmapGroups` orders the bitmap rows.
+   * Group the successor upload's `submission_feature_security` rows by rule, source and dates. A bitmap row has one
+   * date pair, so the rows of one rule and source make one group when they agree with it. Ordered as
+   * `getSuccessorBitmapGroups` orders the bitmap rows.
    */
   async function getSuccessorRowGroups(): Promise<AssignmentGroup[]> {
     const result = await connection.sql(SQL`
@@ -241,62 +277,81 @@ describe('Submission upload security assignment bitmap parity (integration)', fu
         sfs.submission_upload_review_id,
         sfs.submission_upload_security_id,
         array_agg(sfs.submission_feature_id ORDER BY sfs.submission_feature_id) AS feature_ids,
-        min(sfs.record_effective_date)::text AS record_effective_date,
-        CASE WHEN bool_or(sfs.record_end_date IS NULL) THEN NULL ELSE max(sfs.record_end_date) END::text AS record_end_date
+        sfs.record_effective_date::text AS record_effective_date,
+        sfs.record_end_date::text AS record_end_date
       FROM submission_feature_security sfs
       JOIN submission_feature sf ON sf.submission_feature_id = sfs.submission_feature_id
       WHERE sf.submission_upload_id = ${successorUploadId}::uuid
-      GROUP BY sfs.security_rule_id, sfs.submission_upload_review_id, sfs.submission_upload_security_id
+      GROUP BY
+        sfs.security_rule_id,
+        sfs.submission_upload_review_id,
+        sfs.submission_upload_security_id,
+        sfs.record_effective_date,
+        sfs.record_end_date
       ORDER BY sfs.security_rule_id, min(sfs.submission_feature_id);
     `);
     return result.rows;
   }
 
-  it('AC6 successor copy: the successor bitmap rows hold the incoming features per rule and source with the merged end date, and a second copy changes nothing', async () => {
-    const [reviewed, reviewedEnding, screened, unsourcedEnding, screenedEnding, screenedEndingLater, unassigned] =
+  it('AC6 successor copy: the successor rows and bitmap rows hold the incoming features per rule and source, effective today with the end date of their predecessor, and a second copy changes nothing', async () => {
+    const [reviewed, reviewedToo, screened, unsourcedEnding, screenedEnding, screenedEndingLater, unassigned] =
       await insertBaselineFeatures(7);
     const firstRuleId = await createRule();
     const secondRuleId = await createRule();
+    const thirdRuleId = await createRule();
 
-    // Baseline rows from the review, through the review service; one is then given a future end date.
+    // Baseline assignments from the review, through the review service.
     await reviewSecurityService.insertSubmissionUploadReviewSecurityRuleAssignments(
       submissionId,
       baselineUploadId,
       reviewId,
       firstRuleId,
-      [reviewed, reviewedEnding]
+      [reviewed, reviewedToo]
     );
     const dates = await connection.sql(SQL`
-      SELECT (current_date + 30)::text AS ending, (current_date + 60)::text AS ending_later;
+      SELECT current_date::text AS today, (current_date + 30)::text AS ending, (current_date + 60)::text AS ending_later;
     `);
-    const { ending, ending_later: endingLater } = dates.rows[0] as { ending: string; ending_later: string };
-    await connection.sql(SQL`
-      UPDATE submission_feature_security SET record_end_date = ${ending}::date
-      WHERE submission_feature_id = ${reviewedEnding} AND security_rule_id = ${firstRuleId};
-    `);
+    const {
+      today,
+      ending,
+      ending_later: endingLater
+    } = dates.rows[0] as { today: string; ending: string; ending_later: string };
 
-    // No service writes the remaining baseline states for an arbitrary fixture, so these rows are inserted
-    // directly, and parity of the baseline upload is not asserted. A screening event belongs to its own review.
+    // No service writes the remaining baseline states for an arbitrary fixture, so they are stored directly, rows
+    // and bitmaps alike. A screening event belongs to its own review. One rule and source has one date pair: the
+    // copy refuses predecessor rows of one rule and source that end on different days.
     const event = await connection.sql(SQL`
       INSERT INTO submission_upload_security (submission_upload_id, submission_upload_review_id)
       VALUES (${baselineUploadId}::uuid, ${await insertReview('Automatic screening')}::uuid)
       RETURNING submission_upload_security_id;
     `);
     const eventId = event.rows[0].submission_upload_security_id as number;
-    await connection.sql(SQL`
-      INSERT INTO submission_feature_security
-        (submission_feature_id, security_rule_id, submission_upload_security_id, record_effective_date, record_end_date)
-      VALUES
-        (${screened}, ${firstRuleId}, ${eventId}, current_date, NULL),
-        (${unsourcedEnding}, ${secondRuleId}, NULL, current_date - 3, ${ending}::date),
-        (${screenedEnding}, ${secondRuleId}, ${eventId}, current_date - 10, ${ending}::date),
-        (${screenedEndingLater}, ${secondRuleId}, ${eventId}, current_date - 5, ${endingLater}::date);
-    `);
+    await insertBaselineAssignments(firstRuleId, [screened], {
+      submissionUploadSecurityId: eventId,
+      effectiveInDays: 0,
+      endInDays: null
+    });
+    await insertBaselineAssignments(secondRuleId, [unsourcedEnding], {
+      submissionUploadSecurityId: null,
+      effectiveInDays: -3,
+      endInDays: 30
+    });
+    await insertBaselineAssignments(secondRuleId, [screenedEnding], {
+      submissionUploadSecurityId: eventId,
+      effectiveInDays: -10,
+      endInDays: 30
+    });
+    await insertBaselineAssignments(thirdRuleId, [screenedEndingLater], {
+      submissionUploadSecurityId: eventId,
+      effectiveInDays: -5,
+      endInDays: 60
+    });
+    await expectParity(baselineUploadId, 'the fixture');
 
     // Every baseline feature gets a successor, including the one with no assignment.
     const [
       reviewedNext,
-      reviewedEndingNext,
+      reviewedTooNext,
       screenedNext,
       unsourcedEndingNext,
       screenedEndingNext,
@@ -304,7 +359,7 @@ describe('Submission upload security assignment bitmap parity (integration)', fu
       unassignedNext
     ] = await insertSuccessors([
       reviewed,
-      reviewedEnding,
+      reviewedToo,
       screened,
       unsourcedEnding,
       screenedEnding,
@@ -313,16 +368,17 @@ describe('Submission upload security assignment bitmap parity (integration)', fu
     ]);
 
     const service = new SubmissionFeatureSecurityService(connection);
-    await service.copySubmissionFeatureSecurityToSuccessors(submissionId, successorUploadId);
+    await service.copySubmissionFeatureSecurityToSuccessors(submissionId, successorUploadId, 'baseline');
 
-    // What the copy writes to the rows today: each incoming feature under its baseline's rule, source and end
-    // date. Per rule and source, the end date is none if any row has none, otherwise the latest.
-    const expected: Array<Omit<AssignmentGroup, 'record_effective_date'>> = [
+    // What the copy writes: each incoming feature under its baseline's rule and source, effective today, with the
+    // end date of the baseline's row.
+    const expected: AssignmentGroup[] = [
       {
         security_rule_id: firstRuleId,
         submission_upload_review_id: reviewId,
         submission_upload_security_id: null,
-        feature_ids: [reviewedNext, reviewedEndingNext],
+        feature_ids: [reviewedNext, reviewedTooNext],
+        record_effective_date: today,
         record_end_date: null
       },
       {
@@ -330,6 +386,7 @@ describe('Submission upload security assignment bitmap parity (integration)', fu
         submission_upload_review_id: null,
         submission_upload_security_id: eventId,
         feature_ids: [screenedNext],
+        record_effective_date: today,
         record_end_date: null
       },
       {
@@ -337,36 +394,88 @@ describe('Submission upload security assignment bitmap parity (integration)', fu
         submission_upload_review_id: null,
         submission_upload_security_id: null,
         feature_ids: [unsourcedEndingNext],
+        record_effective_date: today,
         record_end_date: ending
       },
       {
         security_rule_id: secondRuleId,
         submission_upload_review_id: null,
         submission_upload_security_id: eventId,
-        feature_ids: [screenedEndingNext, screenedEndingLaterNext],
+        feature_ids: [screenedEndingNext],
+        record_effective_date: today,
+        record_end_date: ending
+      },
+      {
+        security_rule_id: thirdRuleId,
+        submission_upload_review_id: null,
+        submission_upload_security_id: eventId,
+        feature_ids: [screenedEndingLaterNext],
+        record_effective_date: today,
         record_end_date: endingLater
       }
     ];
     const rowGroups = await getSuccessorRowGroups();
-    expect(
-      rowGroups.map(({ record_effective_date: _effective, ...group }) => group),
-      'successor rows per rule and source'
-    ).to.eql(expected);
+    expect(rowGroups, 'successor rows per rule and source').to.eql(expected);
     expect(rowGroups.flatMap((group) => group.feature_ids)).to.not.include(unassignedNext);
 
-    // The bitmap rows hold the same features per rule and source, each with the merged dates of its rows.
+    // The bitmap rows hold the same features per rule and source, with the same dates.
     const bitmapGroups = await getSuccessorBitmapGroups();
     expect(bitmapGroups, 'successor bitmap rows per rule and source').to.eql(rowGroups);
     await expectParity(successorUploadId, 'the copy');
+    await expectParity(baselineUploadId, 'the copy, in the baseline upload');
     const afterFirstCopy = await getSecurityAssignmentBitmapRows(connection, successorUploadId);
-    expect(afterFirstCopy.map((row) => row.is_run_optimised)).to.eql([true, true, true, true]);
+    expect(afterFirstCopy.map((row) => row.is_run_optimised)).to.eql([true, true, true, true, true]);
 
-    await service.copySubmissionFeatureSecurityToSuccessors(submissionId, successorUploadId);
+    await service.copySubmissionFeatureSecurityToSuccessors(submissionId, successorUploadId, 'baseline');
 
     expect(await getSecurityAssignmentBitmapRows(connection, successorUploadId)).to.eql(afterFirstCopy);
     expect(await getSuccessorBitmapGroups()).to.eql(bitmapGroups);
     expect(await getSuccessorRowGroups()).to.eql(rowGroups);
     await expectParity(successorUploadId, 'the second copy');
+  });
+
+  it('reactivation: a feature held by an ended screening row moves to the review that adds it again, in the bitmaps and in its row', async () => {
+    const [featureId] = await insertBaselineFeatures(1);
+    const ruleId = await createRule();
+    const event = await connection.sql(SQL`
+      INSERT INTO submission_upload_security (submission_upload_id, submission_upload_review_id)
+      VALUES (${baselineUploadId}::uuid, ${await insertReview('Automatic screening')}::uuid)
+      RETURNING submission_upload_security_id;
+    `);
+    await insertBaselineAssignments(ruleId, [featureId], {
+      submissionUploadSecurityId: event.rows[0].submission_upload_security_id as number,
+      effectiveInDays: -10,
+      endInDays: -1
+    });
+    await expectParity(baselineUploadId, 'the fixture');
+
+    await reviewSecurityService.insertSubmissionUploadReviewSecurityRuleAssignments(
+      submissionId,
+      baselineUploadId,
+      reviewId,
+      ruleId,
+      [featureId]
+    );
+
+    // One row per feature and rule, whatever the source: the screening event's row is now the review's.
+    const rows = await connection.sql(SQL`
+      SELECT
+        submission_upload_review_id,
+        submission_upload_security_id,
+        record_effective_date = current_date AS is_effective_today,
+        record_end_date::text AS record_end_date
+      FROM submission_feature_security
+      WHERE submission_feature_id = ${featureId} AND security_rule_id = ${ruleId};
+    `);
+    expect(rows.rows).to.eql([
+      {
+        submission_upload_review_id: reviewId,
+        submission_upload_security_id: null,
+        is_effective_today: true,
+        record_end_date: null
+      }
+    ]);
+    await expectParity(baselineUploadId, 'the reactivation');
   });
 
   it('AC8 parity across the sequence: add, remove, reset, add, screening, re-screening and successor copy each leave the bitmaps equal to the rows', async () => {
@@ -438,7 +547,8 @@ describe('Submission upload security assignment bitmap parity (integration)', fu
     await insertSuccessors(featureIds);
     await new SubmissionFeatureSecurityService(connection).copySubmissionFeatureSecurityToSuccessors(
       submissionId,
-      successorUploadId
+      successorUploadId,
+      'baseline'
     );
     expect(await countRows(successorUploadId), 'successor rows after the copy').to.equal(5);
     await expectParity(successorUploadId, 'successor copy');

@@ -254,6 +254,9 @@ describe('SecurityScopeRepository', () => {
       expect(sqlText).to.include("($3 = anchor_ft.name OR $3 = '*')");
       expect(sqlText).to.include("($4 = anchor.submission_feature_id::text OR $4 = '*')");
       expect(sqlText).to.include('c.source_submission_feature_id = anchor.submission_feature_id');
+      expect(sqlText).to.include(
+        'rb_contains((SELECT feature_ids FROM active_security_coverage), anchor.submission_feature_id)'
+      );
 
       // No candidate proper ancestor: URN match and effectively secured, with no lifecycle test.
       expect(sqlText).to.include('ancestry.target_submission_feature_id <> anchor.submission_feature_id');
@@ -262,7 +265,26 @@ describe('SecurityScopeRepository', () => {
       expect(sqlText).to.include("($3 = ancestor_ft.name OR $3 = '*')");
       expect(sqlText).to.include("($4 = ancestor.submission_feature_id::text OR $4 = '*')");
       expect(sqlText).to.include('c.source_submission_feature_id = ancestor.submission_feature_id');
+      expect(sqlText).to.include(
+        'rb_contains((SELECT feature_ids FROM active_security_coverage), ancestor.submission_feature_id)'
+      );
       expect(sqlText).not.to.include('ancestor.successor_submission_feature_id');
+    });
+
+    it('loads the active security coverage once, in a CTE on the update, and reads no security rows', async () => {
+      const queryStub = sinon.stub().resolves({ rows: [], rowCount: 1 });
+      const mockDBConnection = getMockDBConnection({ query: queryStub });
+
+      const repository = new SecurityScopeRepository(mockDBConnection);
+      await repository.updateSecurityScopeFeatureIdsForSubmissions('scope-uuid-1', urn, [42]);
+
+      const sqlText: string = queryStub.firstCall.args[0];
+
+      expect(sqlText).to.match(
+        /^WITH active_security_coverage AS MATERIALIZED \(\s*SELECT rb_or_agg\(active_coverage\.coverage_feature_ids\) AS feature_ids\s+FROM submission_upload_security_assignment active_coverage\s+WHERE \(active_coverage\.record_effective_date <= now\(\) AND \(active_coverage\.record_end_date IS NULL OR now\(\) < active_coverage\.record_end_date\)\)\s*\)\s*UPDATE security_scope ss/
+      );
+      expect(sqlText.match(/rb_or_agg\(active_coverage\.coverage_feature_ids\)/g)).to.have.lengthOf(1);
+      expect(sqlText).not.to.include('submission_feature_security');
     });
 
     it('collects the anchor and its descendants, limited to current features with a closure self-loop', async () => {

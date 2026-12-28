@@ -13,8 +13,10 @@ import { SubmissionFeatureSubmissionId } from '../models/submission-feature';
 import { ApiPaginationOptions } from '../zod-schema/pagination';
 import { BaseRepository } from './base-repository';
 import {
+  buildActiveSecurityCoverageQuery,
   buildSubmissionFeatureTerminalSubquery,
   isEffectivelySecured,
+  isSecurityAssignmentActive,
   isSubmissionFeatureCurrent,
   isSubmissionFeatureNotWithdrawn,
   isSubmissionFeaturePublished
@@ -71,15 +73,22 @@ export class SubmissionFeatureRepository extends BaseRepository {
     sqlStatement.append(
       `LEFT JOIN LATERAL ${buildSubmissionFeatureTerminalSubquery('sf.submission_feature_id')} terminal ON true`
     );
-    sqlStatement.append(SQL`
+    // The active-date fragment is raw, zero-placeholder SQL and must be appended as text. Each feature on the walk is
+    // looked up in the active assignment rows of the upload: a few stored bitmaps per walked feature, on a point read.
+    sqlStatement.append(`
       JOIN LATERAL (
         WITH RECURSIVE upload_ancestry AS (
-          SELECT sf.submission_feature_id, sf.parent_submission_feature_id, ARRAY[sf.submission_feature_id] AS path
+          SELECT
+            sf.submission_feature_id,
+            sf.submission_upload_id,
+            sf.parent_submission_feature_id,
+            ARRAY[sf.submission_feature_id] AS path
 
           UNION ALL
 
           SELECT
             parent.submission_feature_id,
+            parent.submission_upload_id,
             parent.parent_submission_feature_id,
             child.path || parent.submission_feature_id
           FROM upload_ancestry child
@@ -90,12 +99,14 @@ export class SubmissionFeatureRepository extends BaseRepository {
         )
         SELECT COALESCE(ARRAY_AGG(DISTINCT sr.name ORDER BY sr.name), ARRAY[]::varchar[]) AS security_reasons
         FROM upload_ancestry ancestry
-        JOIN submission_feature_security sfs ON sfs.submission_feature_id = ancestry.submission_feature_id
-        JOIN security_rule sr ON sr.security_rule_id = sfs.security_rule_id AND sr.record_end_date IS NULL
+        JOIN submission_upload_security_assignment assignment
+          ON assignment.submission_upload_id = ancestry.submission_upload_id
+         AND ${isSecurityAssignmentActive('assignment')}
+         AND rb_contains(assignment.assigned_feature_ids, ancestry.submission_feature_id)
+        JOIN security_rule sr ON sr.security_rule_id = assignment.security_rule_id AND sr.record_end_date IS NULL
         JOIN security_category sc ON sc.security_category_id = sr.security_category_id AND sc.record_end_date IS NULL
-        WHERE sfs.record_effective_date <= now()
-          AND (sfs.record_end_date IS NULL OR now() < sfs.record_end_date)
-      ) upload_security ON true
+      ) upload_security ON true`);
+    sqlStatement.append(SQL`
       WHERE sf.submission_feature_id = ${submissionFeatureId}
         AND sf.submission_id = ${submissionId}
         AND sf.submission_upload_id = ${submissionUploadId}::uuid;
@@ -255,9 +266,20 @@ export class SubmissionFeatureRepository extends BaseRepository {
    * Build the point-read query of one submission feature's metadata, ending in an open `WHERE` for the caller's
    * predicates.
    *
-   * Current security metadata comes from the optimized closure path. Because the closure contains only current
+   * Whether a current feature is secured comes from the active security coverage, which the statement declares as
+   * the `active_security_coverage` CTE. Its `security_reasons` are the rules of the active assignment rows whose
+   * coverage holds it. Only the rows of the feature's own submission are tested: a point read over a submission's few
+   * rows, which is why the stored bitmaps are probed directly here. That is every row that can hold the feature
+   * because a feature's ancestors are in its own submission (ingestion resolves a parent within the submission,
+   * `FeatureIngestionRepository.updateSubmissionFeatureParentsBySubmissionUploadId`), which the coverage recompute
+   * (`SubmissionFeatureSecurityRepository.updateSecurityCoverage`) and the historical walk below also rely on.
+   * Because coverage and the closure contain only current
    * features, security metadata for any other feature uses a minimal walk of its immutable parent links. Only the
-   * relationship graph is historical: security assignments are evaluated as they exist now. The recursive CTE is seeded
+   * relationship graph is historical: security assignments are evaluated as they exist now. Each feature on the walk
+   * is looked up in the active assignment rows of its own upload (a historical parent can sit in another upload of
+   * the submission), in `assigned_feature_ids`, which keeps a feature after it is superseded. A feature is only ever
+   * in a bitmap of its own upload (every assignment writer selects within one upload), so those are all the rows
+   * that can name it; a few stored bitmaps are probed per walked feature, on this point read only. The recursive CTE is seeded
    * only for a specific non-current ID, so current point reads remain closure-backed and perform no parent traversal.
    * An unreviewed feature has no effective date, which makes the current predicate null, so the seed treats null as
    * not current. Bulk feature reads must never reuse this point-read query.
@@ -269,7 +291,11 @@ export class SubmissionFeatureRepository extends BaseRepository {
    */
   private _buildSubmissionFeatureSql(terminalJoin: 'JOIN LATERAL' | 'LEFT JOIN LATERAL'): SQLStatement {
     const terminalFeatureId = 'terminal.terminal_submission_feature_id';
+    // `secured` reads active_security_coverage for a current feature, whoever the caller is.
     const sqlStatement = SQL`
+      WITH active_security_coverage AS MATERIALIZED (`;
+    sqlStatement.append(buildActiveSecurityCoverageQuery(getKnex()).toQuery());
+    sqlStatement.append(SQL`)
       SELECT
         sf.submission_feature_id,
         sf.uuid,
@@ -282,7 +308,7 @@ export class SubmissionFeatureRepository extends BaseRepository {
         terminal.terminal_submission_feature_id,
         ft.name as feature_type_name,
         c.client_id as contributor_name,
-    `;
+    `);
     // The security fragments are raw, zero-placeholder SQL and must be appended as text: interpolating
     // them into a SQL`` tag would bind them as parameter values rather than splice them as SQL.
     sqlStatement.append(`
@@ -293,13 +319,13 @@ export class SubmissionFeatureRepository extends BaseRepository {
         CASE
           WHEN ${isSubmissionFeatureCurrent('sf')} THEN COALESCE((
             SELECT ARRAY_REMOVE(ARRAY_AGG(DISTINCT sr.name ORDER BY sr.name), NULL)
-            FROM submission_feature_closure c
-            JOIN submission_feature_security sfs ON sfs.submission_feature_id = c.target_submission_feature_id
-            JOIN security_rule sr ON sr.security_rule_id = sfs.security_rule_id
-            WHERE c.source_submission_feature_id = ${terminalFeatureId}
-              AND c.is_ancestor = true
-              AND sfs.record_effective_date <= now()
-              AND (sfs.record_end_date IS NULL OR now() < sfs.record_end_date)
+            FROM submission_upload reason_upload
+            JOIN submission_upload_security_assignment reason_assignment
+              ON reason_assignment.submission_upload_id = reason_upload.submission_upload_id
+            JOIN security_rule sr ON sr.security_rule_id = reason_assignment.security_rule_id
+            WHERE reason_upload.submission_id = sf.submission_id
+              AND ${isSecurityAssignmentActive('reason_assignment')}
+              AND rb_contains(reason_assignment.coverage_feature_ids, ${terminalFeatureId})
           ), ARRAY[]::varchar[])
           ELSE historical_security.security_reasons
         END AS security_reasons
@@ -318,6 +344,7 @@ export class SubmissionFeatureRepository extends BaseRepository {
           SELECT
             historical.submission_feature_id,
             historical.submission_id,
+            historical.submission_upload_id,
             historical.parent_submission_feature_id,
             ARRAY[historical.submission_feature_id]::integer[] AS path
           FROM submission_feature historical
@@ -329,6 +356,7 @@ export class SubmissionFeatureRepository extends BaseRepository {
           SELECT
             parent.submission_feature_id,
             parent.submission_id,
+            parent.submission_upload_id,
             parent.parent_submission_feature_id,
             child.path || parent.submission_feature_id
           FROM historical_ancestry child
@@ -340,11 +368,11 @@ export class SubmissionFeatureRepository extends BaseRepository {
         enforcing_security AS (
           SELECT DISTINCT sr.name
           FROM historical_ancestry ancestry
-          JOIN submission_feature_security sfs
-            ON sfs.submission_feature_id = ancestry.submission_feature_id
-          JOIN security_rule sr ON sr.security_rule_id = sfs.security_rule_id
-          WHERE sfs.record_effective_date <= now()
-            AND (sfs.record_end_date IS NULL OR now() < sfs.record_end_date)
+          JOIN submission_upload_security_assignment assignment
+            ON assignment.submission_upload_id = ancestry.submission_upload_id
+           AND ${isSecurityAssignmentActive('assignment')}
+           AND rb_contains(assignment.assigned_feature_ids, ancestry.submission_feature_id)
+          JOIN security_rule sr ON sr.security_rule_id = assignment.security_rule_id
         )
         SELECT
           EXISTS (SELECT 1 FROM enforcing_security) AS secured,

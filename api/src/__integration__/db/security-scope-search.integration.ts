@@ -13,23 +13,31 @@
 // Requires: make web (database must be running with seed data)
 
 import { expect } from 'chai';
+import { Knex } from 'knex';
 import sinon from 'sinon';
 import SQL from 'sql-template-strings';
-import { defaultPoolConfig, getAPIUserDBConnection, IDBConnection, initDBPool } from '../../database/db';
+import { defaultPoolConfig, getAPIUserDBConnection, getKnex, IDBConnection, initDBPool } from '../../database/db';
+import { ApiExecuteSQLError } from '../../errors/api-error';
 import { SecurityScopeRepository } from '../../repositories/authorization/security-scope-repository';
 import { TeamAuthorizationRepository } from '../../repositories/authorization/team-authorization-repository';
 import { SearchFeatureRepository } from '../../repositories/search-feature-repository';
+import {
+  buildActiveSecurityCoverageQuery,
+  buildCallerGrantsQuery,
+  buildSecurityFilter
+} from '../../repositories/sql-fragments';
 import { SecurityScopeService } from '../../services/access-policy/security-scope-service';
-import { SubmissionFeatureClosureService } from '../../services/submission-feature-closure-service';
 import { computeScopeHash } from '../../utils/scope-hash';
 import { createTestUpload } from '../helpers/test-feature-property-helpers';
 import {
   addTeamMember,
   buildScopeFeatureBitmap,
+  computeClosureAndSecurityCoverage,
   createPolicy,
   createPolicyStatement,
   createTeam,
   createTeamPolicy,
+  removeFeatureFromSecurityAssignments,
   secureFeature,
   setupFullAccess,
   setupScopeChain
@@ -87,13 +95,15 @@ describe('Security scope search (integration)', function () {
     `);
   }
 
+  /**
+   * Remove every rule from a feature: take it out of its upload's assignment bitmaps and recompute that upload's
+   * coverage, as removing a rule in a review does.
+   *
+   * @param {number} submissionFeatureId The feature to unsecure.
+   * @return {*}  {Promise<void>}
+   */
   async function unsecureFeature(submissionFeatureId: number): Promise<void> {
-    await connection.sql(SQL`
-      UPDATE submission_feature_security
-      SET record_end_date = now()
-      WHERE submission_feature_id = ${submissionFeatureId}
-        AND record_end_date IS NULL;
-    `);
+    await removeFeatureFromSecurityAssignments(connection, submissionFeatureId);
   }
 
   /**
@@ -141,12 +151,13 @@ describe('Security scope search (integration)', function () {
 
   /**
    * Recompute the upload-scoped closure (self-loops + parent ancestry + property edges) for the given
-   * upload. Read-path search security (isEffectivelySecured / isAccessibleToUser) reads this
-   * closure, so it MUST be rebuilt AFTER seeding + securing and BEFORE the first search — otherwise the
-   * fragment finds nothing and every feature reads as unsecured.
+   * upload, then recompute the submission's security coverage from it, as the closure job does. Read-path search
+   * security (isEffectivelySecured / isAccessibleToUser) reads the coverage and the closure self-loop, so both
+   * MUST be rebuilt AFTER seeding + securing and BEFORE the first search — otherwise a secured feature is in no
+   * coverage.
    */
   async function rebuildClosure(uploadId: string): Promise<void> {
-    await new SubmissionFeatureClosureService(connection).computeClosureForUpload(uploadId);
+    await computeClosureAndSecurityCoverage(connection, uploadId);
   }
 
   /**
@@ -826,6 +837,65 @@ describe('Security scope search (integration)', function () {
   //
   // Drives the "Request Data" banner. True when the search matched secured features the caller
   // cannot access, as decided by the caller's scope bitmaps.
+  describe('Access filter without the active_security_coverage CTE', () => {
+    // Regression (SIMSBIOHUB-1223): the access filter reads coverage only through a CTE its query must declare.
+    // A query that forgets the declaration must fail in the database, for every kind of caller, and never read
+    // a feature as unsecured.
+    const callers: { label: string; systemUserId: number | null }[] = [
+      { label: 'an anonymous caller', systemUserId: null },
+      { label: 'a signed-in caller', systemUserId: 1 }
+    ];
+
+    /**
+     * A feature read that applies the access filter for the caller, declaring `caller_grants` as its owner must.
+     *
+     * @param {number | null} systemUserId The caller.
+     * @return {*}  {Knex.QueryBuilder} The query, without `active_security_coverage`.
+     */
+    function buildFilteredFeatureQuery(systemUserId: number | null): Knex.QueryBuilder {
+      const knex = getKnex();
+      const securityFilter = buildSecurityFilter(knex, systemUserId, 'sf.submission_feature_id');
+      if (!securityFilter) {
+        expect.fail('a filtered caller always gets a security filter');
+      }
+
+      return knex('submission_feature as sf')
+        .withMaterialized('caller_grants', buildCallerGrantsQuery(knex, systemUserId))
+        .select('sf.submission_feature_id')
+        .whereRaw(securityFilter)
+        .limit(1);
+    }
+
+    for (const { label, systemUserId } of callers) {
+      it(`is rejected by the database for ${label}`, async () => {
+        let error: unknown;
+        try {
+          await connection.knex(buildFilteredFeatureQuery(systemUserId));
+        } catch (caught) {
+          error = caught;
+        }
+
+        // The connection wraps the database's error and keeps it as the first entry of `errors`.
+        expect(error).to.be.instanceOf(ApiExecuteSQLError);
+        expect((error as ApiExecuteSQLError).errors?.[0]).to.have.property(
+          'message',
+          'relation "active_security_coverage" does not exist'
+        );
+      });
+
+      it(`runs for ${label} once the query declares the CTE`, async () => {
+        const query = buildFilteredFeatureQuery(systemUserId).withMaterialized(
+          'active_security_coverage',
+          buildActiveSecurityCoverageQuery(getKnex())
+        );
+
+        const result = await connection.knex(query);
+
+        expect(result.rows.length).to.be.at.most(1);
+      });
+    }
+  });
+
   describe('hasInaccessibleSecuredFeaturesByExpressionTree', () => {
     it('is FALSE for a wildcard (urn:*:*:*) caller even when secured matches exist (AC3)', async () => {
       const submissionId = await createTestSubmission(connection);
@@ -2060,10 +2130,14 @@ describe('Security scope search (integration)', function () {
       const repo = new TeamAuthorizationRepository(connection);
       expect(await repo.isSubmissionFeatureAccessibleToUser(null, historicalFeatureId)).to.be.false;
 
+      // End the assignment bitmap row that names the parent: the superseded check reads the bitmaps.
       await connection.sql(SQL`
-        UPDATE submission_feature_security
+        UPDATE submission_upload_security_assignment
         SET record_end_date = now() - interval '1 second'
-        WHERE submission_feature_id = ${historicalParentId};
+        WHERE submission_upload_id = (
+            SELECT submission_upload_id FROM submission_feature WHERE submission_feature_id = ${historicalParentId}
+          )
+          AND rb_contains(assigned_feature_ids, ${historicalParentId}::integer);
       `);
       expect(await repo.isSubmissionFeatureAccessibleToUser(null, historicalFeatureId)).to.be.true;
     });
@@ -2102,9 +2176,7 @@ describe('Security scope search (integration)', function () {
 
       expect(await repo.isSubmissionFeatureAccessibleToUser(null, historicalFeatureId)).to.be.false;
 
-      await connection.sql(
-        SQL`DELETE FROM submission_feature_security WHERE submission_feature_id = ${historicalParentId} AND security_rule_id = 1`
-      );
+      await removeFeatureFromSecurityAssignments(connection, historicalParentId);
       expect(await repo.isSubmissionFeatureAccessibleToUser(null, historicalFeatureId)).to.be.true;
 
       await secureFeature(connection, historicalParentId);

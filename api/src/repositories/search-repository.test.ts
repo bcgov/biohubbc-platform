@@ -109,6 +109,10 @@ describe('SearchRepository', () => {
       // caller_grants is declared for every caller, but the anonymous filter never reads it.
       expect(sql.match(/caller_grants/g)).to.have.length(1);
       expect(sql).to.not.include('FROM caller_grants');
+      // The anonymous filter reads coverage, declared once.
+      expect(sql.match(/active_security_coverage AS MATERIALIZED \(/g)).to.have.length(1);
+      expect(sql).to.include('(SELECT feature_ids FROM active_security_coverage), sf.submission_feature_id)');
+      expect(sql).to.not.include('submission_feature_security');
     });
 
     it('counts features reachable through the caller team scopes for authenticated callers', async () => {
@@ -119,8 +123,12 @@ describe('SearchRepository', () => {
 
       const { sql, bindings } = knexStub.firstCall.args[0].toSQL();
       expect(sql).to.include('WITH caller_grants AS MATERIALIZED (');
-      expect(sql.match(/rb_or_agg/g)).to.have.length(1);
+      expect(sql.match(/rb_or_agg\(caller_scope\.feature_ids\)/g)).to.have.length(1);
+      // The caller's union and active coverage, and no other union in the statement.
+      expect(sql.match(/rb_or_agg/g)).to.have.length(2);
       expect(sql).to.include('(SELECT feature_ids FROM caller_grants), sf.submission_feature_id)');
+      expect(sql.match(/active_security_coverage AS MATERIALIZED \(/g)).to.have.length(1);
+      expect(sql).to.include('(SELECT feature_ids FROM active_security_coverage), sf.submission_feature_id)');
       expect(sql).to.include('tm.system_user_id = ?');
       expect(bindings[0]).to.equal(42);
     });

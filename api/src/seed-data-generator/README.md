@@ -37,7 +37,7 @@ The **fixture is the seed's source of truth** — not the generator and not the 
   ON CONFLICT DO NOTHING;
   ```
 
-- **Scope bitmaps** (`security_scope.feature_ids`) are not part of the fixture. The replay seed builds them from each scope's URN after it replays the security rows, so a secured feature is granted to every seeded scope whose URN matches it.
+- **Scope bitmaps** (`security_scope.feature_ids`) are not part of the fixture. The replay seed builds them from each scope's URN after it has written the fixture's security rows, the assignment bitmaps and their coverage, so a secured feature is granted to every seeded scope whose URN matches it.
 
 ## Rerun loop
 

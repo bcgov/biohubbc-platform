@@ -39,6 +39,7 @@ describe('AC1 submission upload security assignment migration (integration)', fu
         submission_upload_review_id,
         submission_upload_security_id,
         assigned_feature_ids,
+        coverage_feature_ids,
         record_effective_date
       )
       VALUES (
@@ -47,6 +48,7 @@ describe('AC1 submission upload security assignment migration (integration)', fu
         ${source.submissionUploadReviewId}::uuid,
         ${source.submissionUploadSecurityId}::integer,
         rb_build(${featureIds}::integer[]),
+        rb_build('{}'::integer[]),
         now()
       );
     `);
@@ -130,6 +132,7 @@ describe('AC1 submission upload security assignment migration (integration)', fu
         security_rule_id,
         submission_upload_review_id,
         assigned_feature_ids,
+        coverage_feature_ids,
         record_effective_date
       )
       SELECT
@@ -137,6 +140,7 @@ describe('AC1 submission upload security assignment migration (integration)', fu
         ${securityRuleId},
         ${reviewId}::uuid,
         rb_runoptimize(rb_build_agg(feature_id)),
+        rb_build('{}'::integer[]),
         now()
       FROM generate_series(1, 100000) AS feature_id
       RETURNING

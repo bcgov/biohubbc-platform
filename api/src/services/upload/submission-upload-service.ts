@@ -44,6 +44,7 @@ import { BlueprintService } from '../blueprint-service';
 import { DBService } from '../db-service';
 import { SubmissionUploadReconciliationService } from '../reconciliation/submission-upload-reconciliation-service';
 import { SubmissionFeatureClosureService } from '../submission-feature-closure-service';
+import { SubmissionFeatureSecurityService } from '../submission-feature-security-service';
 import { SubmissionFeatureService } from '../submission-feature-service';
 import { SubmissionService } from '../submission-service';
 import { SubmissionValidationService } from '../submission-validation-service';
@@ -71,6 +72,7 @@ export class SubmissionUploadService extends DBService {
   teamService: TeamService;
   submissionService: SubmissionService;
   submissionFeatureClosureService: SubmissionFeatureClosureService;
+  submissionFeatureSecurityService: SubmissionFeatureSecurityService;
 
   /** Mutable dependency bag used by tests to stub queue publication under ESM. */
   static readonly dependencies = {
@@ -95,6 +97,7 @@ export class SubmissionUploadService extends DBService {
     this.teamService = new TeamService(connection);
     this.submissionService = new SubmissionService(connection);
     this.submissionFeatureClosureService = new SubmissionFeatureClosureService(connection);
+    this.submissionFeatureSecurityService = new SubmissionFeatureSecurityService(connection);
   }
 
   /**
@@ -784,18 +787,27 @@ export class SubmissionUploadService extends DBService {
   }
 
   /**
-   * Apply a queued approval: activate the upload's reconciled features, invalidate the submission's closure,
-   * record `approved` and queue the closure rebuild.
+   * Apply a queued approval: copy to the upload's features the security rules of the published features they
+   * replace, activate the upload's reconciled features, invalidate the submission's closure, record `approved` and
+   * queue the closure rebuild.
    *
    * Called by the approval job in its own transaction. The upload row is locked, and an upload that is no
    * longer `approving` is skipped, so a duplicate or retried job never applies an approval twice. The
    * approval preconditions are asserted again because the request that recorded `approving` committed
    * before this transaction began.
    *
+   * Waits, and makes wait: the copy takes the assignment locks of this upload and of every upload that holds a
+   * published feature it replaces, with no wait limit, and holds them with the upload row and the submission's
+   * feature-state lock until the transaction ends. So this waits for a screening or a rule change in flight on
+   * those uploads, and a rule change on them that arrives meanwhile gets a conflict after
+   * `SECURITY_COVERAGE_LOCK_TIMEOUT`.
+   *
    * @param {string} submissionUploadId Submission upload identifier.
    * @returns {Promise<void>} Resolves after the approval is applied, after a superseded upload is returned to
    *   `pending`, or immediately when there is none to apply.
    * @throws {HTTP400} When the upload no longer meets the approval preconditions.
+   * @throws {ApiConflictError} When the rules of the published features cannot be copied
+   *   ({@link SubmissionFeatureSecurityService.copySubmissionFeatureSecurityToSuccessors}). Nothing is activated.
    * @memberof SubmissionUploadService
    */
   async applySubmissionUploadApproval(submissionUploadId: string): Promise<void> {
@@ -828,6 +840,17 @@ export class SubmissionUploadService extends DBService {
     }
 
     await this.assertSubmissionUploadCanBeApproved(upload);
+
+    // A rule can have been added to a published feature since reconciliation copied its rules to this upload, so
+    // copy again from the features this approval ends, before it ends them. The feature-state lock is taken first:
+    // it keeps those features the same until they are ended below, and every transaction that takes it and the
+    // security locks takes it first.
+    await this.submissionService.lockSubmissionFeatureStateForSubmissionId(upload.submission_id);
+    await this.submissionFeatureSecurityService.copySubmissionFeatureSecurityToSuccessors(
+      upload.submission_id,
+      upload.submission_upload_id,
+      'published'
+    );
 
     // Not a constructor member: SubmissionUploadReconciliationService constructs a SubmissionUploadService, so
     // creating it in this constructor would recurse.

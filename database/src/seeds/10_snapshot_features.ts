@@ -25,53 +25,11 @@ const FIXTURE_DIR = path.join(__dirname, 'fixtures', 'seed-features');
 const BATCH_SIZE = 1000;
 
 /**
- * One statement that builds the security assignment bitmaps (one row per upload, rule and source) from the
- * `submission_feature_security` rows (see buildSecurityAssignmentBitmaps). It is the backfill statement of the
- * migration `20261215120000_submission_upload_security_assignment` as first written. The seed keeps its own copy, as
- * it does for the scope bitmaps: a seed runs against the newest schema and a migration against its own, so this copy
- * changes with the table and the migration's does not.
- */
-const BUILD_SECURITY_ASSIGNMENT_BITMAPS_SQL = `
-  INSERT INTO submission_upload_security_assignment AS t (
-    submission_upload_id,
-    security_rule_id,
-    submission_upload_review_id,
-    submission_upload_security_id,
-    assigned_feature_ids,
-    record_effective_date,
-    record_end_date
-  )
-  SELECT
-    sf.submission_upload_id,
-    sfs.security_rule_id,
-    sfs.submission_upload_review_id,
-    sfs.submission_upload_security_id,
-    rb_runoptimize(rb_build_agg(sfs.submission_feature_id)),
-    min(sfs.record_effective_date),
-    CASE WHEN bool_or(sfs.record_end_date IS NULL) THEN NULL ELSE max(sfs.record_end_date) END
-  FROM submission_feature_security sfs
-  JOIN submission_feature sf ON sf.submission_feature_id = sfs.submission_feature_id
-  GROUP BY 1, 2, 3, 4
-  ON CONFLICT (submission_upload_id, security_rule_id, submission_upload_review_id, submission_upload_security_id)
-  DO UPDATE SET
-    assigned_feature_ids = rb_runoptimize(rb_or(t.assigned_feature_ids, EXCLUDED.assigned_feature_ids)),
-    record_effective_date = LEAST(t.record_effective_date, EXCLUDED.record_effective_date),
-    record_end_date = CASE
-      WHEN t.record_end_date IS NULL OR EXCLUDED.record_end_date IS NULL THEN NULL
-      ELSE GREATEST(t.record_end_date, EXCLUDED.record_end_date)
-    END
-  WHERE NOT rb_contains(t.assigned_feature_ids, EXCLUDED.assigned_feature_ids)
-    OR t.record_effective_date IS DISTINCT FROM LEAST(t.record_effective_date, EXCLUDED.record_effective_date)
-    OR t.record_end_date IS DISTINCT FROM CASE
-      WHEN t.record_end_date IS NULL OR EXCLUDED.record_end_date IS NULL THEN NULL
-      ELSE GREATEST(t.record_end_date, EXCLUDED.record_end_date)
-    END`;
-
-/**
  * One statement that builds the security coverage of every assignment row: its assigned features plus their current
  * descendants (see buildSecurityAssignmentCoverage). It is the statement the migration
  * `20261216120000_security_assignment_coverage` runs for each submission, here for all of them at once. The seed keeps
- * its own copy for the reason given above.
+ * its own copy, as it does for the scope bitmaps: a seed runs against the newest schema and a migration against its
+ * own, so this copy changes with the table and the migration's does not.
  */
 const BUILD_SECURITY_ASSIGNMENT_COVERAGE_SQL = `
   WITH fresh AS MATERIALIZED (
@@ -246,8 +204,7 @@ export async function seed(knex: Knex): Promise<void> {
       await insertProperties(trx, fixture, idMap, context);
       await insertClosureAndEdges(trx, fixture, idMap);
       await insertArtifactLinks(trx, fixture, idMap, chain, context);
-      await insertSecurity(trx, fixture, idMap, context);
-      await buildSecurityAssignmentBitmaps(trx);
+      await insertSecurity(trx, fixture, idMap, chain, context);
       await buildSecurityAssignmentCoverage(trx);
 
       await assertReplayedCounts(trx, fixture, chain.submissionId);
@@ -770,7 +727,16 @@ async function insertArtifactLinks(
 }
 
 /**
- * Apply the per-feature security rows, resolving each rule by name.
+ * Assign the fixture's security rules to its features: one `submission_upload_security_assignment` row per rule
+ * for the fixture's upload, holding the rule's features in `assigned_feature_ids`, with no source and the default
+ * dates (effective today, no end). Coverage is inserted empty and computed by buildSecurityAssignmentCoverage.
+ *
+ * The fixture lists one entry per feature and rule; they are grouped here by rule. Every feature of a fixture is in
+ * its one upload.
+ *
+ * Each entry is also written as a `submission_feature_security` row, with no source and the same default dates. The
+ * api reads the bitmaps only, and its writers keep the rows in step with them until the table is dropped
+ * (SIMSBIOHUB-1269), so a seeded database starts with the two in agreement.
  *
  * The rule is resolved by name (retired-tolerant) rather than by id: rule ids are assigned by migration
  * order and shift across environments, so binding by id risks applying the wrong rule.
@@ -779,6 +745,7 @@ async function insertSecurity(
   knex: Knex,
   fixture: SnapshotFixture,
   idMap: Map<string, number>,
+  chain: FkChain,
   context: SeedContext
 ): Promise<void> {
   if (fixture.security.length === 0) {
@@ -809,29 +776,33 @@ async function insertSecurity(
   }));
 
   await knex.batchInsert('submission_feature_security', rows, BATCH_SIZE);
+
+  const featureIdsByRuleId = new Map<number, number[]>();
+
+  for (const row of rows) {
+    const featureIds = featureIdsByRuleId.get(row.security_rule_id) ?? [];
+    featureIds.push(row.submission_feature_id);
+    featureIdsByRuleId.set(row.security_rule_id, featureIds);
+  }
+
+  for (const [securityRuleId, featureIds] of featureIdsByRuleId) {
+    // The ids go in as one array literal: integers only, so there is nothing to escape.
+    await knex.raw(
+      `INSERT INTO submission_upload_security_assignment
+         (submission_upload_id, security_rule_id, assigned_feature_ids, coverage_feature_ids)
+       VALUES (?::uuid, ?::integer, rb_runoptimize(rb_build(?::integer[])), rb_build('{}'::integer[]))`,
+      [chain.submissionUploadId, securityRuleId, `{${featureIds.join(',')}}`]
+    );
+  }
 }
 
 /**
- * Build `submission_upload_security_assignment` from the security rows just inserted.
- *
- * Every writer of `submission_feature_security` keeps the assignment bitmaps in step with its rows. The
- * migration that added the table backfilled it before any seed ran, when these rows did not exist, so
- * without this step a freshly seeded database has security rows that no bitmap holds.
- *
- * The statement reads every security row, not only this fixture's, and only adds: it merges into a
- * bitmap row that already exists and writes nothing when that row already holds its rows' features.
- */
-async function buildSecurityAssignmentBitmaps(knex: Knex): Promise<void> {
-  await knex.raw(BUILD_SECURITY_ASSIGNMENT_BITMAPS_SQL);
-}
-
-/**
- * Build `submission_upload_security_assignment.coverage_feature_ids` from the bitmaps just built and the closure
- * inserted before them.
+ * Build `submission_upload_security_assignment.coverage_feature_ids` from the assigned bitmaps just inserted and
+ * the closure inserted before them.
  *
  * Seeding writes the assigned sets and the closure without the api, and the migration that added the column
  * backfilled it before any seed ran, so without this step a freshly seeded database has assignment rows with
- * NULL coverage.
+ * empty coverage.
  *
  * The statement computes every assignment row, not only this fixture's, and writes only the rows whose coverage
  * differs.
@@ -938,9 +909,11 @@ const COUNT_QUERIES: { table: keyof SnapshotCounts; sql: string }[] = [
   },
   {
     table: 'security',
-    sql: `SELECT count(*)::int AS count FROM submission_feature_security s
-          JOIN submission_feature sf ON sf.submission_feature_id = s.submission_feature_id
-          WHERE sf.submission_id = ? AND s.record_end_date IS NULL`
+    // One per feature and rule: a feature is in one assignment row per rule.
+    sql: `SELECT COALESCE(sum(rb_cardinality(a.assigned_feature_ids)), 0)::int AS count
+          FROM submission_upload_security_assignment a
+          JOIN submission_upload su ON su.submission_upload_id = a.submission_upload_id
+          WHERE su.submission_id = ? AND a.record_end_date IS NULL`
   }
 ];
 

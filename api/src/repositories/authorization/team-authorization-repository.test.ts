@@ -228,15 +228,33 @@ describe('TeamAuthorizationRepository', () => {
           expect(sql).to.include('submission_feature_closure');
           expect(sql).to.include('rb_contains');
           expect(sql).to.match(/^with "caller_grants" as materialized \(/);
-          expect(sql.match(/rb_or_agg/g) || []).to.have.lengthOf(1);
+          expect(sql.match(/rb_or_agg\(caller_scope\.feature_ids\)/g) || []).to.have.lengthOf(1);
+          // The caller's union and active coverage, and no other union in the statement.
+          expect(sql.match(/rb_or_agg/g)).to.have.length(2);
+          expect(sql.match(/"active_security_coverage" as materialized \(/g) || []).to.have.lengthOf(1);
+          expect(sql).to.include(
+            '(select feature_ids from active_security_coverage), terminal.terminal_submission_feature_id)'
+          );
           expect(sql).to.include('with recursive historical_ancestry');
           expect(sql).to.include('and not (sf.record_effective_date <= now()');
           expect(sql).to.include('parent.submission_id = child.submission_id');
           expect(sql).to.include('not parent.submission_feature_id = any(child.path)');
-          expect(sql).to.include('sfs.record_effective_date <= now()');
-          expect(sql).to.include('(sfs.record_end_date is null or now() < sfs.record_end_date)');
-          expect(sql).to.not.include('sfs.record_effective_date <= sf.record_end_date');
-          expect(sql).to.not.include('sf.record_end_date <= sfs.record_end_date');
+          // Each feature on the stored chain is looked up in the active assignment rows of its own upload, in the
+          // historical-security test and in the scope branch's secured-ancestor test.
+          expect(sql).to.include('assignment.submission_upload_id = secured_feature.submission_upload_id');
+          expect(sql).to.include('assignment.submission_upload_id = secured_ancestor.submission_upload_id');
+          expect(sql).to.include('rb_contains(assignment.assigned_feature_ids, secured_feature.submission_feature_id)');
+          expect(sql).to.include(
+            'rb_contains(assignment.assigned_feature_ids, secured_ancestor.submission_feature_id)'
+          );
+          expect(
+            sql.match(
+              /\(assignment\.record_effective_date <= now\(\) and \(assignment\.record_end_date is null or now\(\) < assignment\.record_end_date\)\)/g
+            ) || []
+          ).to.have.lengthOf(2);
+          expect(sql).to.not.include('assignment.record_effective_date <= sf.record_end_date');
+          expect(sql).to.not.include('sf.record_end_date <= assignment.record_end_date');
+          expect(sql).to.not.include('submission_feature_security');
           expect(sql).to.include('team_security_scope');
           expect(sql).to.include('tm.record_end_date is null');
           expect(compiled.bindings).to.include.members([100, 1]);
@@ -259,7 +277,13 @@ describe('TeamAuthorizationRepository', () => {
           expect(sql).to.include('with recursive successor_chain');
           expect(sql).to.include('with recursive historical_ancestry');
           expect(sql).to.include('submission_feature_closure');
+          expect(sql).to.match(/^with "active_security_coverage" as materialized \(/);
+          expect(sql).to.include(
+            '(select feature_ids from active_security_coverage), terminal.terminal_submission_feature_id)'
+          );
           expect(sql).to.not.include('team_security_scope');
+          expect(sql).to.include('rb_contains(assignment.assigned_feature_ids, secured_feature.submission_feature_id)');
+          expect(sql).to.not.include('submission_feature_security');
           expect(sql).to.not.match(/"?sf"?\."?record_end_date"? is not null/);
           expect(compiled.bindings).to.include.members([100]);
           return { rowCount: 1, rows: [{ '1': 1 }] } as unknown as QueryResult<any>;

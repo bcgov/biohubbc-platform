@@ -102,13 +102,15 @@ describe('expression-evaluation', () => {
         expect(published).to.include('submission_feature_closure');
         expect(published).to.include('anchor_sf.successor_submission_feature_id IS NULL');
         expect(published).to.include('anchor_sf.record_end_date IS NULL OR now() < anchor_sf.record_end_date');
-        expect(published).to.include('submission_feature_security');
+        expect(published).to.include('(SELECT feature_ids FROM active_security_coverage)');
+        expect(published).not.to.include('submission_feature_security');
         expect(published).not.to.include('upload_evidence');
         expect(upload).to.include('"upload_evidence" as materialized');
         expect(upload).to.include('"upload_ancestors"');
         expect(upload).to.include('"upload_descendants"');
         expect(upload).not.to.include('submission_feature_closure');
         expect(upload).not.to.include('submission_feature_security');
+        expect(upload).not.to.include('active_security_coverage');
         if (index > 0) {
           expect(upload).to.include('count(DISTINCT upload_grouped_evidence.matched_value) = 2');
         }
@@ -731,14 +733,36 @@ describe('expression-evaluation', () => {
     it('removes the denied set once from current features', () => {
       const sql = buildBroadFeatureTypeCountSubquery('fish', 42).toString();
 
-      // caller_grants is declared before denied, which reads it.
-      expect(sql).to.match(/^with "caller_grants" as materialized \([\s\S]*\), "denied" as \(/);
-      expect(sql.match(/rb_or_agg/g)).to.have.length(1);
+      // caller_grants and active_security_coverage are declared before denied, which reads both.
+      expect(sql).to.match(
+        /^with "caller_grants" as materialized \([\s\S]*\), "active_security_coverage" as materialized \([\s\S]*\), "denied" as materialized \(/
+      );
+      expect(sql.match(/rb_or_agg\(caller_scope\.feature_ids\)/g)).to.have.length(1);
+      expect(sql.match(/rb_or_agg\(active_coverage\.coverage_feature_ids\)/g)).to.have.length(1);
+      // Denied is the active coverage minus the caller's grants; a caller with no built grant is denied all of it.
+      expect(sql).to.match(
+        /rb_andnot\(\s*\(SELECT feature_ids FROM active_security_coverage\),\s*COALESCE\(\(SELECT feature_ids FROM caller_grants\), rb_build\('\{\}'::integer\[\]\)\)\s*\) AS feature_ids/
+      );
       expect(sql).to.include('from "submission_feature" as "sf"');
       expect(sql).to.include('sf.successor_submission_feature_id IS NULL');
-      expect(sql).to.include('denied.submission_feature_id = sf.submission_feature_id');
-      expect(sql).to.include('rb_contains');
+      expect(sql).to.include(
+        'NOT COALESCE(rb_contains((SELECT feature_ids FROM denied), sf.submission_feature_id), false)'
+      );
+      expect(sql).to.not.include('submission_feature_security');
       expect(sql).to.not.include('self_closure');
+    });
+
+    it('denies an anonymous caller the whole active coverage', () => {
+      const sql = buildBroadFeatureTypeCountSubquery('fish', null).toString();
+
+      expect(sql).to.match(
+        /^with "active_security_coverage" as materialized \(SELECT rb_or_agg\(active_coverage\.coverage_feature_ids\) AS feature_ids[^"]*\), "denied" as materialized \(SELECT feature_ids FROM active_security_coverage\)/
+      );
+      expect(sql).to.include(
+        'NOT COALESCE(rb_contains((SELECT feature_ids FROM denied), sf.submission_feature_id), false)'
+      );
+      expect(sql).to.not.include('caller_grants');
+      expect(sql).to.not.include('submission_feature_security');
     });
   });
 
@@ -849,7 +873,9 @@ describe('expression-evaluation', () => {
       const sql = buildExpressionTreeFeatureIdsSubquery('survey', twoCrossTypePredicates, 42).toString();
 
       expect(sql).to.match(/^with "caller_grants" as materialized \(/);
-      expect(sql.match(/rb_or_agg/g)).to.have.length(1);
+      expect(sql.match(/rb_or_agg\(caller_scope\.feature_ids\)/g)).to.have.length(1);
+      // The caller's union and active coverage, and no other union in the statement.
+      expect(sql.match(/rb_or_agg/g)).to.have.length(2);
       // Anchor filter plus a forward and a reverse evidence filter per predicate.
       expect(sql.match(/\(SELECT feature_ids FROM caller_grants\)/g)).to.have.length(5);
       expect(sql.match(/caller_tm\.system_user_id = 42/g)).to.have.length(1);
@@ -859,7 +885,91 @@ describe('expression-evaluation', () => {
       const sql = buildBroadFeatureTypeSubquery('survey', 42).toString();
 
       expect(sql).to.match(/^with "caller_grants" as materialized \(/);
-      expect(sql.match(/rb_or_agg/g)).to.have.length(1);
+      expect(sql.match(/rb_or_agg\(caller_scope\.feature_ids\)/g)).to.have.length(1);
+      // The caller's union and active coverage, and no other union in the statement.
+      expect(sql.match(/rb_or_agg/g)).to.have.length(2);
+    });
+
+    it('declares active_security_coverage once wherever the access filter is applied, for every filtered caller', () => {
+      const urnScope = { submissionId: '14', submissionFeatureId: null };
+
+      for (const systemUserId of [null, 42]) {
+        const queries = [
+          buildExpressionTreeFeatureIdsSubquery('survey', twoCrossTypePredicates, systemUserId),
+          buildBroadFeatureTypeSubquery('survey', systemUserId),
+          buildBroadFeatureTypeSubquery('survey', systemUserId, {
+            sort: 'submission_feature_id',
+            order: 'asc',
+            limit: 25
+          }),
+          buildUrnFeatureTypeSubquery('survey', urnScope, systemUserId),
+          buildUrnExpressionTreeFeatureIdsSubquery('survey', twoCrossTypePredicates, urnScope, systemUserId),
+          buildSearchFeatureIdsSubquery('survey', null, systemUserId, { submissionIds: [14] }),
+          buildSearchFeatureIdsSubquery('survey', twoCrossTypePredicates, systemUserId, { submissionIds: [14] }),
+          buildBroadFeatureTypeCountSubquery('survey', systemUserId),
+          buildExpressionTreeCountFeatureIdsSubquery('survey', twoCrossTypePredicates, systemUserId)
+        ];
+
+        for (const query of queries) {
+          const sql = query.toString();
+
+          expect(sql.match(/"active_security_coverage" as materialized \(/g)).to.have.length(1);
+          expect(sql.match(/rb_or_agg\(active_coverage\.coverage_feature_ids\)/g)).to.have.length(1);
+          expect(sql).to.include('(SELECT feature_ids FROM active_security_coverage)');
+        }
+      }
+    });
+
+    it('reads active_security_coverage without declaring it when the enclosing statement declares it', () => {
+      const options = { sort: 'submission_feature_id', order: 'asc', limit: 25 } as const;
+
+      for (const systemUserId of [null, 42]) {
+        const queries = [
+          buildExpressionTreeFeatureIdsSubquery('survey', twoCrossTypePredicates, systemUserId, options, 'enclosing'),
+          buildBroadFeatureTypeSubquery('survey', systemUserId, options, 'enclosing'),
+          buildBroadFeatureTypeSubquery('survey', systemUserId, undefined, 'enclosing'),
+          buildSearchFeatureIdsSubquery('survey', null, systemUserId, { submissionIds: [14] }, options, 'enclosing'),
+          buildSearchFeatureIdsSubquery(
+            'survey',
+            twoCrossTypePredicates,
+            systemUserId,
+            { submissionIds: [14] },
+            options,
+            'enclosing'
+          )
+        ];
+
+        for (const query of queries) {
+          const sql = query.toString();
+
+          // Not declared here and stored coverage is not read here, but the access filter still reads the CTE: run without
+          // a statement around it that declares the CTE, the query fails instead of returning a secured feature.
+          expect(sql).to.not.include('"active_security_coverage" as materialized');
+          expect(sql).to.not.include('coverage_feature_ids');
+          expect(sql).to.include('(SELECT feature_ids FROM active_security_coverage)');
+          // The caller's grants are still declared by the query that owns the filter.
+          expect(sql.match(/"caller_grants" as materialized \(/g) ?? []).to.have.length(systemUserId ? 1 : 0);
+        }
+      }
+    });
+
+    it('reads active_security_coverage once per filter of a signed-in expression search', () => {
+      const sql = buildExpressionTreeFeatureIdsSubquery('survey', twoCrossTypePredicates, 42).toString();
+
+      // Anchor filter plus a forward and a reverse evidence filter per predicate.
+      expect(sql.match(/\(SELECT feature_ids FROM active_security_coverage\)/g)).to.have.length(5);
+    });
+
+    it('neither declares nor reads active_security_coverage for an internal caller, who gets no access filter', () => {
+      const queries = [
+        buildExpressionTreeFeatureIdsSubquery('survey', twoCrossTypePredicates, undefined),
+        buildUnfilteredExpressionTreeFeatureIdsSubquery('survey', twoCrossTypePredicates),
+        buildBroadFeatureTypeSubquery('survey', undefined)
+      ];
+
+      for (const query of queries) {
+        expect(query.toString()).to.not.include('active_security_coverage');
+      }
     });
 
     it('declares no caller_grants for anonymous or internal callers', () => {
@@ -984,8 +1094,10 @@ describe('expression-evaluation', () => {
       expect(sql).to.include('count_anchor');
       expect(sql).to.include('survey');
       expect(sql).to.include('as "matching_anchors"');
-      expect(sql).to.include('with "denied" as');
-      expect(sql).to.not.include('as materialized');
+      expect(sql).to.match(
+        /^with "active_security_coverage" as materialized \(SELECT rb_or_agg\(active_coverage\.coverage_feature_ids\) AS feature_ids[^"]*\), "denied" as materialized \(/
+      );
+      expect(sql).to.not.include('caller_grants');
       expect(sql).to.not.include('from "submission_feature" as "anchor_sf"');
     });
 
@@ -1026,18 +1138,26 @@ describe('expression-evaluation', () => {
       const sql = buildExpressionTreeCountFeatureIdsSubquery('survey', expressionTree, 42).toString();
 
       expect(sql).to.include('union');
-      expect(sql).to.include('submission_feature_security');
-      expect(sql).to.include('security_closure');
-      expect(sql).to.include('rb_contains');
-      expect(sql).to.match(/^with "caller_grants" as materialized \(/);
+      expect(sql).to.not.include('submission_feature_security');
+      expect(sql).to.match(
+        /^with "caller_grants" as materialized \([\s\S]*\), "active_security_coverage" as materialized \([\s\S]*\), "denied" as materialized \(/
+      );
       expect(sql.match(/rb_or_agg\(caller_scope\.feature_ids\)/g)).to.have.length(1);
-      expect(sql).to.include('rb_contains((SELECT feature_ids FROM caller_grants), secured.submission_feature_id)');
+      expect(sql.match(/rb_or_agg\(active_coverage\.coverage_feature_ids\)/g)).to.have.length(1);
+      expect(sql).to.match(
+        /rb_andnot\(\s*\(SELECT feature_ids FROM active_security_coverage\),\s*COALESCE\(\(SELECT feature_ids FROM caller_grants\)/
+      );
       expect(sql).to.include('team_security_scope');
       expect(sql).to.include('FROM team_member caller_tm');
       expect(sql).to.include('caller_tm.system_user_id = 42');
-      expect(sql).to.include('secured.submission_feature_id), false)');
+      // Denied anchors and denied related evidence are both removed by one test against the denied bitmap.
+      expect(sql).to.include(
+        'NOT COALESCE(rb_contains((SELECT feature_ids FROM denied), matching_anchors.submission_feature_id), false)'
+      );
+      expect(sql).to.include(
+        'NOT COALESCE(rb_contains((SELECT feature_ids FROM denied), count_property_evidence.submission_feature_id), false)'
+      );
       expect(sql).to.not.include(' except ');
-      expect(sql).to.not.include('security_closure.source_submission_feature_id = p.submission_feature_id');
     });
 
     it('requires closure eligibility for both anchors and related evidence', () => {
@@ -1049,8 +1169,8 @@ describe('expression-evaluation', () => {
 
       const sql = buildExpressionTreeCountFeatureIdsSubquery('survey', expressionTree, null).toString();
 
-      expect(sql).to.include('submission_feature_security');
-      expect(sql).to.include('security_closure');
+      expect(sql).to.not.include('submission_feature_security');
+      expect(sql).to.include('"denied" as materialized (SELECT feature_ids FROM active_security_coverage)');
       expect(sql).to.include(
         '"count_direct_self" on "count_direct_self"."source_submission_feature_id" = "p"."submission_feature_id"'
       );

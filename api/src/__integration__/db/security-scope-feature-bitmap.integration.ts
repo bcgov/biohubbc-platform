@@ -28,6 +28,7 @@ import {
   createPolicyStatement,
   createTeam,
   createTeamPolicy,
+  recomputeSecurityCoverage,
   secureFeature
 } from '../helpers/test-rbac-helpers';
 import { createTestSubmission } from '../helpers/test-submission-helpers';
@@ -198,6 +199,9 @@ describe('Security scope feature bitmap (integration)', function () {
     await insertClosureRow(observationId, surveyId);
     await insertClosureRow(endedChildId, surveyId);
     await insertClosureRow(noSelfLoopChildId, surveyId);
+
+    // The closure was written after securing, so coverage is recomputed from it, as the closure job does.
+    await recomputeSecurityCoverage(connection, submissionId);
 
     return {
       submissionId,

@@ -32,7 +32,6 @@ import { SearchFeatureRepository } from '../../repositories/search-feature-repos
 import { SearchRepository } from '../../repositories/search-repository';
 import { PolicyService } from '../../services/access-policy/policy-service';
 import { SecurityScopeService } from '../../services/access-policy/security-scope-service';
-import { SubmissionFeatureClosureService } from '../../services/submission-feature-closure-service';
 import {
   addPropertyValue,
   createAssignedFeatureProperty,
@@ -40,6 +39,7 @@ import {
 } from '../helpers/test-feature-property-helpers';
 import {
   addTeamMember,
+  computeClosureAndSecurityCoverage,
   createPolicy,
   createPolicyStatement,
   createTeam,
@@ -126,9 +126,12 @@ describe('Security scope bitmap access (integration)', function () {
     return result.rows[0].submission_feature_id;
   }
 
-  /** Recompute the upload-scoped closure. Must run after seeding + securing and before the first read. */
+  /**
+   * Recompute the upload-scoped closure, then the security coverage from it, as the closure job does. Must run
+   * after seeding + securing and before the first read.
+   */
   async function rebuildClosure(uploadId: string): Promise<void> {
-    await new SubmissionFeatureClosureService(connection).computeClosureForUpload(uploadId);
+    await computeClosureAndSecurityCoverage(connection, uploadId);
   }
 
   let _userSeq = 0;
@@ -525,10 +528,18 @@ describe('Security scope bitmap access (integration)', function () {
     const ungrantedIds = allIds.slice(GRANTED, GRANTED + UNGRANTED);
     const unsecuredIds = allIds.slice(GRANTED + UNGRANTED);
 
+    // Secured in one assignment bitmap, which is what the access check reads. One statement, not a
+    // secureFeature call per feature: there are thousands. rebuildClosure computes its coverage.
     await connection.query(
-      `INSERT INTO submission_feature_security (submission_feature_id, security_rule_id, create_user)
-       SELECT unnest($1::INTEGER[]), 1, $2`,
-      [[...grantedIds, ...ungrantedIds], connection.systemUserId()]
+      `INSERT INTO submission_upload_security_assignment (
+         submission_upload_id,
+         security_rule_id,
+         assigned_feature_ids,
+         coverage_feature_ids,
+         record_effective_date
+       )
+       VALUES ($1::uuid, 1, rb_build($2::INTEGER[]), rb_build('{}'::INTEGER[]), now())`,
+      [uploadId, [...grantedIds, ...ungrantedIds]]
     );
     await rebuildClosure(uploadId);
     const expression = await seedMatchExpression(allIds);

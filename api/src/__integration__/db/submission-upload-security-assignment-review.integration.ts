@@ -1,9 +1,9 @@
 // Integration test for the security assignment bitmaps written by a security review.
 //
-// Adding a rule, removing a rule and resetting an upload each write `submission_feature_security` rows and,
-// in the same transaction, the rule's bitmap row in `submission_upload_security_assignment`. These tests
-// drive the review service against the real database and check after every call that the bitmaps and the
-// rows describe the same assignments, which only real SQL can show.
+// Adding a rule, removing a rule and resetting an upload each write the rule's bitmap rows in
+// `submission_upload_security_assignment`. These tests drive the review service against the real database and
+// check after every call which features each row holds, and that no feature is in two sources' rows of one
+// rule, which only real SQL can show.
 //
 // Every fixture and write is rolled back.
 //
@@ -22,7 +22,7 @@ import { SubmissionUploadReviewService } from '../../services/upload/submission-
 import { createTestUpload } from '../helpers/test-feature-property-helpers';
 import {
   getSecurityAssignmentBitmapRows,
-  getSecurityAssignmentParityMismatches,
+  getSecurityAssignmentSourceOverlaps,
   SecurityAssignmentBitmapRow
 } from '../helpers/test-security-assignment-helpers';
 import { createTestSubmission } from '../helpers/test-submission-helpers';
@@ -188,15 +188,15 @@ describe('Submission upload security assignment bitmaps in a review (integration
     );
   }
 
-  /** Assert the bitmaps equal the rows for both fixture uploads. */
-  async function expectParity(step: string): Promise<void> {
+  /** Assert no feature is in two sources' bitmaps of one rule, in either fixture upload. */
+  async function expectOneSourcePerRule(step: string): Promise<void> {
     expect(
-      await getSecurityAssignmentParityMismatches(connection, submissionUploadId),
-      `parity mismatches in the reviewed upload after ${step}`
+      await getSecurityAssignmentSourceOverlaps(connection, submissionUploadId),
+      `features in two sources of a rule in the reviewed upload after ${step}`
     ).to.eql([]);
     expect(
-      await getSecurityAssignmentParityMismatches(connection, otherUploadId),
-      `parity mismatches in the other upload after ${step}`
+      await getSecurityAssignmentSourceOverlaps(connection, otherUploadId),
+      `features in two sources of a rule in the other upload after ${step}`
     ).to.eql([]);
   }
 
@@ -251,7 +251,7 @@ describe('Submission upload security assignment bitmaps in a review (integration
 
       await addRule(reviewA, securityRuleId, [first, second, otherId, endedId]);
 
-      await expectParity('adding by explicit ids');
+      await expectOneSourcePerRule('adding by explicit ids');
       expect(await bitmapsByRuleAndReview()).to.eql({ 'rule1:A': [first, second] });
       expect(await idsInAnyBitmap([otherId, endedId]), 'ignored ids found in a bitmap').to.eql([]);
     });
@@ -262,7 +262,7 @@ describe('Submission upload security assignment bitmaps in a review (integration
 
       await addRule(reviewA, securityRuleId, [], expression);
 
-      await expectParity('adding by expression');
+      await expectOneSourcePerRule('adding by expression');
       expect(await bitmapsByRuleAndReview()).to.eql({ 'rule1:A': [second, third] });
       expect(await idsInAnyBitmap([otherId, endedId]), 'ignored ids found in a bitmap').to.eql([]);
     });
@@ -270,7 +270,7 @@ describe('Submission upload security assignment bitmaps in a review (integration
     it('AC2 neither ids nor expression: the review row holds every current feature of the upload', async () => {
       await addRule(reviewA, securityRuleId, []);
 
-      await expectParity('adding to the whole upload');
+      await expectOneSourcePerRule('adding to the whole upload');
       expect(await bitmapsByRuleAndReview()).to.eql({ 'rule1:A': featureIds });
       expect(await idsInAnyBitmap([otherId, endedId]), 'ignored ids found in a bitmap').to.eql([]);
     });
@@ -278,35 +278,35 @@ describe('Submission upload security assignment bitmaps in a review (integration
     it('AC2 repeat: the same call again leaves assigned_feature_ids and revision_count unchanged', async () => {
       const [first, second] = featureIds;
       await addRule(reviewA, securityRuleId, [first, second]);
-      await expectParity('the first call');
+      await expectOneSourcePerRule('the first call');
       const before = await getSecurityAssignmentBitmapRows(connection, submissionUploadId);
       expect(before.map((row) => row.feature_ids)).to.eql([[first, second]]);
 
       await addRule(reviewA, securityRuleId, [first, second]);
 
-      await expectParity('the repeated call');
+      await expectOneSourcePerRule('the repeated call');
       expect(await getSecurityAssignmentBitmapRows(connection, submissionUploadId)).to.eql(before);
     });
 
     it('AC2 other review: a feature with an active row from another review stays only in that review bitmap', async () => {
       const [first, second] = featureIds;
       await addRule(reviewB, securityRuleId, [first]);
-      await expectParity('the other review adding the rule');
+      await expectOneSourcePerRule('the other review adding the rule');
 
       await addRule(reviewA, securityRuleId, [first, second]);
 
-      await expectParity('adding over a feature the other review holds');
+      await expectOneSourcePerRule('adding over a feature the other review holds');
       expect(await bitmapsByRuleAndReview()).to.eql({ 'rule1:A': [second], 'rule1:B': [first] });
     });
 
     it('AC2 other review: no row is created for the review when every selected feature is held by another review', async () => {
       const [first] = featureIds;
       await addRule(reviewB, securityRuleId, [first]);
-      await expectParity('the other review adding the rule');
+      await expectOneSourcePerRule('the other review adding the rule');
 
       await addRule(reviewA, securityRuleId, [first]);
 
-      await expectParity('adding only a feature the other review holds');
+      await expectOneSourcePerRule('adding only a feature the other review holds');
       expect(await bitmapsByRuleAndReview()).to.eql({ 'rule1:B': [first] });
     });
 
@@ -317,7 +317,7 @@ describe('Submission upload security assignment bitmaps in a review (integration
 
       await addRule(reviewA, securityRuleId, []);
 
-      await expectParity('adding to the whole upload');
+      await expectOneSourcePerRule('adding to the whole upload');
       const rows = await getSecurityAssignmentBitmapRows(connection, submissionUploadId);
       expect(rows.map((row) => row.feature_ids)).to.eql([expected]);
       expect(rows.map((row) => row.is_run_optimised)).to.eql([true]);
@@ -328,11 +328,11 @@ describe('Submission upload security assignment bitmaps in a review (integration
     it('AC4 remove from some features: the ids are subtracted from the rule row and the rest stay', async () => {
       const [first, second, third] = featureIds;
       await addRule(reviewA, securityRuleId, [first, second, third]);
-      await expectParity('the add');
+      await expectOneSourcePerRule('the add');
 
       await removeRule(reviewA, securityRuleId, [first]);
 
-      await expectParity('removing the rule from one feature');
+      await expectOneSourcePerRule('removing the rule from one feature');
       expect(await bitmapsByRuleAndReview()).to.eql({ 'rule1:A': [second, third] });
       await expectNoEmptyBitmapRows('removing the rule from one feature');
     });
@@ -340,15 +340,15 @@ describe('Submission upload security assignment bitmaps in a review (integration
     it('AC4 remove a rule that is not assigned: no bitmap row changes', async () => {
       const [first, second] = featureIds;
       await addRule(reviewA, securityRuleId, [first]);
-      await expectParity('the add');
+      await expectOneSourcePerRule('the add');
       const before = await getSecurityAssignmentBitmapRows(connection, submissionUploadId);
       expect(before.map((row) => row.feature_ids)).to.eql([[first]]);
 
       // A rule no feature of the upload has, then the assigned rule on a feature that does not have it.
       await removeRule(reviewA, secondRuleId, []);
-      await expectParity('removing a rule the upload does not have');
+      await expectOneSourcePerRule('removing a rule the upload does not have');
       await removeRule(reviewA, securityRuleId, [second]);
-      await expectParity('removing the rule from a feature that does not have it');
+      await expectOneSourcePerRule('removing the rule from a feature that does not have it');
 
       expect(await getSecurityAssignmentBitmapRows(connection, submissionUploadId)).to.eql(before);
       await expectNoEmptyBitmapRows('the not-assigned removals');
@@ -358,11 +358,11 @@ describe('Submission upload security assignment bitmaps in a review (integration
       const [first, second] = featureIds;
       await addRule(reviewA, securityRuleId, [first]);
       await addRule(reviewA, secondRuleId, [second]);
-      await expectParity('the adds');
+      await expectOneSourcePerRule('the adds');
 
       await removeRule(reviewA, securityRuleId, [first]);
 
-      await expectParity('removing the last feature of the rule');
+      await expectOneSourcePerRule('removing the last feature of the rule');
       expect(await bitmapsByRuleAndReview()).to.eql({ 'rule2:A': [second] });
       await expectNoEmptyBitmapRows('removing the last feature of the rule');
     });
@@ -371,12 +371,12 @@ describe('Submission upload security assignment bitmaps in a review (integration
       const [first, second, third] = featureIds;
       await addRule(reviewB, securityRuleId, [first]);
       await addRule(reviewA, securityRuleId, [first, second, third]);
-      await expectParity('the adds');
+      await expectOneSourcePerRule('the adds');
       expect(await bitmapsByRuleAndReview()).to.eql({ 'rule1:A': [second, third], 'rule1:B': [first] });
 
       await removeRule(reviewA, securityRuleId, [first, second]);
 
-      await expectParity('removing across two sources');
+      await expectOneSourcePerRule('removing across two sources');
       expect(await bitmapsByRuleAndReview()).to.eql({ 'rule1:A': [third] });
       await expectNoEmptyBitmapRows('removing across two sources');
     });
@@ -387,7 +387,7 @@ describe('Submission upload security assignment bitmaps in a review (integration
       await addRule(reviewA, securityRuleId, [first, second]);
       await addRule(reviewA, secondRuleId, [second, third]);
       await addRule(reviewB, secondRuleId, [fourth]);
-      await expectParity('the adds');
+      await expectOneSourcePerRule('the adds');
       expect(await bitmapsByRuleAndReview()).to.eql({
         'rule1:A': [second],
         'rule1:B': [first],
@@ -401,13 +401,13 @@ describe('Submission upload security assignment bitmaps in a review (integration
         second
       ]);
 
-      await expectParity('resetting a selection');
+      await expectOneSourcePerRule('resetting a selection');
       expect(await bitmapsByRuleAndReview()).to.eql({ 'rule2:A': [third], 'rule2:B': [fourth] });
       await expectNoEmptyBitmapRows('resetting a selection');
 
       await service.deleteSubmissionUploadReviewSecurityAssignments(submissionId, submissionUploadId, reviewA);
 
-      await expectParity('resetting the whole upload');
+      await expectOneSourcePerRule('resetting the whole upload');
       expect(await getSecurityAssignmentBitmapRows(connection, submissionUploadId)).to.eql([]);
     });
   });

@@ -5,7 +5,6 @@ import {
 } from '../../constants/database-lock-keys';
 import { SecurityScopeService } from '../../services/access-policy/security-scope-service';
 import { SubmissionFeatureClosureService } from '../../services/submission-feature-closure-service';
-import { SubmissionFeatureSecurityService } from '../../services/submission-feature-security-service';
 import { SubmissionUploadService } from '../../services/upload/submission-upload-service';
 import { getLogger } from '../../utils/logger';
 import { withConnection } from '../with-connection';
@@ -41,7 +40,8 @@ export interface IComputeSubmissionFeatureClosureJobData {
  * applies its retry policy — the recompute is idempotent (it deletes the submission's prior closure
  * rows before reinserting), so a retry is safe.
  *
- * The same transaction then recomputes the security coverage of every assignment row of the submission.
+ * The closure rebuild then recomputes, in the same transaction, the security coverage of every assignment row of
+ * the submission ({@link SubmissionFeatureClosureService.computeClosureForSubmission} does both).
  * When it commits, the new closure and the coverage computed from it appear together, so a feature that
  * has just become available is already in the coverage of every rule it inherits. The order matters:
  * - Coverage comes after the closure because it is read from it.
@@ -82,19 +82,10 @@ export const computeSubmissionFeatureClosureJobHandler: PgBoss.WorkHandler<
             SUBMISSION_ACTIVE_STATE_LOCK_SEED
           ]);
 
+          // Rebuilds the closure and then recomputes the submission's security coverage from it; what waits on
+          // that recompute is described in SubmissionFeatureClosureService.computeClosureForSubmission.
           const submissionFeatureClosureService = new SubmissionFeatureClosureService(connection);
           const result = await submissionFeatureClosureService.computeClosureForSubmission(submissionId);
-
-          // Security coverage is computed from the closure, so bring it up to date before both are committed.
-          // This waits, with no limit, for every open change to the submission's security assignments. The longest is
-          // automatic screening. Until this job commits:
-          // - After an approval, everything published in the submission stays hidden, because its closure is missing.
-          // - Starting an upload for the submission is refused with a 409 after SUBMISSION_UPLOAD_LOCK_TIMEOUT, because it
-          //   needs the active-state lock held here. While it waits it holds the upload rows, so a decision on one waits too.
-          // - A review's rule change is refused with a 409 after SECURITY_COVERAGE_LOCK_TIMEOUT.
-          // The wait is accepted because without it, coverage could miss the rules those changes are adding.
-          const submissionFeatureSecurityService = new SubmissionFeatureSecurityService(connection);
-          await submissionFeatureSecurityService.recomputeSecurityCoverageForSubmission(submissionId);
 
           // Scope feature bitmap writers skip features without a closure self-loop, so they may have left
           // this submission out while closure was invalidated. Queue the bitmap refresh only after the

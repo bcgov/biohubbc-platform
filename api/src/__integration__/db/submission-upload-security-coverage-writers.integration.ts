@@ -19,6 +19,7 @@ import path from 'node:path';
 import sinon from 'sinon';
 import SQL from 'sql-template-strings';
 import { defaultPoolConfig, getAPIUserDBConnection, IDBConnection, initDBPool } from '../../database/db';
+import { ApiConflictError } from '../../errors/api-error';
 import { SubmissionUploadReviewScope, SubmissionUploadReviewStatus } from '../../models/submission-upload-review';
 import { SecurityScopeService } from '../../services/access-policy/security-scope-service';
 import { ExpressionTreeService } from '../../services/expression-tree-service';
@@ -36,13 +37,16 @@ import { getSecurityCoverageRows } from '../helpers/test-security-assignment-hel
 import { createTestSubmission } from '../helpers/test-submission-helpers';
 
 /**
- * Every method in api/src whose SQL writes security assignments (`submission_feature_security` or
- * `submission_upload_security_assignment`), as `<file>: <method>`.
+ * Every method in api/src whose SQL writes security assignments (`submission_upload_security_assignment`), as
+ * `<file>: <method>`. A write to the per-feature table (`submission_feature_security`) is found too: the same
+ * statements keep it in step with the bitmaps until SIMSBIOHUB-1269 removes it, and no other method may write it.
  *
- * A new entry is a new writer. Its caller must take the submission's coverage lock before the first assignment
- * write and recompute the coverage it changes, as the methods of `SubmissionFeatureSecurityService` do: a writer
- * without the lock can store coverage computed from a closure the closure job has since rebuilt, which leaves
- * secured features out. Give it a test here before listing it.
+ * A new entry is a new writer. Its caller must take the submission's coverage lock and then the upload's
+ * assignment lock before it first reads or writes assignments, and recompute the coverage it changes, as the
+ * methods of `SubmissionFeatureSecurityService` do. A writer without the coverage lock can store coverage
+ * computed from a closure the closure job has since rebuilt, which leaves secured features out; one without the
+ * assignment lock can write back a bitmap another writer has changed since it read it. Give it a test here before
+ * listing it.
  */
 const ASSIGNMENT_WRITER_METHODS = [
   'repositories/submission-feature-security-repository.ts: copySubmissionFeatureSecurityToSuccessors',
@@ -74,7 +78,8 @@ const ASSIGNMENT_WRITER_CALLS = [
   'services/submission-upload-security-service.ts: submissionFeatureSecurityService.insertScreenedSubmissionFeatureSecurity',
   'services/upload/submission-upload-review-security-service.ts: submissionFeatureSecurityService.deleteSubmissionFeatureSecurity',
   'services/upload/submission-upload-review-security-service.ts: submissionFeatureSecurityService.deleteSubmissionFeatureSecurityRules',
-  'services/upload/submission-upload-review-security-service.ts: submissionFeatureSecurityService.insertSubmissionFeatureSecurity'
+  'services/upload/submission-upload-review-security-service.ts: submissionFeatureSecurityService.insertSubmissionFeatureSecurity',
+  'services/upload/submission-upload-service.ts: submissionFeatureSecurityService.copySubmissionFeatureSecurityToSuccessors'
 ];
 
 /** Feature ids held by each assignment row, keyed `<upload>:<rule>` with the fixture's names for both. */
@@ -360,30 +365,61 @@ describe('Submission upload security coverage kept by the assignment writers (in
       );
     });
 
-    it('AC1 dates: coverage is unchanged when the row is future-dated or ended and a further add recomputes it', async () => {
+    it('AC1 dates: coverage is unchanged when the row is future-dated or ended and a further write recomputes it', async () => {
       await buildClosure();
       const expected = { 'early:rule1': ids(parentId, childId, grandchildId, lateChildId, replacementId) };
-      await addRule(ruleOneId, [parentId]);
+      await addRule(ruleOneId, [parentId, childId, grandchildId]);
       await expectCoverage(expected, 'the first add');
 
-      // Each further add assigns a feature that is already covered: the assigned set grows, the coverage does not.
+      // Each removal takes out a feature the parent still covers: the assigned set shrinks, the coverage does not.
       await connection.sql(SQL`
         UPDATE submission_upload_security_assignment
         SET record_effective_date = current_date + 30, record_end_date = NULL
         WHERE submission_upload_id = ${earlyUploadId}::uuid;
       `);
-      await addRule(ruleOneId, [childId]);
-      expect(await getAssignedIds()).to.eql(ids(parentId, childId));
-      await expectCoverage(expected, 'an add to the future-dated row');
+      await removeRule(ruleOneId, [childId]);
+      expect(await getAssignedIds()).to.eql(ids(parentId, grandchildId));
+      await expectCoverage(expected, 'a removal from the future-dated row');
 
       await connection.sql(SQL`
         UPDATE submission_upload_security_assignment
         SET record_effective_date = current_date - 10, record_end_date = current_date - 5
         WHERE submission_upload_id = ${earlyUploadId}::uuid;
       `);
-      await addRule(ruleOneId, [grandchildId]);
-      expect(await getAssignedIds()).to.eql(ids(parentId, childId, grandchildId));
-      await expectCoverage(expected, 'an add to the ended row');
+      await removeRule(ruleOneId, [grandchildId]);
+      expect(await getAssignedIds()).to.eql(ids(parentId));
+      await expectCoverage(expected, 'a removal from the ended row');
+    });
+
+    it('AC1 dates: an add to a future-dated or ended row of its own review is refused and leaves assigned and coverage as they were', async () => {
+      // A row has one date pair, so an add cannot join a row that is not open without changing what the row's
+      // dates mean for the features already in it (SIMSBIOHUB-1223 fix round 1).
+      await buildClosure();
+      const expected = { 'early:rule1': ids(parentId, childId, grandchildId, lateChildId, replacementId) };
+      await addRule(ruleOneId, [parentId]);
+
+      for (const [label, effective, end] of [
+        ['future-dated', 'current_date + 30', 'NULL'],
+        ['ended', 'current_date - 10', 'current_date - 5']
+      ]) {
+        await connection.query(
+          `UPDATE submission_upload_security_assignment
+           SET record_effective_date = ${effective}, record_end_date = ${end}
+           WHERE submission_upload_id = $1::uuid`,
+          [earlyUploadId]
+        );
+
+        let thrown: unknown;
+        try {
+          await addRule(ruleOneId, [childId]);
+        } catch (error) {
+          thrown = error;
+        }
+
+        expect(thrown, `an add to the ${label} row`).to.be.instanceOf(ApiConflictError);
+        expect(await getAssignedIds(), `assigned after the refused add to the ${label} row`).to.eql(ids(parentId));
+        await expectCoverage(expected, `the refused add to the ${label} row`);
+      }
     });
 
     it('AC1 storage: coverage is stored run-optimised', async () => {
@@ -546,7 +582,8 @@ describe('Submission upload security coverage kept by the assignment writers (in
         run: () =>
           new SubmissionFeatureSecurityService(connection).copySubmissionFeatureSecurityToSuccessors(
             submissionId,
-            successorUploadId
+            successorUploadId,
+            'baseline'
           ),
         expected: () => ({ ...startingCoverage(), 'successor:rule1': [], 'successor:rule2': [] })
       }

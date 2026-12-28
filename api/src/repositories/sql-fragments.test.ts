@@ -2,6 +2,7 @@ import { expect } from 'chai';
 import { describe, it } from 'mocha';
 import { getKnex } from '../database/db';
 import {
+  buildActiveSecurityCoverageQuery,
   buildCallerGrantsQuery,
   buildSecurityFilter,
   buildSubmissionFeatureTerminalSubquery,
@@ -9,6 +10,7 @@ import {
   featureReferencePropertyValueJson,
   isAccessibleToUser,
   isEffectivelySecured,
+  isSecurityAssignmentActive,
   isSubmissionFeatureCurrent,
   isSubmissionFeatureNotWithdrawn,
   isSubmissionFeaturePublished,
@@ -66,40 +68,62 @@ describe('sql-fragments', () => {
     });
   });
 
-  describe('isEffectivelySecured', () => {
-    it('reads the precomputed closure ancestry instead of a recursive parent walk', () => {
-      // Verifies: the closure-based fragment probes submission_feature_closure on the
-      // ancestry subset (is_ancestor = true), joins security on the target id, and gates
-      // on the effective date — without any recursive CTE.
+  describe('buildActiveSecurityCoverageQuery', () => {
+    const knex = getKnex();
 
-      // Step 1: Build the fragment for a feature id expression and lowercase for token matching
+    it('reads the union of coverage over the active assignment rows', () => {
+      const { sql, bindings } = buildActiveSecurityCoverageQuery(knex).toSQL();
+
+      expect(sql.trim().replace(/\s+/g, ' ')).to.equal(
+        'SELECT rb_or_agg(active_coverage.coverage_feature_ids) AS feature_ids FROM submission_upload_security_assignment active_coverage WHERE (active_coverage.record_effective_date <= now() AND (active_coverage.record_end_date IS NULL OR now() < active_coverage.record_end_date))'
+      );
+      expect(bindings).to.eql([]);
+    });
+  });
+
+  describe('isSecurityAssignmentActive', () => {
+    it('requires the effective date to have arrived and any end date not to have', () => {
+      expect(isSecurityAssignmentActive('assignment')).to.equal(
+        '(assignment.record_effective_date <= now() AND (assignment.record_end_date IS NULL OR now() < assignment.record_end_date))'
+      );
+    });
+  });
+
+  describe('isEffectivelySecured', () => {
+    it('tests the feature id against the active_security_coverage CTE', () => {
+      const sql = isEffectivelySecured('wf.submission_feature_id');
+
+      expect(sql).to.include(
+        'COALESCE(rb_contains((SELECT feature_ids FROM active_security_coverage), wf.submission_feature_id), false)'
+      );
+    });
+
+    it('reaches coverage only through the CTE, so a query that does not declare it cannot run', () => {
       const sql = isEffectivelySecured('wf.submission_feature_id').toLowerCase();
 
-      // Step 2: Verify it reads the closure ancestry (source side keyed to the candidate feature)
-      expect(sql).to.include('submission_feature_closure');
-      expect(sql).to.include('is_ancestor');
-      expect(sql).to.include('c.source_submission_feature_id =');
+      // The assignment table is not named here: the only source of coverage is the CTE the query must declare, and
+      // the only table read is the closure, for the self-loop probe.
+      expect(sql).to.not.include('coverage_feature_ids');
+      expect(sql).to.not.include('submission_upload_security_assignment');
+      expect(sql).to.not.include('submission_feature_security');
+      expect(sql.match(/\bfrom\s+[a-z_]+/g)).to.eql([
+        'from active_security_coverage',
+        'from submission_feature_closure'
+      ]);
+    });
 
-      // Step 3: Verify the security join is on the closure target id and its own lifecycle is enforcing
-      expect(sql).to.include('sfs.submission_feature_id = c.target_submission_feature_id');
-      expect(sql).to.include('sfs.record_effective_date <= now()');
-      expect(sql).to.include('(sfs.record_end_date is null or now() < sfs.record_end_date)');
-      expect(sql).to.not.include('submission_feature sf_sec');
-      expect(sql).to.not.include('sf_sec.record_effective_date');
-      expect(sql).to.not.include('sf_sec.record_end_date');
+    it('treats a feature without its closure self-loop as secured', () => {
+      const sql = isEffectivelySecured('wf.submission_feature_id');
 
-      // Step 4: Verify it does NOT fall back to the recursive parent walk
-      expect(sql).to.not.include('with recursive');
-      expect(sql).to.not.include('ancestor_chain');
+      expect(sql).to.match(/OR NOT EXISTS \(\s*SELECT 1\s+FROM submission_feature_closure c/);
+      expect(sql).to.include('c.source_submission_feature_id = wf.submission_feature_id');
+      expect(sql).to.include('c.target_submission_feature_id = wf.submission_feature_id');
+      expect(sql).to.not.include('is_ancestor');
     });
 
     it('contains zero bound placeholders', () => {
-      // Verifies: the closure fragment is fully self-contained SQL with no `?` to bind
-
-      // Step 1: Build the fragment
       const sql = isEffectivelySecured('wf.submission_feature_id');
 
-      // Step 2: Count `?` placeholders — must be none
       expect(sql.match(/\?/g) || []).to.have.lengthOf(0);
     });
   });
@@ -187,6 +211,15 @@ describe('sql-fragments', () => {
       expect(sql).to.match(/^NOT \(/);
       expect(sql).to.not.include('caller_grants');
       expect(bindings).to.eql([]);
+    });
+
+    it('reads active_security_coverage for an anonymous and for a signed-in caller', () => {
+      for (const systemUserId of [null, 42]) {
+        const { sql } = buildSecurityFilter(knex, systemUserId, 'sf.submission_feature_id')!.toSQL();
+
+        expect(sql).to.include('(SELECT feature_ids FROM active_security_coverage), sf.submission_feature_id)');
+        expect(sql).to.not.include('submission_feature_security');
+      }
     });
 
     it('reads caller_grants for a signed-in caller and binds nothing itself', () => {

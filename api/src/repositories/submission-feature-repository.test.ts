@@ -2,7 +2,7 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import { getMockDBConnection, mockQueryResult } from '../__mocks__/db';
 import { ApiExecuteSQLError } from '../errors/api-error';
-import { isSubmissionFeatureCurrent, isSubmissionFeaturePublished } from './sql-fragments';
+import { isSecurityAssignmentActive, isSubmissionFeatureCurrent, isSubmissionFeaturePublished } from './sql-fragments';
 import { SubmissionFeatureRepository } from './submission-feature-repository';
 
 describe('SubmissionFeatureRepository feature lookup', () => {
@@ -25,7 +25,14 @@ describe('SubmissionFeatureRepository feature lookup', () => {
     expect(statement.text).not.to.include('sf.record_effective_date');
     expect(statement.text).to.include('terminal.terminal_submission_feature_id');
     expect(statement.text).to.include('parent.submission_upload_id = sf.submission_upload_id');
-    expect(statement.text).to.include('sfs.record_effective_date <= now()');
+    // Reasons come from the active assignment rows of the upload that name a feature on the upload-local walk, under
+    // rules and categories that are not ended.
+    expect(statement.text).to.include('assignment.submission_upload_id = ancestry.submission_upload_id');
+    expect(statement.text).to.include(isSecurityAssignmentActive('assignment'));
+    expect(statement.text).to.include('rb_contains(assignment.assigned_feature_ids, ancestry.submission_feature_id)');
+    expect(statement.text).to.include('sr.record_end_date IS NULL');
+    expect(statement.text).to.include('sc.record_end_date IS NULL');
+    expect(statement.text).to.not.include('submission_feature_security');
     expect(statement.values).to.eql([12, 16, '11111111-1111-4111-8111-111111111111']);
   });
 
@@ -129,10 +136,13 @@ describe('SubmissionFeatureRepository feature lookup', () => {
     expect(text).to.include('WITH RECURSIVE historical_ancestry');
     expect(text).to.include(`NOT COALESCE((${isSubmissionFeatureCurrent('sf')}), false)`);
     expect(text).to.include('parent.parent_submission_feature_id');
-    expect(text).to.not.include('sf.record_end_date <= sfs.record_end_date');
-    expect(text).to.not.include('sfs.record_effective_date <= sf.record_end_date');
-    expect(text).to.include('sfs.record_effective_date <= now()');
-    expect(text).to.include('(sfs.record_end_date IS NULL OR now() < sfs.record_end_date)');
+    // A feature on the historical walk is looked up in the active assignment rows of its own upload.
+    expect(text).to.include('assignment.submission_upload_id = ancestry.submission_upload_id');
+    expect(text).to.include('rb_contains(assignment.assigned_feature_ids, ancestry.submission_feature_id)');
+    expect(text).to.not.include('sf.record_end_date <= assignment.record_end_date');
+    expect(text).to.not.include('assignment.record_effective_date <= sf.record_end_date');
+    expect(text).to.include(isSecurityAssignmentActive('assignment'));
+    expect(text).to.not.include('submission_feature_security');
     expect(text).to.not.include('submission_feature sf_sec');
     expect(text).to.not.match(/\bsf\.data\b/);
   });
@@ -190,6 +200,48 @@ describe('SubmissionFeatureRepository.getSubmissionFeatureBySubmissionId', () =>
     const { text } = sql.firstCall.args[0];
     expect(text).not.to.include('LEFT JOIN LATERAL');
     expect(text).to.include(`AND ${isSubmissionFeaturePublished('sf')};`);
+  });
+
+  it('declares the active security coverage that the secured flag of a current feature reads', async () => {
+    for (const read of [
+      (repository: SubmissionFeatureRepository) => repository.getSubmissionFeatureById(20),
+      (repository: SubmissionFeatureRepository) => repository.getSubmissionFeatureBySubmissionId(7, 20)
+    ]) {
+      const sql = sinon.stub().resolves(mockQueryResult([row], 1));
+
+      await read(new SubmissionFeatureRepository(getMockDBConnection({ sql })));
+
+      const { text } = sql.firstCall.args[0];
+      expect(text).to.match(
+        /^\s*WITH active_security_coverage AS MATERIALIZED \(\s*SELECT rb_or_agg\(active_coverage\.coverage_feature_ids\) AS feature_ids\s+FROM submission_upload_security_assignment active_coverage\s+WHERE \(active_coverage\.record_effective_date <= now\(\) AND \(active_coverage\.record_end_date IS NULL OR now\(\) < active_coverage\.record_end_date\)\)\s*\)\s*SELECT/
+      );
+      expect(text).to.include(
+        'rb_contains((SELECT feature_ids FROM active_security_coverage), terminal.terminal_submission_feature_id)'
+      );
+    }
+  });
+
+  it('reads the security reasons of a current feature from the coverage of its submission, not the security rows', async () => {
+    for (const read of [
+      (repository: SubmissionFeatureRepository) => repository.getSubmissionFeatureById(20),
+      (repository: SubmissionFeatureRepository) => repository.getSubmissionFeatureBySubmissionId(7, 20)
+    ]) {
+      const sql = sinon.stub().resolves(mockQueryResult([row], 1));
+
+      await read(new SubmissionFeatureRepository(getMockDBConnection({ sql })));
+
+      const { text } = sql.firstCall.args[0];
+      const currentReasons = text.slice(text.indexOf('END AS secured'), text.indexOf('END AS security_reasons'));
+      expect(currentReasons).to.include('reason_upload.submission_id = sf.submission_id');
+      expect(currentReasons).to.include(
+        'rb_contains(reason_assignment.coverage_feature_ids, terminal.terminal_submission_feature_id)'
+      );
+      expect(currentReasons).to.include(
+        '(reason_assignment.record_effective_date <= now() AND (reason_assignment.record_end_date IS NULL OR now() < reason_assignment.record_end_date))'
+      );
+      expect(currentReasons).to.not.include('submission_feature_security');
+      expect(currentReasons).to.not.include('submission_feature_closure');
+    }
   });
 });
 

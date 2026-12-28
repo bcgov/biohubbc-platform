@@ -12,6 +12,7 @@ import {
   createBlueprintFeatureTypeProperty,
   insertSubmissionFeaturePropertyFeature
 } from '../helpers/test-feature-property-helpers';
+import { secureFeature } from '../helpers/test-rbac-helpers';
 import { createTestFeature } from '../helpers/test-submission-helpers';
 
 /**
@@ -134,11 +135,7 @@ describe('Submission team feature access (integration)', function () {
     const unreviewed = await createFeature('animal');
 
     // Secured and without a policy grant: neither may hide a type from the team's lists.
-    await connection.sql(SQL`
-      INSERT INTO submission_feature_security (submission_feature_id, security_rule_id, record_effective_date)
-      SELECT ${observation.submissionFeatureId}, security_rule_id, now()
-      FROM security_rule WHERE record_end_date IS NULL LIMIT 1;
-    `);
+    await secureFeature(connection, observation.submissionFeatureId);
     await connection.sql(SQL`DELETE FROM team_security_scope WHERE team_id = ${teamId};`);
     await connection.sql(SQL`
       UPDATE submission_feature
@@ -227,11 +224,7 @@ describe('Submission team feature access (integration)', function () {
 
   it("keeps listing secured features after the team's policy grant is revoked", async () => {
     const current = await createFeature();
-    await connection.sql(SQL`
-      INSERT INTO submission_feature_security (submission_feature_id, security_rule_id, record_effective_date)
-      SELECT ${current.submissionFeatureId}, security_rule_id, now()
-      FROM security_rule WHERE record_end_date IS NULL LIMIT 1;
-    `);
+    await secureFeature(connection, current.submissionFeatureId);
     await connection.sql(SQL`DELETE FROM team_security_scope WHERE team_id = ${teamId};`);
 
     const repository = new SubmissionFeatureRepository(connection);
@@ -363,10 +356,7 @@ describe('Submission team feature access (integration)', function () {
     const rule = await connection.sql(SQL`
       SELECT security_rule_id, name FROM security_rule WHERE record_end_date IS NULL LIMIT 1;
     `);
-    await connection.sql(SQL`
-      INSERT INTO submission_feature_security (submission_feature_id, security_rule_id, record_effective_date)
-      VALUES (${parent.submissionFeatureId}, ${rule.rows[0].security_rule_id}, now());
-    `);
+    await secureFeature(connection, parent.submissionFeatureId, { securityRuleId: rule.rows[0].security_rule_id });
 
     const repository = new SubmissionFeatureRepository(connection);
 

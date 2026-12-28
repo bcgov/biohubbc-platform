@@ -1,11 +1,10 @@
 // Integration test for the locks that keep stored coverage right when security assignments change at the same time
 // as each other, as the closure job, or as reconciliation.
 //
-// - Two writers: a recompute also covers the rule's rows from other reviews, which its writer did not change.
-//   When their stored coverage is out of date, as it is between an approval deleting the closure and the
-//   rebuild, both writers want to update both rows while each holds one of them. Each waits for the other, so
-//   the database fails one, which is refused with a 409. The other commits, and every row must end up with
-//   fresh coverage.
+// - Two writers of one upload: a recompute also covers the rule's rows from other reviews, which its writer did
+//   not change. Without a lock of their own, both writers would want to update both rows while each held one of
+//   them. The upload's assignment lock makes the second wait for the first, so both commit and every row ends up
+//   with fresh coverage. Writers of different uploads of one submission do not wait for each other.
 // - A writer and the closure job: each computes coverage from what the other writes, so whichever gets the
 //   submission's coverage lock second must see the other's work. A request does not wait for it for long.
 // - A writer, the closure job and reconciliation together must not deadlock.
@@ -26,6 +25,8 @@ import PgBoss from 'pg-boss';
 import sinon from 'sinon';
 import SQL from 'sql-template-strings';
 import {
+  SECURITY_ASSIGNMENT_UPLOAD_LOCK_PREFIX,
+  SECURITY_ASSIGNMENT_UPLOAD_LOCK_SEED,
   SECURITY_COVERAGE_LOCK_PREFIX,
   SECURITY_COVERAGE_LOCK_SEED,
   SUBMISSION_ACTIVE_STATE_LOCK_PREFIX,
@@ -210,6 +211,7 @@ describe('Submission upload security coverage locks (integration)', function () 
           SELECT submission_upload_id FROM submission_upload WHERE submission_id = ${submissionId}
         );
       `);
+      // The writers still write the per-feature rows beside the bitmaps.
       await cleanupConnection.sql(SQL`
         DELETE FROM submission_feature_security
         WHERE submission_feature_id IN (
@@ -272,42 +274,11 @@ describe('Submission upload security coverage locks (integration)', function () 
         }
       );
       await connection.sql(SQL`
-        UPDATE submission_feature_security
-        SET security_rule_id = ${securityRuleId}, submission_upload_review_id = ${review.submission_upload_review_id}::uuid
-        WHERE submission_feature_id = ANY(${assignment.featureIds}::integer[]);
-      `);
-      await connection.sql(SQL`
         UPDATE submission_upload_security_assignment
         SET security_rule_id = ${securityRuleId}, submission_upload_review_id = ${review.submission_upload_review_id}::uuid
         WHERE submission_upload_id = ${submissionUploadId}::uuid AND security_rule_id = ${assignment.securityRuleId};
       `);
     });
-  }
-
-  /**
-   * Hold every coverage recompute until the given number of writers have reached theirs, so each of them holds
-   * the rows it wrote before any of them recomputes.
-   *
-   * @param {number} writerCount Writers to wait for.
-   */
-  function holdRecomputesUntilAllWritersArrive(writerCount: number): void {
-    const updateSecurityCoverage = SubmissionFeatureSecurityRepository.prototype.updateSecurityCoverage;
-    let arrived = 0;
-    let release: () => void;
-    const allArrived = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-
-    sinon
-      .stub(SubmissionFeatureSecurityRepository.prototype, 'updateSecurityCoverage')
-      .callsFake(async function (this: SubmissionFeatureSecurityRepository, ...args) {
-        arrived += 1;
-        if (arrived === writerCount) {
-          release();
-        }
-        await allArrived;
-        return updateSecurityCoverage.apply(this, args);
-      });
   }
 
   /**
@@ -425,17 +396,21 @@ describe('Submission upload security coverage locks (integration)', function () 
 
   /**
    * Wait until the given number of sessions hold, and the given number wait for, one of the submission's advisory
-   * locks. `pg_locks` is read live, so one open transaction sees the others progress.
+   * locks, or one keyed by something else when `key` is given. `pg_locks` is read live, so one open transaction
+   * sees the others progress.
    *
-   * @param {{ prefix: string; seed: number }} lock The lock's key prefix and hash seed.
+   * @param {{ prefix: string; seed: number; key?: string }} lock The lock's key prefix and hash seed, and what
+   *   it is keyed by when that is not the submission.
    * @param {{ granted: number; waiting: number }} expected Sessions holding and waiting for the lock.
    * @returns {Promise<void>} Resolves once the lock reaches the expected state.
    * @throws {Error} When it does not within four seconds, which is less than a request waits for the lock.
    */
   async function waitForLock(
-    lock: { prefix: string; seed: number },
+    lock: { prefix: string; seed: number; key?: string },
     expected: { granted: number; waiting: number }
   ): Promise<void> {
+    const key = lock.key ?? String(submissionId);
+
     await withConnection(async (monitor) => {
       const deadline = Date.now() + 4000;
       let last: unknown;
@@ -449,7 +424,7 @@ describe('Submission upload security coverage locks (integration)', function () 
           WHERE locktype = 'advisory'
             AND objsubid = 1
             AND ((classid::bigint << 32) | objid::bigint)
-              = hashtextextended(${lock.prefix} || ':' || ${submissionId}::text, ${lock.seed});
+              = hashtextextended(${lock.prefix} || ':' || ${key}::text, ${lock.seed});
         `);
         const { granted, waiting } = response.rows[0];
 
@@ -481,7 +456,7 @@ describe('Submission upload security coverage locks (integration)', function () 
     );
   }
 
-  it('of two resets of features under one rule from different reviews, one commits and one is refused with a 409, and every row has fresh coverage', async () => {
+  it('two resets of features under one rule from different reviews both commit, and every row has fresh coverage', async () => {
     const [first, second] = assignments;
     const rule = first.securityRuleId;
     await moveAssignmentToAnotherReview(second, rule);
@@ -489,10 +464,10 @@ describe('Submission upload security coverage locks (integration)', function () 
       { rule, stored: first.featureIds, fresh: [] },
       { rule, stored: second.featureIds, fresh: [] }
     ]);
-    holdRecomputesUntilAllWritersArrive(2);
 
     // Each reset changes its own review's row, then recomputes both rows of the rule. It leaves its row one
-    // feature, so both rows remain. Each waits for the row the other changed, so the database fails one of them.
+    // feature, so both rows remain. The upload's assignment lock lets one in at a time, so neither waits for a
+    // row the other changed.
     const results = await Promise.allSettled([
       resetAndCommit([first.featureIds[0]]),
       resetAndCommit([second.featureIds[0]])
@@ -501,7 +476,7 @@ describe('Submission upload security coverage locks (integration)', function () 
     expect(
       results.map((result) => (result.status === 'rejected' ? String(result.reason) : 'committed')).sort(),
       'outcome of each reset'
-    ).to.eql(['Conflict: Another change to the same data is in progress. Try again in a moment.', 'committed']);
+    ).to.eql(['committed', 'committed']);
     expect(await readCommittedCoverage(), 'coverage after both resets').to.eql([
       { rule, stored: [], fresh: [] },
       { rule, stored: [], fresh: [] }
@@ -602,36 +577,84 @@ describe('Submission upload security coverage locks (integration)', function () 
     // It waited for the lock, and stopped at the timeout: the holder has still not committed.
     expect(waitedMs).to.be.within(4000, 10000);
     expect(await readCommittedCoverage(), 'assignment rows').to.eql(before);
-    const perFeatureRows = await withConnection((connection) =>
-      connection.sql(SQL`
-        SELECT 1
-        FROM submission_feature_security
-        WHERE security_rule_id = ${unassignedRuleId}
-          AND submission_feature_id = ANY(${assignments[0].featureIds}::integer[]);
-      `)
-    );
-    expect(perFeatureRows.rows, 'per-feature rows of the refused rule').to.eql([]);
   });
 
-  it('an add commits while another add on the submission is still open', async () => {
+  it('while an add is still open, an add on another upload of the submission commits and one on the same upload waits for it', async () => {
     const [first, second] = assignments;
     const firstMayCommit = createGate();
+    // A second upload of the submission, with one feature and a security review of its own.
+    const other = await withConnection(async (connection) => {
+      const uploadId = await createTestUpload(connection, Number(submissionId));
+      const feature = await connection.sql(SQL`
+        INSERT INTO submission_feature (submission_id, submission_upload_id, feature_type_id, data, data_byte_size, record_effective_date)
+        VALUES (
+          ${submissionId},
+          ${uploadId}::uuid,
+          (SELECT feature_type_id FROM feature_type WHERE name = 'survey' AND record_end_date IS NULL),
+          '{}'::jsonb,
+          2,
+          now()
+        )
+        RETURNING submission_feature_id;
+      `);
+      const review = await new SubmissionUploadReviewService(connection).insertSubmissionUploadReview(
+        Number(submissionId),
+        {
+          submission_upload_id: uploadId,
+          name: 'Concurrent coverage review of another upload',
+          description: null,
+          scope: SubmissionUploadReviewScope.SECURITY,
+          status: SubmissionUploadReviewStatus.IN_PROGRESS,
+          requested_by: null
+        }
+      );
+      return {
+        uploadId,
+        featureId: feature.rows[0].submission_feature_id as number,
+        reviewId: review.submission_upload_review_id
+      };
+    });
+    const assignmentLock = {
+      prefix: SECURITY_ASSIGNMENT_UPLOAD_LOCK_PREFIX,
+      seed: SECURITY_ASSIGNMENT_UPLOAD_LOCK_SEED,
+      key: submissionUploadId
+    };
 
     const openAdd = startAdd(unassignedRuleId, [first.featureIds[0]], firstMayCommit.opened);
     await waitForLock(coverageLock, { granted: 1, waiting: 0 });
-    // Another rule, so the adds share no assignment row and could only meet on the lock.
-    await startAdd(second.securityRuleId, [first.featureIds[1]]);
+    await waitForLock(assignmentLock, { granted: 1, waiting: 0 });
 
-    // The first add still holds the lock, so the second did not wait for it.
+    // Another upload: the adds share the coverage lock and could only meet on it or on the other's upload lock.
+    await start(() =>
+      withConnection(async (connection) => {
+        await new SubmissionUploadReviewSecurityService(connection).insertSubmissionUploadReviewSecurityRuleAssignments(
+          Number(submissionId),
+          other.uploadId,
+          other.reviewId,
+          unassignedRuleId,
+          [other.featureId]
+        );
+      })
+    );
+    // The first add still holds both locks, so the add on the other upload did not wait for it.
     await waitForLock(coverageLock, { granted: 1, waiting: 0 });
+
+    // The same upload, another rule: the adds share no assignment row, and the second still waits its turn.
+    const sameUploadAdd = startAdd(second.securityRuleId, [first.featureIds[1]]);
+    await waitForLock(assignmentLock, { granted: 1, waiting: 1 });
     firstMayCommit.open();
-    await openAdd;
+    await Promise.all([openAdd, sameUploadAdd]);
+
     const rows = await withConnection((connection) => getSecurityAssignmentBitmapRows(connection, submissionUploadId));
     expect(Object.fromEntries(rows.map((row) => [row.security_rule_id, row.feature_ids]))).to.eql({
       [first.securityRuleId]: first.featureIds,
       [second.securityRuleId]: [first.featureIds[1], ...second.featureIds],
       [unassignedRuleId]: [first.featureIds[0]]
     });
+    const otherRows = await withConnection((connection) => getSecurityAssignmentBitmapRows(connection, other.uploadId));
+    expect(otherRows.map((row) => [row.security_rule_id, row.feature_ids])).to.eql([
+      [unassignedRuleId, [other.featureId]]
+    ]);
   });
 
   it('an add does not deadlock with reconciliation of the next upload and a closure job queued between them', async () => {
@@ -667,7 +690,8 @@ describe('Submission upload security coverage locks (integration)', function () 
         await new SubmissionUploadReconciliationService(connection).reconcileSubmissionFeatures(nextUploadId);
         await new SubmissionFeatureSecurityService(connection).copySubmissionFeatureSecurityToSuccessors(
           Number(submissionId),
-          nextUploadId
+          nextUploadId,
+          'baseline'
         );
       })
     );

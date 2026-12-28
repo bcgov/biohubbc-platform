@@ -89,8 +89,12 @@ export class SecurityRuleRepository extends BaseRepository {
   }
 
   /**
-   * Get paginated security rules with a count of associated active submission features.
-   * Only active (non-soft-deleted) applications are counted.
+   * Get paginated security rules with a count of the features each is assigned to.
+   *
+   * The count is the number of features named by the rule's assignment rows that have no end date, future-dated rows
+   * included, whatever the features' lifecycle: features assigned the rule themselves, not features that inherit it.
+   * A feature is in one row per rule (the assignment writers keep it in one source), so the cardinalities add up
+   * without counting a feature twice.
    *
    * @param {SecurityRuleFilters} [filters] Optional name search and security category to limit the rules to.
    * @param {ApiPaginationOptions} [pagination]
@@ -111,14 +115,14 @@ export class SecurityRuleRepository extends BaseRepository {
         'sr.name',
         'sr.description',
         'sr.is_active',
-        knex.raw('COUNT(sfs.submission_feature_security_id)::integer AS feature_count')
+        knex.raw('COALESCE(SUM(rb_cardinality(assignment.assigned_feature_ids)), 0)::integer AS feature_count')
       )
       .from('security_rule as sr')
       .innerJoin('security_category as sc', function () {
         this.on('sr.security_category_id', '=', 'sc.security_category_id').andOnNull('sc.record_end_date');
       })
-      .leftJoin('submission_feature_security as sfs', function () {
-        this.on('sfs.security_rule_id', '=', 'sr.security_rule_id').andOnNull('sfs.record_end_date');
+      .leftJoin('submission_upload_security_assignment as assignment', function () {
+        this.on('assignment.security_rule_id', '=', 'sr.security_rule_id').andOnNull('assignment.record_end_date');
       })
       .whereNull('sr.record_end_date')
       .groupBy(
@@ -308,8 +312,8 @@ export class SecurityRuleRepository extends BaseRepository {
   }
 
   /**
-   * Count how many current (non-soft-deleted) `submission_feature_security`
-   * records reference the given rule.
+   * Count the features the given rule is assigned to: the features named by the rule's assignment rows that have no
+   * end date. A future-dated assignment, one on an unpublished upload and one on a superseded feature all count.
    *
    * Used by the rule-delete guard to prevent deleting rules that are still applied to features.
    * @param {number} securityRuleId
@@ -320,8 +324,8 @@ export class SecurityRuleRepository extends BaseRepository {
   async getActiveAppliedFeatureCount(securityRuleId: number): Promise<number> {
     const knex = getKnex();
     const query = knex
-      .select(knex.raw('count(*)::integer as count'))
-      .from('submission_feature_security')
+      .select(knex.raw('COALESCE(SUM(rb_cardinality(assigned_feature_ids)), 0)::integer as count'))
+      .from('submission_upload_security_assignment')
       .where('security_rule_id', securityRuleId)
       .whereNull('record_end_date');
 

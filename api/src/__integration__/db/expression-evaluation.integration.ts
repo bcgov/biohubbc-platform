@@ -41,6 +41,7 @@ import { expect } from 'chai';
 import { randomUUID } from 'node:crypto';
 import SQL from 'sql-template-strings';
 import { defaultPoolConfig, getAPIUserDBConnection, getKnex, IDBConnection, initDBPool } from '../../database/db';
+import { ApiExecuteSQLError } from '../../errors/api-error';
 import { NormalizedExpressionTree, NormalizedExpressionTreePredicate } from '../../models/expression-tree-internal';
 import { FEATURE_PROPERTY_TYPE } from '../../models/feature-property';
 import {
@@ -49,11 +50,13 @@ import {
   buildExpressionTreeFeatureIdsSubquery
 } from '../../repositories/expression-evaluation';
 import { applyTaxonExpressionOperator } from '../../repositories/expression-predicate-sql';
+import { buildActiveSecurityCoverageQuery } from '../../repositories/sql-fragments';
 import { TaxonomyRepository } from '../../repositories/taxonomy-repository';
 import { BlueprintVersionService } from '../../services/blueprint-version-service';
 import { SubmissionFeatureClosureService } from '../../services/submission-feature-closure-service';
 import { optimizeExpression } from '../../utils/expression-optimization';
 import { createBlueprintFeatureTypeProperty, createTestUpload } from '../helpers/test-feature-property-helpers';
+import { computeClosureAndSecurityCoverage, secureFeature } from '../helpers/test-rbac-helpers';
 import {
   createTestFeature,
   createTestSubmission,
@@ -368,15 +371,6 @@ describe('expression-evaluation (integration)', function () {
     `);
   }
 
-  /** Apply security rule 1 to a feature so anonymous callers (and ungranted users) cannot read it. */
-  async function secureFeature(submissionFeatureId: number): Promise<void> {
-    const systemUserId = connection.systemUserId();
-    await connection.sql(SQL`
-      INSERT INTO submission_feature_security (submission_feature_id, security_rule_id, create_user)
-      VALUES (${submissionFeatureId}, 1, ${systemUserId});
-    `);
-  }
-
   /**
    * Grant the current API user read access to a SECURED feature and its closure descendants by standing up
    * the chain the security filter reads: a security_scope whose feature bitmap holds the feature and its
@@ -568,6 +562,40 @@ describe('expression-evaluation (integration)', function () {
       expect(ids.has(decoy)).to.equal(false);
     });
 
+    it('fails, and returns nothing, when it is told the enclosing statement declares active coverage and none does', async () => {
+      // The search page declares active_security_coverage once and has this subquery read it ('enclosing'). The
+      // filter still reads the CTE, so a caller that passes 'enclosing' without declaring it gets an error, never
+      // an unfiltered result.
+      const submissionId = await createTestSubmission(connection);
+      const feature = await createTestFeature(connection, submissionId, 'sample_site', { name: 'A' });
+      await rebuildClosureForSubmission(submissionId);
+      const userId = connection.systemUserId();
+
+      // Declared by the enclosing statement: the same ids as when the subquery declares it itself.
+      const knex = getKnex();
+      const enclosed = knex
+        .queryBuilder()
+        .withMaterialized('active_security_coverage', buildActiveSecurityCoverageQuery(knex))
+        .select('ids.submission_feature_id')
+        .from(buildBroadFeatureTypeSubquery('sample_site', userId, undefined, 'enclosing').as('ids'));
+      const enclosedIds = new Set((await connection.knex(enclosed)).rows.map((row) => row.submission_feature_id));
+      expect(enclosedIds.has(feature)).to.equal(true);
+      expect(enclosedIds).to.deep.equal(await runSubquery(buildBroadFeatureTypeSubquery('sample_site', userId)));
+
+      // Declared by no one: the statement is refused.
+      let thrown: unknown;
+      try {
+        await runSubquery(buildBroadFeatureTypeSubquery('sample_site', userId, undefined, 'enclosing'));
+      } catch (error) {
+        thrown = error;
+      }
+      // The connection wraps the PostgreSQL error: relation "active_security_coverage" does not exist.
+      expect(thrown).to.be.instanceOf(ApiExecuteSQLError);
+      expect(JSON.stringify(thrown instanceof ApiExecuteSQLError ? thrown.errors : null)).to.include(
+        'active_security_coverage'
+      );
+    });
+
     it('partial-access export: strips a secured feature the caller cannot read (no error)', async () => {
       // Edge Case #8 from spec.md — a download with N feature types where the policy creator
       // can read some but not others. Per-statement evaluation returns the readable rows for
@@ -597,11 +625,10 @@ describe('expression-evaluation (integration)', function () {
       // Apply a security rule. With systemUserId=null (anonymous), the security filter
       // strips any secured feature — the same mechanism that strips features from a
       // statement whose policy creator lacks the matching team grant.
-      await secureFeature(restricted);
+      await secureFeature(connection, restricted);
 
-      const closure = new SubmissionFeatureClosureService(connection);
-      await closure.computeClosureForUpload(uploadAccessible);
-      await closure.computeClosureForUpload(uploadRestricted);
+      await computeClosureAndSecurityCoverage(connection, uploadAccessible);
+      await computeClosureAndSecurityCoverage(connection, uploadRestricted);
 
       // Per-statement subquery for the type the user CAN see → returns the row.
       const accessibleIds = await runSubquery(buildBroadFeatureTypeSubquery('sample_site', null));
@@ -715,11 +742,10 @@ describe('expression-evaluation (integration)', function () {
       });
       await indexNameProperty(secured, 'Secured-secfilter');
 
-      await secureFeature(secured);
+      await secureFeature(connection, secured);
 
-      const closure = new SubmissionFeatureClosureService(connection);
-      await closure.computeClosureForUpload(uploadOpen);
-      await closure.computeClosureForUpload(uploadSecured);
+      await computeClosureAndSecurityCoverage(connection, uploadOpen);
+      await computeClosureAndSecurityCoverage(connection, uploadSecured);
 
       const tree: NormalizedExpressionTree = {
         type: 'expression',
@@ -887,9 +913,9 @@ describe('expression-evaluation (integration)', function () {
         parentFeatureId: evidence
       });
       await indexNameProperty(evidence, 'evidence-row', SAMPLE_SITE_NAME_ASSIGNMENT_ID);
-      await secureFeature(securedTarget);
+      await secureFeature(connection, securedTarget);
 
-      await new SubmissionFeatureClosureService(connection).computeClosureForUpload(uploadId);
+      await computeClosureAndSecurityCoverage(connection, uploadId);
 
       const tree: NormalizedExpressionTree = {
         type: 'expression',
@@ -920,7 +946,7 @@ describe('expression-evaluation (integration)', function () {
         featureTypeName: 'sample_site'
       });
       await indexNameProperty(grantedFeature, 'Granted-isolation');
-      await secureFeature(grantedFeature);
+      await secureFeature(connection, grantedFeature);
 
       const ungrantedSubmissionId = await createTestSubmission(connection);
       const ungrantedUploadId = await createTestUpload(connection, ungrantedSubmissionId);
@@ -930,11 +956,10 @@ describe('expression-evaluation (integration)', function () {
         featureTypeName: 'sample_site'
       });
       await indexNameProperty(ungrantedFeature, 'Ungranted-isolation');
-      await secureFeature(ungrantedFeature);
+      await secureFeature(connection, ungrantedFeature);
 
-      const closure = new SubmissionFeatureClosureService(connection);
-      await closure.computeClosureForUpload(grantedUploadId);
-      await closure.computeClosureForUpload(ungrantedUploadId);
+      await computeClosureAndSecurityCoverage(connection, grantedUploadId);
+      await computeClosureAndSecurityCoverage(connection, ungrantedUploadId);
 
       await grantPrivilegedAccess(grantedFeature);
 

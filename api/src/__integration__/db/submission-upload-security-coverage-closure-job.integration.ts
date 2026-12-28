@@ -21,6 +21,7 @@ import {
   dbDependencies,
   defaultPoolConfig,
   getAPIUserDBConnection,
+  getKnex,
   IDBConnection,
   initDBPool
 } from '../../database/db';
@@ -32,9 +33,10 @@ import {
 } from '../../queue/jobs/compute-submission-feature-closure-job';
 import { TeamAuthorizationRepository } from '../../repositories/authorization/team-authorization-repository';
 import { SearchFeatureRepository } from '../../repositories/search-feature-repository';
-import { isEffectivelySecured } from '../../repositories/sql-fragments';
+import { buildActiveSecurityCoverageQuery, isEffectivelySecured } from '../../repositories/sql-fragments';
 import { SubmissionFeatureSecurityRepository } from '../../repositories/submission-feature-security-repository';
 import { SecurityScopeService } from '../../services/access-policy/security-scope-service';
+import { MartinContextService } from '../../services/martin-context-service';
 import { SubmissionUploadReconciliationService } from '../../services/reconciliation/submission-upload-reconciliation-service';
 import { SubmissionFeatureClosureService } from '../../services/submission-feature-closure-service';
 import { SubmissionFeatureSecurityService } from '../../services/submission-feature-security-service';
@@ -166,7 +168,8 @@ describe('Submission upload security coverage kept by the closure job (integrati
     await new SubmissionUploadReconciliationService(connection).reconcileSubmissionFeatures(uploadId);
     await new SubmissionFeatureSecurityService(connection).copySubmissionFeatureSecurityToSuccessors(
       submissionId,
-      uploadId
+      uploadId,
+      'baseline'
     );
 
     const validationService = new SubmissionValidationService(connection);
@@ -268,8 +271,8 @@ describe('Submission upload security coverage kept by the closure job (integrati
   }
 
   /**
-   * Move a rule's assignments to other dates, given in days from today, on the bitmap row and on the per-feature
-   * rows alike. No code writes these dates.
+   * Move a rule's assignments to other dates, given in days from today, on its bitmap row. No code writes these
+   * dates.
    */
   async function setRuleDates(ruleName: string, effectiveInDays: number, endInDays: number | null): Promise<void> {
     const ruleId = ruleIds.get(ruleName);
@@ -279,14 +282,7 @@ describe('Submission upload security coverage kept by the closure job (integrati
           record_end_date = current_date + ${endInDays}::integer
       WHERE security_rule_id = ${ruleId};
     `);
-    const featureRows = await connection.sql(SQL`
-      UPDATE submission_feature_security
-      SET record_effective_date = current_date + ${effectiveInDays}::integer,
-          record_end_date = current_date + ${endInDays}::integer
-      WHERE security_rule_id = ${ruleId};
-    `);
     expect(bitmapRows.rowCount, `bitmap rows of rule ${ruleName}`).to.equal(1);
-    expect(featureRows.rowCount, `per-feature rows of rule ${ruleName}`).to.be.greaterThan(0);
   }
 
   /** Read the stored coverage of every row of the submission, by rule and feature name. */
@@ -333,14 +329,21 @@ describe('Submission upload security coverage kept by the closure job (integrati
     return result.rows.length === 1;
   }
 
-  /** The named features that today's check calls secured. */
+  /**
+   * The named features that today's check calls secured. The check reads the active coverage through a CTE, which
+   * this query declares as every query that applies the check must.
+   */
   async function getEffectivelySecured(names: string[]): Promise<string[]> {
     const result = await connection.sql(
-      SQL`
+      SQL`WITH active_security_coverage AS MATERIALIZED (`
+        .append(buildActiveSecurityCoverageQuery(getKnex()).toQuery())
+        .append(
+          SQL`)
         SELECT sf.submission_feature_id
         FROM submission_feature sf
         WHERE sf.submission_feature_id = ANY(${names.map(idOf)}::integer[])
           AND `
+        )
         .append(isEffectivelySecured('sf.submission_feature_id'))
         .append(SQL`;`)
     );
@@ -455,8 +458,6 @@ describe('Submission upload security coverage kept by the closure job (integrati
     let otherSubmissionId: number;
     /** A signed-in user who is on no team and so holds no grant. */
     let ungrantedUserId: number;
-    /** The tile context each caller's map uses, created before the child exists and kept throughout. */
-    let tileContextIds: Map<string, string>;
     /** Each searched feature has a point on a map tile of its own, so a tile tells which feature was drawn. */
     const points: Record<string, { lng: number; lat: number }> = {
       child: { lng: -123.36, lat: 48.43 },
@@ -504,11 +505,6 @@ describe('Submission upload security coverage kept by the closure job (integrati
       rememberFeature('otherControl', await createTestFeature(connection, otherSubmissionId, SEARCHED_TYPE, {}));
       await new SubmissionFeatureClosureService(connection).computeClosureForSubmission(otherSubmissionId);
 
-      tileContextIds = new Map();
-      for (const caller of callers) {
-        tileContextIds.set(caller.name, await createTileContext(caller.userId()));
-      }
-
       const firstUploadId = await publishUpload([{ name: 'parent', type: 'survey' }]);
       await assignRule('active', firstUploadId, ['parent']);
 
@@ -530,25 +526,6 @@ describe('Submission upload security coverage kept by the closure job (integrati
 
       await approve(laterUploadId);
     });
-
-    /** Store the search a caller's map draws: every feature of the searched type in the two submissions. */
-    async function createTileContext(systemUserId: number | null): Promise<string> {
-      const result = await connection.sql(SQL`
-        INSERT INTO martin_context
-          (context_hash, expression_id, feature_type_id, system_user_id, submission_ids, record_end_date, create_user)
-        VALUES (
-          'coverage-closure-job-test',
-          NULL,
-          ${await featureTypeIdByName(connection, SEARCHED_TYPE)},
-          ${systemUserId},
-          ${[submissionId, otherSubmissionId]},
-          now() + interval '1 hour',
-          ${connection.systemUserId()}
-        )
-        RETURNING martin_context_id;
-      `);
-      return result.rows[0].martin_context_id;
-    }
 
     /** Whether the search tile that contains a point draws anything for a context. */
     async function isTileDrawn(contextId: string, point: { lng: number; lat: number }): Promise<boolean> {
@@ -573,7 +550,12 @@ describe('Submission upload security coverage kept by the closure job (integrati
       return result.rows[0].tile !== null;
     }
 
-    /** Read the searched features through all four paths as one caller. */
+    /**
+     * Read the searched features through all four paths as one caller.
+     *
+     * The map session is created here because its feature set is a snapshot taken when it is created. A second call
+     * for the same caller in one test would reuse that snapshot.
+     */
     async function getVisibleFeatures(caller: (typeof callers)[number]): Promise<VisibleFeatures> {
       const systemUserId = caller.userId();
       const securityContext: SearchFeatureSecurityContext =
@@ -591,17 +573,19 @@ describe('Submission upload security coverage kept by the closure job (integrati
       );
       const count = await searchRepository.countFeaturesByExpressionTree(SEARCHED_TYPE, null, securityContext, filters);
 
-      const contextId = tileContextIds.get(caller.name);
-      if (contextId === undefined) {
-        throw new Error(`No tile context for the ${caller.name} caller`);
-      }
+      const { martinContextId } = await new MartinContextService(connection).createOrReuseMartinContext(
+        SEARCHED_TYPE,
+        undefined,
+        systemUserId,
+        filters.submissionIds
+      );
       const byId: string[] = [];
       const tiles: string[] = [];
       for (const name of Object.keys(points)) {
         if (await authorizationRepository.isSubmissionFeatureAccessibleToUser(systemUserId, idOf(name))) {
           byId.push(name);
         }
-        if (await isTileDrawn(contextId, points[name])) {
+        if (await isTileDrawn(martinContextId, points[name])) {
           tiles.push(name);
         }
       }

@@ -2,7 +2,7 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import SQL from 'sql-template-strings';
 import { defaultPoolConfig, getAPIUserDBConnection, IDBConnection, initDBPool } from '../../database/db';
-import { ApiExecuteSQLError, ApiValidationError } from '../../errors/api-error';
+import { ApiConflictError, ApiExecuteSQLError, ApiValidationError } from '../../errors/api-error';
 import { ExpressionTree } from '../../models/expression-tree';
 import { SubmissionUploadReviewScope, SubmissionUploadReviewStatus } from '../../models/submission-upload-review';
 import { SearchFeatureRepository } from '../../repositories/search-feature-repository';
@@ -12,13 +12,26 @@ import { SecurityScopeService } from '../../services/access-policy/security-scop
 import { SearchFeatureService } from '../../services/search-feature-service';
 import { SecurityRuleService } from '../../services/security-rule-service';
 import { SubmissionFeatureClosureService } from '../../services/submission-feature-closure-service';
+import { SubmissionFeatureSecurityService } from '../../services/submission-feature-security-service';
 import { SubmissionUploadSecurityService } from '../../services/submission-upload-security-service';
 import { SubmissionUploadReviewSecurityService } from '../../services/upload/submission-upload-review-security-service';
 import { SubmissionUploadReviewService } from '../../services/upload/submission-upload-review-service';
 import { decodeSearchFeatureCursor } from '../../utils/pagination';
 import { createTestUpload } from '../helpers/test-feature-property-helpers';
-import { createPolicy, createPolicyStatement, createTeam, createTeamPolicy } from '../helpers/test-rbac-helpers';
-import { getSecurityAssignmentBitmapRows, getSecurityCoverageRows } from '../helpers/test-security-assignment-helpers';
+import {
+  createPolicy,
+  createPolicyStatement,
+  createTeam,
+  createTeamPolicy,
+  secureFeature
+} from '../helpers/test-rbac-helpers';
+import {
+  getActiveSecurityAssignments,
+  getSecurityAssignmentBitmapRows,
+  getSecurityCoverageRows,
+  insertSecurityAssignments,
+  setSecurityAssignmentDates
+} from '../helpers/test-security-assignment-helpers';
 import { createTestSubmission } from '../helpers/test-submission-helpers';
 
 // Every fixture and mutation is rolled back, including review completion and reset.
@@ -42,10 +55,12 @@ describe('Submission upload security review (integration)', function () {
     typeof SecurityScopeService.dependencies.publishComputeScopeFeatureBitmapJob
   >;
   const pagination = { page: 1, limit: 50 };
+  /** Stored as a row's coverage to mark it as not recomputed. No feature has this id. */
+  const NOT_RECOMPUTED_ID = 2147483647;
 
   /**
-   * Seed explicit historical assignments independently of the review mutation API.
-   * @param {object} input Fixture feature IDs, rules, and optional historical provenance.
+   * Seed explicit assignments independently of the review mutation API.
+   * @param {object} input Fixture feature IDs, rules, and optional review provenance.
    * @returns {Promise<void>} Resolves after creating the fixture assignments.
    */
   async function insertSecurityFixture(input: {
@@ -54,13 +69,11 @@ describe('Submission upload security review (integration)', function () {
     securityRuleIds: number[];
     submissionUploadReviewId?: string;
   }): Promise<void> {
-    await connection.sql(SQL`INSERT INTO submission_feature_security
-      (submission_feature_id, security_rule_id, submission_upload_review_id, record_effective_date)
-      SELECT sf.submission_feature_id, rule_id, ${input.submissionUploadReviewId ?? null}::uuid, now()
-      FROM submission_feature sf CROSS JOIN unnest(${input.securityRuleIds}::integer[]) AS rule_id
-      WHERE sf.submission_id = ${input.submissionId}
-        AND sf.submission_feature_id = ANY(${input.submissionFeatureIds}::integer[])
-      ON CONFLICT (submission_feature_id, security_rule_id) DO NOTHING`);
+    await insertSecurityAssignments(connection, {
+      submissionFeatureIds: input.submissionFeatureIds,
+      securityRuleIds: input.securityRuleIds,
+      submissionUploadReviewId: input.submissionUploadReviewId
+    });
   }
 
   before(() => initDBPool(defaultPoolConfig));
@@ -186,7 +199,7 @@ describe('Submission upload security review (integration)', function () {
           ids,
           expression
         );
-        const assignments = await repository.getSubmissionFeatureSecurities([parentId, childId, otherId]);
+        const assignments = await getActiveSecurityAssignments(connection, [parentId, childId, otherId]);
         expect(assignments.map((row) => row.submission_feature_id)).to.have.members(expected);
         expect(assignments.every((row) => row.submission_upload_review_id === reviewA)).to.equal(true);
         await service.insertSubmissionUploadReviewSecurityRuleAssignments(
@@ -197,7 +210,7 @@ describe('Submission upload security review (integration)', function () {
           ids,
           expression
         );
-        expect(await repository.getSubmissionFeatureSecurities([parentId, childId, otherId])).to.eql(assignments);
+        expect(await getActiveSecurityAssignments(connection, [parentId, childId, otherId])).to.eql(assignments);
         await service.deleteSubmissionUploadReviewSecurityRuleAssignments(
           submissionId,
           submissionUploadId,
@@ -206,7 +219,7 @@ describe('Submission upload security review (integration)', function () {
           ids,
           expression
         );
-        expect(await repository.getSubmissionFeatureSecurities([parentId, childId, otherId])).to.eql([]);
+        expect(await getActiveSecurityAssignments(connection, [parentId, childId, otherId])).to.eql([]);
       });
     }
   }
@@ -232,7 +245,7 @@ describe('Submission upload security review (integration)', function () {
       [],
       expression
     );
-    expect((await repository.getSubmissionFeatureSecurities([childId])).map((row) => row.security_rule_id)).to.eql([
+    expect((await getActiveSecurityAssignments(connection, [childId])).map((row) => row.security_rule_id)).to.eql([
       secondRuleId
     ]);
     await service.deleteSubmissionUploadReviewSecurityAssignments(
@@ -242,8 +255,8 @@ describe('Submission upload security review (integration)', function () {
       [],
       expression
     );
-    expect(await repository.getSubmissionFeatureSecurities([childId])).to.eql([]);
-    expect(await repository.getSubmissionFeatureSecurities([parentId, otherId])).to.have.length(4);
+    expect(await getActiveSecurityAssignments(connection, [childId])).to.eql([]);
+    expect(await getActiveSecurityAssignments(connection, [parentId, otherId])).to.have.length(4);
     await service.deleteSubmissionUploadReviewSecurityAssignments(
       submissionId,
       submissionUploadId,
@@ -251,8 +264,8 @@ describe('Submission upload security review (integration)', function () {
       [parentId],
       expression
     );
-    expect(await repository.getSubmissionFeatureSecurities([parentId])).to.eql([]);
-    expect(await repository.getSubmissionFeatureSecurities([otherId])).to.have.length(2);
+    expect(await getActiveSecurityAssignments(connection, [parentId])).to.eql([]);
+    expect(await getActiveSecurityAssignments(connection, [otherId])).to.have.length(2);
   });
 
   for (const scope of ['selection', 'expression', 'upload'] as const) {
@@ -286,7 +299,7 @@ describe('Submission upload security review (integration)', function () {
             expression
           );
         }
-        const assignments = await repository.getSubmissionFeatureSecurities([parentId, childId, otherId]);
+        const assignments = await getActiveSecurityAssignments(connection, [parentId, childId, otherId]);
         expect(assignments.map((row) => row.submission_feature_id)).to.have.members([childId, otherId]);
       });
     }
@@ -297,11 +310,13 @@ describe('Submission upload security review (integration)', function () {
           await connection.sql(SQL`INSERT INTO submission_upload_security (submission_upload_id, submission_upload_review_id, status)
           VALUES (${submissionUploadId}::uuid, ${reviewB}::uuid, 'started') RETURNING submission_upload_security_id`);
         const eventId = event.rows[0].submission_upload_security_id;
-        await connection.sql(SQL`INSERT INTO submission_feature_security
-          (submission_feature_id, security_rule_id, submission_upload_security_id, record_effective_date, record_end_date)
-          VALUES (${childId}, ${securityRuleId}, ${eventId},
-            CASE WHEN ${lifecycle} = 'future' THEN now() + interval '1 day' ELSE now() - interval '2 days' END,
-            CASE WHEN ${lifecycle} = 'expired' THEN now() - interval '1 day' ELSE NULL END)`);
+        await insertSecurityAssignments(connection, {
+          submissionFeatureIds: [childId],
+          securityRuleIds: [securityRuleId],
+          submissionUploadSecurityId: eventId,
+          effectiveInDays: lifecycle === 'future' ? 1 : -2,
+          endInDays: lifecycle === 'expired' ? -1 : null
+        });
         await service.insertSubmissionUploadReviewSecurityRuleAssignments(
           submissionId,
           submissionUploadId,
@@ -310,7 +325,7 @@ describe('Submission upload security review (integration)', function () {
           scope === 'selection' ? [childId] : [],
           expression
         );
-        const [assignment] = await repository.getSubmissionFeatureSecurities([childId]);
+        const [assignment] = await getActiveSecurityAssignments(connection, [childId]);
         expect(assignment.submission_upload_review_id).to.equal(lifecycle === 'current' ? null : reviewA);
         expect(assignment.submission_upload_security_id).to.equal(lifecycle === 'current' ? eventId : null);
       });
@@ -333,7 +348,7 @@ describe('Submission upload security review (integration)', function () {
         expression
       );
 
-      const assignments = await repository.getSubmissionFeatureSecurities([parentId, childId, otherId]);
+      const assignments = await getActiveSecurityAssignments(connection, [parentId, childId, otherId]);
       expect(assignments.map((row) => row.submission_feature_id)).to.eql([parentId]);
     });
 
@@ -370,8 +385,8 @@ describe('Submission upload security review (integration)', function () {
             expression
           );
         }
-        expect(await repository.getSubmissionFeatureSecurities([childId])).to.eql([]);
-        expect(await repository.getSubmissionFeatureSecurities([otherId])).to.have.length(1);
+        expect(await getActiveSecurityAssignments(connection, [childId])).to.eql([]);
+        expect(await getActiveSecurityAssignments(connection, [otherId])).to.have.length(1);
       });
     }
   }
@@ -388,7 +403,7 @@ describe('Submission upload security review (integration)', function () {
         securityRuleId,
         ids
       );
-      expect(await repository.getSubmissionFeatureSecurities([childId])).to.have.length(1);
+      expect(await getActiveSecurityAssignments(connection, [childId])).to.have.length(1);
       await service.deleteSubmissionUploadReviewSecurityRuleAssignments(
         submissionId,
         submissionUploadId,
@@ -396,7 +411,7 @@ describe('Submission upload security review (integration)', function () {
         securityRuleId,
         ids
       );
-      expect(await repository.getSubmissionFeatureSecurities([childId])).to.eql([]);
+      expect(await getActiveSecurityAssignments(connection, [childId])).to.eql([]);
       await service.insertSubmissionUploadReviewSecurityRuleAssignments(
         submissionId,
         submissionUploadId,
@@ -405,7 +420,7 @@ describe('Submission upload security review (integration)', function () {
         ids
       );
       await service.deleteSubmissionUploadReviewSecurityAssignments(submissionId, submissionUploadId, reviewA, ids);
-      expect(await repository.getSubmissionFeatureSecurities([childId])).to.eql([]);
+      expect(await getActiveSecurityAssignments(connection, [childId])).to.eql([]);
     });
   }
 
@@ -419,13 +434,13 @@ describe('Submission upload security review (integration)', function () {
       [],
       expression
     );
-    expect(await repository.getSubmissionFeatureSecurities([parentId, childId, otherId])).to.eql([]);
+    expect(await getActiveSecurityAssignments(connection, [parentId, childId, otherId])).to.eql([]);
     await insertSecurityFixture({
       submissionId,
       submissionFeatureIds: [parentId, childId, otherId],
       securityRuleIds: [securityRuleId]
     });
-    const before = await repository.getSubmissionFeatureSecurities([parentId, childId, otherId]);
+    const before = await getActiveSecurityAssignments(connection, [parentId, childId, otherId]);
     await service.deleteSubmissionUploadReviewSecurityRuleAssignments(
       submissionId,
       submissionUploadId,
@@ -441,7 +456,7 @@ describe('Submission upload security review (integration)', function () {
       [],
       expression
     );
-    expect(await repository.getSubmissionFeatureSecurities([parentId, childId, otherId])).to.eql(before);
+    expect(await getActiveSecurityAssignments(connection, [parentId, childId, otherId])).to.eql(before);
     const state = await service.getSubmissionUploadReviewSecurityAssignments(
       submissionId,
       submissionUploadId,
@@ -455,11 +470,7 @@ describe('Submission upload security review (integration)', function () {
   it('calculates direct applied state over expression matches or an overriding selection', async () => {
     const secondMatch = await insertFeature(submissionUploadId);
     const expression = await assignmentExpression([childId, secondMatch]);
-    await insertSecurityFixture({
-      submissionId,
-      submissionFeatureIds: [childId],
-      securityRuleIds: [securityRuleId]
-    });
+    await secureFeature(connection, childId, { securityRuleId });
     const partial = await service.getSubmissionUploadReviewSecurityAssignments(
       submissionId,
       submissionUploadId,
@@ -485,11 +496,7 @@ describe('Submission upload security review (integration)', function () {
       pagination
     );
     expect(outsideExpression.rules.find((row) => row.security_rule_id === securityRuleId)?.applied).to.equal(true);
-    await insertSecurityFixture({
-      submissionId,
-      submissionFeatureIds: [secondMatch],
-      securityRuleIds: [securityRuleId]
-    });
+    await secureFeature(connection, secondMatch, { securityRuleId });
     const complete = await service.getSubmissionUploadReviewSecurityAssignments(
       submissionId,
       submissionUploadId,
@@ -498,7 +505,7 @@ describe('Submission upload security review (integration)', function () {
       pagination
     );
     expect(complete.rules.find((row) => row.security_rule_id === securityRuleId)?.applied).to.equal(true);
-    expect(await repository.getSubmissionFeatureSecurities([parentId])).to.eql([]);
+    expect(await getActiveSecurityAssignments(connection, [parentId])).to.eql([]);
   });
 
   it('shows direct and inherited security for pending upload features without closure rows', async () => {
@@ -607,8 +614,12 @@ describe('Submission upload security review (integration)', function () {
       SELECT 'Deleted assignment regression', 'Rollback-only test', security_category_id FROM security_rule WHERE security_rule_id = ${securityRuleId}
       RETURNING security_rule_id`);
     const deletedId = rule.rows[0].security_rule_id;
-    await connection.sql(SQL`INSERT INTO submission_feature_security (submission_feature_id, security_rule_id, record_effective_date, record_end_date)
-      VALUES (${parentId}, ${deletedId}, now() - interval '2 days', now() - interval '1 day')`);
+    await insertSecurityAssignments(connection, {
+      submissionFeatureIds: [parentId],
+      securityRuleIds: [deletedId],
+      effectiveInDays: -2,
+      endInDays: -1
+    });
     const ruleService = new SecurityRuleService(connection);
     await ruleService.deleteSecurityRule(deletedId);
     for (const featureIds of [[parentId, childId], []]) {
@@ -626,11 +637,9 @@ describe('Submission upload security review (integration)', function () {
       }
       expect(error).to.be.instanceOf(ApiValidationError);
     }
-    expect(await repository.getSubmissionFeatureSecurities([parentId, childId])).to.eql([]);
+    expect(await getActiveSecurityAssignments(connection, [parentId, childId])).to.eql([]);
     // Old assignments must respect catalog and feature-rule lifecycle filtering.
-    await connection.sql(
-      SQL`UPDATE submission_feature_security SET record_end_date = NULL WHERE submission_feature_id = ${parentId} AND security_rule_id = ${deletedId}`
-    );
+    await setSecurityAssignmentDates(connection, parentId, deletedId, { endInDays: null });
     const catalog = await service.getSubmissionUploadReviewSecurityAssignments(
       submissionId,
       submissionUploadId,
@@ -706,7 +715,7 @@ describe('Submission upload security review (integration)', function () {
       secondRuleId,
       [parentId]
     );
-    const assignments = await repository.getSubmissionFeatureSecurities([parentId, childId, otherId]);
+    const assignments = await getActiveSecurityAssignments(connection, [parentId, childId, otherId]);
     expect(assignments).to.have.length(3);
     expect(
       assignments.filter((row) => row.security_rule_id === securityRuleId).map((row) => row.submission_upload_review_id)
@@ -727,7 +736,7 @@ describe('Submission upload security review (integration)', function () {
       securityRuleId,
       []
     );
-    expect(await repository.getSubmissionFeatureSecurities([parentId, childId])).to.have.length(1);
+    expect(await getActiveSecurityAssignments(connection, [parentId, childId])).to.have.length(1);
   });
 
   it('reports only full direct coverage as applied and keeps every operation inside the reviewed upload', async () => {
@@ -784,7 +793,7 @@ describe('Submission upload security review (integration)', function () {
       securityRuleId,
       []
     );
-    const before = await repository.getSubmissionFeatureSecurities([parentId, childId, otherId]);
+    const before = await getActiveSecurityAssignments(connection, [parentId, childId, otherId]);
     await service.insertSubmissionUploadReviewSecurityRuleAssignments(
       submissionId,
       submissionUploadId,
@@ -792,7 +801,7 @@ describe('Submission upload security review (integration)', function () {
       securityRuleId,
       []
     );
-    const after = await repository.getSubmissionFeatureSecurities([parentId, childId, otherId]);
+    const after = await getActiveSecurityAssignments(connection, [parentId, childId, otherId]);
     expect(after).to.deep.equal(before);
     expect(after.find((row) => row.submission_feature_id === parentId)?.submission_upload_review_id).to.equal(reviewA);
     expect(after.find((row) => row.submission_feature_id === childId)?.submission_upload_review_id).to.equal(reviewB);
@@ -814,8 +823,8 @@ describe('Submission upload security review (integration)', function () {
         [childId, otherId]
       );
     }
-    expect(await repository.getSubmissionFeatureSecurities([childId])).to.have.length(0);
-    expect(await repository.getSubmissionFeatureSecurities([parentId, otherId])).to.have.length(2);
+    expect(await getActiveSecurityAssignments(connection, [childId])).to.have.length(0);
+    expect(await getActiveSecurityAssignments(connection, [parentId, otherId])).to.have.length(2);
     for (let attempt = 0; attempt < 2; attempt++) {
       await service.deleteSubmissionUploadReviewSecurityRuleAssignments(
         submissionId,
@@ -826,8 +835,8 @@ describe('Submission upload security review (integration)', function () {
       );
       await service.deleteSubmissionUploadReviewSecurityAssignments(submissionId, submissionUploadId, reviewA, []);
     }
-    expect(await repository.getSubmissionFeatureSecurities([parentId, childId])).to.have.length(0);
-    expect(await repository.getSubmissionFeatureSecurities([otherId])).to.have.length(1);
+    expect(await getActiveSecurityAssignments(connection, [parentId, childId])).to.have.length(0);
+    expect(await getActiveSecurityAssignments(connection, [otherId])).to.have.length(1);
   });
 
   it('counts inherited coverage once and reset leaves other uploads unchanged', async () => {
@@ -859,10 +868,10 @@ describe('Submission upload security review (integration)', function () {
         featureScope: {}
       })
     ).to.eql([]);
-    expect(await repository.getSubmissionFeatureSecurities([parentId])).to.have.length(1);
+    expect(await getActiveSecurityAssignments(connection, [parentId])).to.have.length(1);
     await service.deleteSubmissionUploadReviewSecurityAssignments(submissionId, submissionUploadId, reviewB);
-    expect(await repository.getSubmissionFeatureSecurities([parentId, childId])).to.eql([]);
-    expect(await repository.getSubmissionFeatureSecurities([otherId])).to.have.length(1);
+    expect(await getActiveSecurityAssignments(connection, [parentId, childId])).to.eql([]);
+    expect(await getActiveSecurityAssignments(connection, [otherId])).to.have.length(1);
   });
 
   it('reset recomputes the coverage of the rules it changed and no other rule', async () => {
@@ -883,16 +892,16 @@ describe('Submission upload security review (integration)', function () {
         [...featureIds]
       );
     }
-    // NULL marks a row nobody has recomputed.
+    // An id no feature has marks a row nobody has recomputed: the column is NOT NULL.
     await connection.sql(SQL`
-      UPDATE submission_upload_security_assignment SET coverage_feature_ids = NULL
+      UPDATE submission_upload_security_assignment SET coverage_feature_ids = rb_build(ARRAY[${NOT_RECOMPUTED_ID}::integer])
       WHERE submission_upload_id = ${submissionUploadId}::uuid;
     `);
 
     await service.deleteSubmissionUploadReviewSecurityAssignments(submissionId, submissionUploadId, reviewA, [childId]);
 
     const rows = await connection.sql<{ security_rule_id: number; is_computed: boolean }>(SQL`
-      SELECT security_rule_id, coverage_feature_ids IS NOT NULL AS is_computed
+      SELECT security_rule_id, NOT rb_contains(coverage_feature_ids, ${NOT_RECOMPUTED_ID}::integer) AS is_computed
       FROM submission_upload_security_assignment
       WHERE submission_upload_id = ${submissionUploadId}::uuid;
     `);
@@ -976,8 +985,8 @@ describe('Submission upload security review (integration)', function () {
     await setState([startsLaterId], { from: '2 days' });
     await connection.sql(SQL`
       INSERT INTO submission_upload_security_assignment
-        (submission_upload_id, security_rule_id, submission_upload_review_id, assigned_feature_ids)
-      SELECT ${submissionUploadId}::uuid, rule.id, ${reviewA}::uuid, rb_build(rule.feature_ids)
+        (submission_upload_id, security_rule_id, submission_upload_review_id, assigned_feature_ids, coverage_feature_ids)
+      SELECT ${submissionUploadId}::uuid, rule.id, ${reviewA}::uuid, rb_build(rule.feature_ids), rb_build('{}'::integer[])
       FROM (VALUES
         (${securityRuleId}::integer, ${[
       childId,
@@ -1038,17 +1047,17 @@ describe('Submission upload security review (integration)', function () {
         featureIds
       );
     await assign(reviewA, [parentId, childId]);
-    await connection.sql(SQL`UPDATE submission_feature_security SET record_end_date = now() - interval '1 day'
-      WHERE submission_feature_id = ${childId} AND security_rule_id = ${securityRuleId}`);
+    // A row has one date pair, so this ends the review's assignment of both features.
+    await setSecurityAssignmentDates(connection, childId, securityRuleId, { endInDays: -1 });
     await connection.sql(SQL`
-      UPDATE submission_upload_security_assignment SET coverage_feature_ids = NULL
+      UPDATE submission_upload_security_assignment SET coverage_feature_ids = rb_build(ARRAY[${NOT_RECOMPUTED_ID}::integer])
       WHERE submission_upload_id = ${submissionUploadId}::uuid;
     `);
 
     await assign(reviewB, [childId]);
 
     const rows = await connection.sql<{ submission_upload_review_id: string; is_computed: boolean }>(SQL`
-      SELECT submission_upload_review_id, coverage_feature_ids IS NOT NULL AS is_computed
+      SELECT submission_upload_review_id, NOT rb_contains(coverage_feature_ids, ${NOT_RECOMPUTED_ID}::integer) AS is_computed
       FROM submission_upload_security_assignment
       WHERE submission_upload_id = ${submissionUploadId}::uuid;
     `);
@@ -1068,12 +1077,11 @@ describe('Submission upload security review (integration)', function () {
     };
     const domain = service.submissionFeatureSecurityService;
     await domain.insertSubmissionFeatureSecurity(input);
-    expect(await repository.getSubmissionFeatureSecurities([childId])).to.have.length(1);
+    expect(await getActiveSecurityAssignments(connection, [childId])).to.have.length(1);
 
-    await connection.sql(SQL`UPDATE submission_feature_security SET record_end_date = now() - interval '1 day'
-      WHERE submission_feature_id = ${childId} AND security_rule_id = ${securityRuleId}`);
+    await setSecurityAssignmentDates(connection, childId, securityRuleId, { endInDays: -1 });
     await domain.insertSubmissionFeatureSecurity({ ...input, submissionUploadReviewId: reviewB });
-    const assignments = await repository.getSubmissionFeatureSecurities([childId]);
+    const assignments = await getActiveSecurityAssignments(connection, [childId]);
     expect(assignments).to.have.length(1);
     expect(assignments[0].submission_upload_review_id).to.equal(reviewB);
   });
@@ -1084,7 +1092,7 @@ describe('Submission upload security review (integration)', function () {
       submissionFeatureIds: [parentId, childId, otherId],
       securityRuleIds: [securityRuleId]
     });
-    const before = await repository.getSubmissionFeatureSecurities([parentId, childId, otherId]);
+    const before = await getActiveSecurityAssignments(connection, [parentId, childId, otherId]);
     for (const featureScope of [
       {},
       { submissionFeatureIds: [parentId] },
@@ -1104,7 +1112,7 @@ describe('Submission upload security review (integration)', function () {
         featureScope,
         securityRuleIds: []
       });
-      expect(await repository.getSubmissionFeatureSecurities([parentId, childId, otherId])).to.eql(before);
+      expect(await getActiveSecurityAssignments(connection, [parentId, childId, otherId])).to.eql(before);
     }
   });
 
@@ -1118,13 +1126,13 @@ describe('Submission upload security review (integration)', function () {
       childId,
       otherId
     ]);
-    expect(await repository.getSubmissionFeatureSecurities([childId])).to.eql([]);
-    expect(await repository.getSubmissionFeatureSecurities([parentId])).to.have.length(2);
-    expect(await repository.getSubmissionFeatureSecurities([otherId])).to.have.length(2);
+    expect(await getActiveSecurityAssignments(connection, [childId])).to.eql([]);
+    expect(await getActiveSecurityAssignments(connection, [parentId])).to.have.length(2);
+    expect(await getActiveSecurityAssignments(connection, [otherId])).to.have.length(2);
 
     await service.deleteSubmissionUploadReviewSecurityAssignments(submissionId, submissionUploadId, reviewA, []);
-    expect(await repository.getSubmissionFeatureSecurities([parentId, childId])).to.eql([]);
-    expect(await repository.getSubmissionFeatureSecurities([otherId])).to.have.length(2);
+    expect(await getActiveSecurityAssignments(connection, [parentId, childId])).to.eql([]);
+    expect(await getActiveSecurityAssignments(connection, [otherId])).to.have.length(2);
   });
 
   it('allows apply, remove, and reset on completed reviews while retaining ownership validation', async () => {
@@ -1138,7 +1146,7 @@ describe('Submission upload security review (integration)', function () {
       securityRuleId,
       []
     );
-    expect(await repository.getSubmissionFeatureSecurities([parentId, childId])).to.have.length(2);
+    expect(await getActiveSecurityAssignments(connection, [parentId, childId])).to.have.length(2);
     await service.deleteSubmissionUploadReviewSecurityRuleAssignments(
       submissionId,
       submissionUploadId,
@@ -1146,10 +1154,10 @@ describe('Submission upload security review (integration)', function () {
       securityRuleId,
       [childId]
     );
-    expect(await repository.getSubmissionFeatureSecurities([childId])).to.have.length(0);
-    expect(await repository.getSubmissionFeatureSecurities([parentId])).to.have.length(1);
+    expect(await getActiveSecurityAssignments(connection, [childId])).to.have.length(0);
+    expect(await getActiveSecurityAssignments(connection, [parentId])).to.have.length(1);
     await service.deleteSubmissionUploadReviewSecurityAssignments(submissionId, submissionUploadId, reviewA);
-    expect(await repository.getSubmissionFeatureSecurities([parentId, childId])).to.have.length(0);
+    expect(await getActiveSecurityAssignments(connection, [parentId, childId])).to.have.length(0);
     const review = await reviewService.getSubmissionUploadReview(submissionId, submissionUploadId, reviewA);
     expect(review.status).to.equal(SubmissionUploadReviewStatus.COMPLETED);
     let rejected = false;
@@ -1205,7 +1213,7 @@ describe('Submission upload security review (integration)', function () {
       }
       expect(caught).to.be.instanceOf(ApiValidationError);
     }
-    expect(await repository.getSubmissionFeatureSecurities([parentId])).to.have.length(1);
+    expect(await getActiveSecurityAssignments(connection, [parentId])).to.have.length(1);
   });
 
   it('creates distinct completed reviews and linked events without changing assignments', async () => {
@@ -1216,11 +1224,11 @@ describe('Submission upload security review (integration)', function () {
       securityRuleIds: [securityRuleId],
       submissionUploadReviewId: reviewA
     });
-    const first = await repository.getSubmissionFeatureSecurities([parentId, childId]);
+    const first = await getActiveSecurityAssignments(connection, [parentId, childId]);
     await screening.screenSubmissionUpload(submissionUploadId, submissionId, null);
-    expect(await repository.getSubmissionFeatureSecurities([parentId, childId])).to.deep.equal(first);
+    expect(await getActiveSecurityAssignments(connection, [parentId, childId])).to.deep.equal(first);
     await screening.screenSubmissionUpload(submissionUploadId, submissionId, null);
-    expect(await repository.getSubmissionFeatureSecurities([parentId, childId])).to.deep.equal(first);
+    expect(await getActiveSecurityAssignments(connection, [parentId, childId])).to.deep.equal(first);
     const events = await connection.sql(SQL`
       SELECT e.submission_upload_review_id, e.status AS event_status, e.metadata,
         r.submission_upload_id, r.scope, r.status, r.name, r.description, r.requested_by
@@ -1265,7 +1273,7 @@ describe('Submission upload security review (integration)', function () {
         metadata: { evaluatedRuleCount: 0, skippedRuleCount: 0, matchedFeatureCount: 0, insertedAssignmentCount: 0 }
       }
     ]);
-    expect(await repository.getSubmissionFeatureSecurities([parentId, childId])).to.eql([]);
+    expect(await getActiveSecurityAssignments(connection, [parentId, childId])).to.eql([]);
   });
 
   it('records an exhausted screening attempt with a blocked review and no assignments', async () => {
@@ -1279,7 +1287,7 @@ describe('Submission upload security review (integration)', function () {
     expect(events.rows).to.eql([
       { status: 'failed', review_status: 'blocked', scope: 'security', requested_by: connection.systemUserId() }
     ]);
-    expect(await repository.getSubmissionFeatureSecurities([parentId, childId])).to.eql([]);
+    expect(await getActiveSecurityAssignments(connection, [parentId, childId])).to.eql([]);
   });
 
   it('rolls back the automatic review and event after completion fails', async () => {
@@ -1294,9 +1302,9 @@ describe('Submission upload security review (integration)', function () {
       caught = error;
     }
     expect(caught).to.equal(failure);
-    expect(await repository.getSubmissionFeatureSecurities([parentId, childId])).to.eql([]);
+    expect(await getActiveSecurityAssignments(connection, [parentId, childId])).to.eql([]);
     await connection.sql(SQL`ROLLBACK TO SAVEPOINT screening_attempt`);
-    expect(await repository.getSubmissionFeatureSecurities([parentId, childId])).to.eql([]);
+    expect(await getActiveSecurityAssignments(connection, [parentId, childId])).to.eql([]);
     const events = await connection.sql(
       SQL`SELECT * FROM submission_upload_security WHERE submission_upload_id = ${submissionUploadId}::uuid`
     );
@@ -1312,9 +1320,13 @@ describe('Submission upload security review (integration)', function () {
     const event =
       await connection.sql(SQL`INSERT INTO submission_upload_security (submission_upload_id, submission_upload_review_id, status)
       VALUES (${submissionUploadId}::uuid, ${reviewB}::uuid, 'completed') RETURNING submission_upload_security_id`);
-    await connection.sql(SQL`INSERT INTO submission_feature_security
-      (submission_feature_id, security_rule_id, submission_upload_security_id, record_effective_date, record_end_date)
-      VALUES (${parentId}, ${securityRuleId}, ${event.rows[0].submission_upload_security_id}, now() - interval '2 days', now() - interval '1 day')`);
+    await insertSecurityAssignments(connection, {
+      submissionFeatureIds: [parentId],
+      securityRuleIds: [securityRuleId],
+      submissionUploadSecurityId: event.rows[0].submission_upload_security_id,
+      effectiveInDays: -2,
+      endInDays: -1
+    });
     await repository.insertSubmissionFeatureSecurity({
       submissionId: submissionId,
       submissionUploadId: submissionUploadId,
@@ -1322,7 +1334,7 @@ describe('Submission upload security review (integration)', function () {
       securityRuleIds: [securityRuleId],
       submissionUploadReviewId: reviewA
     });
-    const assignments = await repository.getSubmissionFeatureSecurities([parentId, childId]);
+    const assignments = await getActiveSecurityAssignments(connection, [parentId, childId]);
     expect(assignments).to.have.length(2);
     for (const assignment of assignments) {
       expect(assignment).to.include({
@@ -1370,28 +1382,263 @@ describe('Submission upload security review (integration)', function () {
       securityRuleIds: [securityRuleId],
       submissionUploadReviewId: reviewA
     });
-    await connection.sql(SQL`UPDATE submission_feature_security SET record_end_date = now() + interval '1 day'
-      WHERE submission_feature_id = ${parentId} AND security_rule_id = ${securityRuleId}`);
+    await setSecurityAssignmentDates(connection, parentId, securityRuleId, { endInDays: 1 });
     await connection.sql(
       SQL`UPDATE submission_feature SET source_id = 'automatic-review-copy' WHERE submission_feature_id = ${parentId}`
     );
     await connection.sql(SQL`UPDATE submission_feature SET source_id = 'automatic-review-copy', reconciliation = 'modified', record_effective_date = NULL,
       baseline_submission_feature_id = ${parentId}
       WHERE submission_feature_id = ${otherId}`);
-    const original =
-      await connection.sql(SQL`SELECT submission_upload_review_id, record_end_date FROM submission_feature_security
-      WHERE submission_feature_id = ${parentId} AND security_rule_id = ${securityRuleId}`);
-    await repository.copySubmissionFeatureSecurityToSuccessors(otherUploadId);
-    const copied = await repository.getSubmissionFeatureSecurities([otherId]);
+    const [original] = await getActiveSecurityAssignments(connection, [parentId]);
+    expect(original.record_end_date).to.be.a('string');
+    await repository.copySubmissionFeatureSecurityToSuccessors(otherUploadId, 'baseline');
+    const copied = await getActiveSecurityAssignments(connection, [otherId]);
     expect(copied).to.have.length(1);
     expect(copied[0].submission_upload_review_id).to.equal(reviewA);
-    expect(new Date(copied[0].record_end_date!).getTime()).to.equal(
-      new Date(original.rows[0].record_end_date).getTime()
-    );
+    expect(copied[0].record_end_date).to.equal(original.record_end_date);
     const reviews = await connection.sql(
       SQL`SELECT * FROM submission_upload_review WHERE submission_upload_id = ${otherUploadId}::uuid`
     );
     expect(reviews.rows).to.eql([]);
+  });
+
+  it('copies only active predecessor rules to a successor, leaves a rule the successor already has where it is, and a second copy changes nothing', async () => {
+    await publishUpload();
+    const ended = await connection.sql(SQL`INSERT INTO security_rule (name, description, security_category_id)
+      SELECT 'Ended assignment copy regression', 'Rollback-only test', security_category_id FROM security_rule WHERE security_rule_id = ${securityRuleId}
+      RETURNING security_rule_id`);
+    const endedRuleId: number = ended.rows[0].security_rule_id;
+    // The predecessor has two active rules from review A and one whose assignment has ended.
+    await repository.insertSubmissionFeatureSecurity({
+      submissionId: submissionId,
+      submissionUploadId: submissionUploadId,
+      featureScope: { submissionFeatureIds: [parentId] },
+      securityRuleIds: [securityRuleId, secondRuleId],
+      submissionUploadReviewId: reviewA
+    });
+    await insertSecurityAssignments(connection, {
+      submissionFeatureIds: [parentId],
+      securityRuleIds: [endedRuleId],
+      submissionUploadReviewId: reviewA,
+      effectiveInDays: -2,
+      endInDays: -1
+    });
+    await connection.sql(
+      SQL`UPDATE submission_feature SET source_id = 'successor-copy-skip' WHERE submission_feature_id = ${parentId}`
+    );
+    await connection.sql(SQL`UPDATE submission_feature SET source_id = 'successor-copy-skip', reconciliation = 'modified', record_effective_date = NULL,
+      baseline_submission_feature_id = ${parentId}
+      WHERE submission_feature_id = ${otherId}`);
+    // The successor already has the second rule, with no source.
+    await insertSecurityAssignments(connection, { submissionFeatureIds: [otherId], securityRuleIds: [secondRuleId] });
+
+    await repository.copySubmissionFeatureSecurityToSuccessors(otherUploadId, 'baseline');
+
+    const copied = await getSecurityAssignmentBitmapRows(connection, otherUploadId);
+    expect(
+      copied.map((row) => [row.security_rule_id, row.submission_upload_review_id, row.feature_ids]),
+      'the successor upload rows as [rule, review, features]'
+    ).to.have.deep.members([
+      [securityRuleId, reviewA, [otherId]],
+      [secondRuleId, null, [otherId]]
+    ]);
+
+    await repository.copySubmissionFeatureSecurityToSuccessors(otherUploadId, 'baseline');
+
+    // Includes `revision_count`, which the audit trigger raises on every write.
+    expect(await getSecurityAssignmentBitmapRows(connection, otherUploadId)).to.eql(copied);
+  });
+
+  describe('a successor copy and the one date pair of an assignment row', () => {
+    let thirdUploadId: string;
+    /** A published feature of a third upload: a second baseline, in another upload than `parentId`. */
+    let thirdId: number;
+    /** A second pending feature of the successor upload, the successor of `thirdId`. */
+    let otherSecondId: number;
+
+    beforeEach(async () => {
+      await publishUpload();
+      thirdUploadId = await createTestUpload(connection, submissionId);
+      thirdId = await insertFeature(thirdUploadId);
+      otherSecondId = await insertFeature(otherUploadId);
+      await connection.sql(SQL`
+        UPDATE submission_feature SET record_effective_date = now(), source_id = 'copy-dates-third'
+        WHERE submission_feature_id = ${thirdId}
+      `);
+      await connection.sql(
+        SQL`UPDATE submission_feature SET source_id = 'copy-dates-parent' WHERE submission_feature_id = ${parentId}`
+      );
+      // The successor upload replaces one feature of each predecessor upload.
+      await connection.sql(SQL`
+        UPDATE submission_feature SET source_id = 'copy-dates-parent', reconciliation = 'modified',
+          record_effective_date = NULL, baseline_submission_feature_id = ${parentId}
+        WHERE submission_feature_id = ${otherId}
+      `);
+      await connection.sql(SQL`
+        UPDATE submission_feature SET source_id = 'copy-dates-third', reconciliation = 'modified',
+          record_effective_date = NULL, baseline_submission_feature_id = ${thirdId}
+        WHERE submission_feature_id = ${otherSecondId}
+      `);
+    });
+
+    /** Every assignment row of the successor upload with its dates, to show what a copy wrote. */
+    async function getSuccessorRows(): Promise<Record<string, unknown>[]> {
+      const response = await connection.sql(SQL`
+        SELECT
+          security_rule_id,
+          submission_upload_review_id,
+          rb_to_array(assigned_feature_ids) AS feature_ids,
+          record_effective_date = current_date AS effective_today,
+          (record_end_date - current_date) AS ends_in_days,
+          revision_count
+        FROM submission_upload_security_assignment
+        WHERE submission_upload_id = ${otherUploadId}::uuid
+        ORDER BY security_rule_id, submission_upload_review_id;
+      `);
+      return response.rows;
+    }
+
+    /** Run the copy through the service, as the reconciliation job does, and return what it throws. */
+    async function copy(): Promise<unknown> {
+      try {
+        await new SubmissionFeatureSecurityService(connection).copySubmissionFeatureSecurityToSuccessors(
+          submissionId,
+          otherUploadId,
+          'baseline'
+        );
+      } catch (error) {
+        return error;
+      }
+      return undefined;
+    }
+
+    it('a successor copy of predecessor rows with different dates fails and writes nothing', async () => {
+      // Two predecessor rows of one rule and source, in two uploads: one ends in 3 days, one has no end date. Their
+      // successors would share one row, and whichever end date it took, one feature would be secured for a time its
+      // own assignment does not cover.
+      await insertSecurityAssignments(connection, {
+        submissionFeatureIds: [parentId],
+        securityRuleIds: [securityRuleId],
+        submissionUploadReviewId: reviewA,
+        effectiveInDays: -5,
+        endInDays: 3
+      });
+      await insertSecurityAssignments(connection, {
+        submissionFeatureIds: [thirdId],
+        securityRuleIds: [securityRuleId],
+        submissionUploadReviewId: reviewA,
+        effectiveInDays: -5
+      });
+      // A second rule that could be copied on its own: a refusal writes no rule at all.
+      await insertSecurityAssignments(connection, {
+        submissionFeatureIds: [parentId],
+        securityRuleIds: [secondRuleId],
+        submissionUploadReviewId: reviewA
+      });
+
+      const thrown = await copy();
+
+      expect(thrown).to.be.instanceOf(ApiConflictError);
+      expect((thrown as ApiConflictError).errors).to.eql([{ securityRuleIds: [securityRuleId] }]);
+      expect(await getSuccessorRows()).to.eql([]);
+    });
+
+    it('a successor copy into an existing row of the same source with another end date fails and writes nothing', async () => {
+      // The successor upload already holds one successor under the rule and source, in a row that ends in 3 days.
+      // The predecessor of the other successor has no end date, so that successor cannot join the row.
+      await insertSecurityAssignments(connection, {
+        submissionFeatureIds: [otherId],
+        securityRuleIds: [securityRuleId],
+        submissionUploadReviewId: reviewA,
+        endInDays: 3
+      });
+      await insertSecurityAssignments(connection, {
+        submissionFeatureIds: [thirdId],
+        securityRuleIds: [securityRuleId],
+        submissionUploadReviewId: reviewA
+      });
+      const before = await getSuccessorRows();
+
+      const thrown = await copy();
+
+      expect(thrown).to.be.instanceOf(ApiConflictError);
+      expect((thrown as ApiConflictError).errors).to.eql([{ securityRuleIds: [securityRuleId] }]);
+      expect(await getSuccessorRows()).to.eql(before);
+    });
+
+    it('a successor copy into an existing row of the same source that is not yet in effect fails and writes nothing', async () => {
+      await insertSecurityAssignments(connection, {
+        submissionFeatureIds: [otherId],
+        securityRuleIds: [securityRuleId],
+        submissionUploadReviewId: reviewA,
+        effectiveInDays: 7
+      });
+      await insertSecurityAssignments(connection, {
+        submissionFeatureIds: [thirdId],
+        securityRuleIds: [securityRuleId],
+        submissionUploadReviewId: reviewA
+      });
+      const before = await getSuccessorRows();
+
+      const thrown = await copy();
+
+      expect(thrown).to.be.instanceOf(ApiConflictError);
+      expect(await getSuccessorRows()).to.eql(before);
+    });
+
+    it('copies predecessor rows of one rule and source from two uploads into one row when their end dates agree, whatever their effective dates', async () => {
+      // The ordinary case after an earlier replacement: the rule's row in each predecessor upload became effective
+      // on a different day. Both are active, and the successors are effective from the copy.
+      await insertSecurityAssignments(connection, {
+        submissionFeatureIds: [parentId],
+        securityRuleIds: [securityRuleId],
+        submissionUploadReviewId: reviewA,
+        effectiveInDays: -9,
+        endInDays: 3
+      });
+      await insertSecurityAssignments(connection, {
+        submissionFeatureIds: [thirdId],
+        securityRuleIds: [securityRuleId],
+        submissionUploadReviewId: reviewA,
+        effectiveInDays: -2,
+        endInDays: 3
+      });
+
+      expect(await copy()).to.equal(undefined);
+
+      expect(await getSuccessorRows()).to.eql([
+        {
+          security_rule_id: securityRuleId,
+          submission_upload_review_id: reviewA,
+          feature_ids: [otherId, otherSecondId].sort((a, b) => a - b),
+          effective_today: true,
+          ends_in_days: 3,
+          revision_count: 0
+        }
+      ]);
+    });
+
+    it('adds a later successor to the open row an earlier copy wrote, and leaves its dates', async () => {
+      await insertSecurityAssignments(connection, {
+        submissionFeatureIds: [parentId, thirdId],
+        securityRuleIds: [securityRuleId],
+        submissionUploadReviewId: reviewA
+      });
+      // An earlier copy, two days ago, carried the first successor only.
+      await insertSecurityAssignments(connection, {
+        submissionFeatureIds: [otherId],
+        securityRuleIds: [securityRuleId],
+        submissionUploadReviewId: reviewA,
+        effectiveInDays: -2
+      });
+
+      expect(await copy()).to.equal(undefined);
+
+      const rows = await getSuccessorRows();
+      expect(rows.map((row) => [row.feature_ids, row.effective_today, row.ends_in_days])).to.eql([
+        [[otherId, otherSecondId].sort((a, b) => a - b), false, null]
+      ]);
+    });
   });
 
   it('updates pending-upload search security immediately without publishing closure', async () => {
@@ -1822,7 +2069,7 @@ describe('Submission upload security review (integration)', function () {
       securityRuleId,
       [childId]
     );
-    const assignments = await repository.getSubmissionFeatureSecurities([childId]);
+    const assignments = await getActiveSecurityAssignments(connection, [childId]);
     expect(assignments).to.have.length(1);
     expect(assignments[0]).to.include({ security_rule_id: securityRuleId, submission_upload_review_id: reviewA });
   });
@@ -1854,7 +2101,7 @@ describe('Submission upload security review (integration)', function () {
         expect(error).to.be.instanceOf(ApiValidationError);
       }
     }
-    expect(await repository.getSubmissionFeatureSecurities([parentId, childId])).to.eql([]);
+    expect(await getActiveSecurityAssignments(connection, [parentId, childId])).to.eql([]);
   });
 
   // AC2

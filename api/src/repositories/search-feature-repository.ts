@@ -19,13 +19,14 @@ import {
 import { SearchFeatureResultWithRelevancy } from '../services/search-feature-service.interface';
 import { ApiCursorPaginationOptions, ApiPaginationOptions } from '../zod-schema/pagination';
 import { BaseRepository } from './base-repository';
-import { dependencies as expressionEvaluation } from './expression-evaluation';
+import { buildDeniedEvidenceFeatureIdsQuery, dependencies as expressionEvaluation } from './expression-evaluation';
 import {
+  buildActiveSecurityCoverageQuery,
   buildCallerGrantsQuery,
   codePropertyValueJson,
   featureReferencePropertyValueJson,
-  isAccessibleToUser,
   isEffectivelySecured,
+  isSecurityAssignmentActive,
   isSubmissionFeatureCurrent,
   taxonPropertyValueJson
 } from './sql-fragments';
@@ -113,6 +114,23 @@ export class SearchFeatureRepository extends BaseRepository {
       options
     );
     const query = knex
+      .queryBuilder()
+      // The features this upload's active assignments name, under rules and categories that are not ended, as one
+      // bitmap. The walk stays inside the upload, and a feature is only ever in a bitmap of its own upload
+      // (every assignment writer selects within one upload), so this upload's rows are all that can name an ancestor.
+      // NULL when the upload has no such assignment: nothing is then secured.
+      .withMaterialized(
+        'upload_security_assigned',
+        knex.raw(
+          `SELECT rb_or_agg(assignment.assigned_feature_ids) AS feature_ids
+          FROM submission_upload_security_assignment assignment
+          JOIN security_rule sr ON sr.security_rule_id = assignment.security_rule_id AND sr.record_end_date IS NULL
+          JOIN security_category sc ON sc.security_category_id = sr.security_category_id AND sc.record_end_date IS NULL
+          WHERE assignment.submission_upload_id = ?::uuid
+            AND ${isSecurityAssignmentActive('assignment')}`,
+          [submissionUploadId]
+        )
+      )
       .from(featureIds.as('matches'))
       .join('submission_feature as sf', 'sf.submission_feature_id', 'matches.submission_feature_id')
       .join('feature_type as ft', 'ft.feature_type_id', 'sf.feature_type_id')
@@ -129,9 +147,10 @@ export class SearchFeatureRepository extends BaseRepository {
         'security.provenance',
         knex.raw('security.provenance IS NOT NULL AS is_secured')
       )
-      // Security is resolved per result row. Each ancestor step and each assignment lookup is keyed inside an
-      // OFFSET 0 fence, with the upload boundary applied to the step's result, so a row costs a few index probes
-      // however large the upload and however stale its statistics.
+      // Security is resolved per result row. Each ancestor step is keyed inside an OFFSET 0 fence, with the upload
+      // boundary applied to the step's result, so a row costs a few index probes however large the upload and
+      // however stale its statistics. Each ancestor is then tested against upload_security_assigned, the one bitmap
+      // loaded for the whole query: no stored bitmap is read per row.
       .joinRaw(
         `LEFT JOIN LATERAL (
         WITH RECURSIVE ancestors AS (
@@ -148,18 +167,10 @@ export class SearchFeatureRepository extends BaseRepository {
           ) parent
           WHERE parent.submission_upload_id = ?::uuid
         )
-        SELECT CASE WHEN bool_or(assignment.submission_feature_id = sf.submission_feature_id)
+        SELECT CASE WHEN bool_or(ancestors.target_id = sf.submission_feature_id)
           THEN 'direct' ELSE 'inherited' END AS provenance
         FROM ancestors
-        CROSS JOIN LATERAL (
-          SELECT sfs.submission_feature_id
-          FROM submission_feature_security sfs
-          JOIN security_rule sr ON sr.security_rule_id = sfs.security_rule_id AND sr.record_end_date IS NULL
-          JOIN security_category sc ON sc.security_category_id = sr.security_category_id AND sc.record_end_date IS NULL
-          WHERE sfs.submission_feature_id = ancestors.target_id
-            AND sfs.record_effective_date <= now() AND (sfs.record_end_date IS NULL OR now() < sfs.record_end_date)
-          OFFSET 0
-        ) assignment
+        WHERE rb_contains((SELECT feature_ids FROM upload_security_assigned), ancestors.target_id)
         HAVING count(*) > 0
       ) security ON true`,
         [submissionUploadId]
@@ -217,12 +228,15 @@ export class SearchFeatureRepository extends BaseRepository {
     } else if (securityContext.type === 'unrestricted') {
       searchUserId = undefined;
     }
+    // 'enclosing': the page statement built below declares active_security_coverage once, and the feature-ids
+    // subquery reads that declaration instead of loading the coverage a second time.
     const featureIds = expressionEvaluation.buildSearchFeatureIdsSubquery(
       anchorFeatureType,
       expression,
       searchUserId,
       filters,
-      queryOptions
+      queryOptions,
+      'enclosing'
     );
     const query = this.buildExpressionTreeSearchQuery(knex, anchorFeatureType, featureIds, queryOptions);
 
@@ -273,13 +287,18 @@ export class SearchFeatureRepository extends BaseRepository {
    * apply the caller access filter before checking for inaccessible secured matches — otherwise the
    * very features we want to detect would already be removed.
    *
-   * Implemented as an `EXISTS`/`LIMIT 1` probe over the unhydrated candidate set:
-   * - For authenticated users: true when any matched feature is effectively secured and NOT accessible
-   *   to the caller via the bitmap-based read path (`isAccessibleToUser`). A caller holding a blanket
-   *   grant (e.g. `urn:*:*:*`) over a feature secured before the scope's bitmap was refreshed may see a
-   *   transient false-positive banner until the bitmap refresh runs; this is accepted so the probe stays
-   *   consistent with the visible-results access filter (also bitmap-only).
-   * - For anonymous users: true when any matched feature is effectively secured (none are accessible).
+   * Implemented as a `LIMIT 1` probe. With an expression it starts from the expression's matches and tests each
+   * against the denied bitmap; with none it starts from the denied ids and joins out to the candidates of the type.
+   * Both report the same features:
+   * - For authenticated users: true when any matched feature is covered by an active security assignment and its id
+   *   is not in the caller's scope bitmap union. That is the set the visible-results filter (`isAccessibleToUser`)
+   *   removes for security, read from the same two bitmaps. A caller holding a blanket grant (e.g. `urn:*:*:*`)
+   *   over a feature secured before the scope's bitmap was refreshed may see a transient false-positive banner
+   *   until the bitmap refresh runs; this is accepted so the probe stays consistent with the visible-results
+   *   access filter (also bitmap-only).
+   * - For anonymous users: true when any matched feature is covered (none are accessible).
+   * - A current feature with no closure self-loop is hidden by the visible-results filter but is not reported here,
+   *   as before: it is not a search candidate until its closure is built.
    *
    * No feature data is selected — only the boolean is returned, so no hidden secured rows are exposed.
    *
@@ -300,56 +319,70 @@ export class SearchFeatureRepository extends BaseRepository {
     }
     const knex = getKnex();
 
-    const expressionFeatureIds = expression
-      ? expressionEvaluation.buildUnfilteredExpressionTreeFeatureIdsSubquery(anchorFeatureType, expression)
-      : null;
-
-    // Start from the tiny active-security set and project through closure to matching candidates. Broad
-    // searches commonly have millions of unsecured matches; scanning all of them just to prove the
-    // hidden-secured banner is false is the wrong direction.
-    const existsQuery = knex('submission_feature_security as sfs')
+    // `denied` is the set the count estimates deny: active coverage, minus the caller's scope bitmap union for a
+    // signed-in caller (anonymous: all of it). Coverage holds only features that had their closure self-loop when it
+    // was computed, and the candidate must still have it, so a denied id is exactly a candidate the visible-results
+    // filter (`isAccessibleToUser`) removes for being secured and not granted. The bitmaps are loaded once, in the
+    // CTEs.
+    const securityUserId = securityContext.type === 'user' ? securityContext.systemUserId : null;
+    const probeQuery = knex
+      .queryBuilder()
+      .modify((query) => {
+        if (securityUserId !== null) {
+          query.withMaterialized('caller_grants', buildCallerGrantsQuery(knex, securityUserId));
+        }
+      })
+      .withMaterialized('active_security_coverage', buildActiveSecurityCoverageQuery(knex))
       .select(knex.raw('1'))
-      .join('submission_feature_closure as ancestry', (join) => {
-        join
-          .on('ancestry.target_submission_feature_id', '=', 'sfs.submission_feature_id')
-          .andOn('ancestry.is_ancestor', '=', knex.raw('true'));
-      })
-      .join('submission_feature as sf', 'sf.submission_feature_id', 'ancestry.source_submission_feature_id')
-      .join('feature_type as ft', 'sf.feature_type_id', 'ft.feature_type_id')
-      .where('ft.name', anchorFeatureType)
-      .whereRaw(isSubmissionFeatureCurrent('sf'))
-      .whereRaw('sfs.record_effective_date <= now()')
-      .where((activeSecurity) => {
-        activeSecurity.whereNull('sfs.record_end_date').orWhereRaw('now() < sfs.record_end_date');
-      })
-      .whereExists(
-        knex('submission_feature_closure as sfc')
-          .select(knex.raw('1'))
-          .whereRaw('sfc.source_submission_feature_id = sf.submission_feature_id')
-          .whereRaw('sfc.target_submission_feature_id = sf.submission_feature_id')
-      )
       .limit(1);
 
-    expressionEvaluation.applySearchFeatureFilters(existsQuery, 'sf.submission_feature_id', filters);
-
-    if (expressionFeatureIds) {
-      existsQuery.join(expressionFeatureIds.clone().as('expression_matches'), function () {
-        this.on('expression_matches.submission_feature_id', '=', 'sf.submission_feature_id');
-      });
+    if (expression) {
+      // With an expression, start from its matches and test each against the denied bitmap, held as one row. The
+      // probe stops at the first denied match, and its cost does not grow with the number of covered ids: turning
+      // the bitmap into rows and joining them to the matches cost 0.7 s at 3.0M covered ids (measured for
+      // SIMSBIOHUB-1223).
+      //
+      // The matches come unfiltered by access, but with every search-result eligibility check, which
+      // `buildExpressionTargetIdsQuery` makes on each anchor: the anchor type, a current feature, and its closure
+      // self-loop. They are not repeated here. Repeated as joins they change nothing in the result and let the
+      // planner aggregate the whole closure first (511 ms against 1 ms for the same probe).
+      //
+      // An expression whose matches are mostly not denied still tests each match; one that matches nothing still
+      // walks the anchors of the type, as the search itself does.
+      probeQuery
+        .withMaterialized('denied', buildDeniedEvidenceFeatureIdsQuery(knex, securityUserId))
+        .from(
+          expressionEvaluation
+            .buildUnfilteredExpressionTreeFeatureIdsSubquery(anchorFeatureType, expression)
+            .as('expression_matches')
+        )
+        .whereRaw('rb_contains((SELECT feature_ids FROM denied), expression_matches.submission_feature_id)');
+      expressionEvaluation.applySearchFeatureFilters(probeQuery, 'expression_matches.submission_feature_id', filters);
+    } else {
+      // With no expression every current feature of the type matches, commonly millions of them unsecured. Start
+      // from the denied ids instead and join out to the candidates, so the probe stops at the first one of the type.
+      probeQuery
+        .withMaterialized(
+          'hidden',
+          knex.raw('SELECT rb_iterate(denied.feature_ids) AS submission_feature_id FROM (?) AS denied', [
+            buildDeniedEvidenceFeatureIdsQuery(knex, securityUserId)
+          ])
+        )
+        .from('hidden')
+        .join('submission_feature as sf', 'sf.submission_feature_id', 'hidden.submission_feature_id')
+        .join('feature_type as ft', 'sf.feature_type_id', 'ft.feature_type_id')
+        .where('ft.name', anchorFeatureType)
+        .whereRaw(isSubmissionFeatureCurrent('sf'))
+        .whereExists(
+          knex('submission_feature_closure as sfc')
+            .select(knex.raw('1'))
+            .whereRaw('sfc.source_submission_feature_id = sf.submission_feature_id')
+            .whereRaw('sfc.target_submission_feature_id = sf.submission_feature_id')
+        );
+      expressionEvaluation.applySearchFeatureFilters(probeQuery, 'sf.submission_feature_id', filters);
     }
 
-    // Authenticated: a secured match is hidden when the caller cannot access it. Reuses the shared
-    // isAccessibleToUser check (bitmap-based, identical to the visible-results access filter) so the
-    // banner stays consistent with which rows are actually shown. The candidate is already effectively
-    // secured here, so isAccessibleToUser falls through to its scope-bitmap branch.
-    // Anonymous context: every secured match is hidden.
-    if (securityContext.type === 'user') {
-      existsQuery
-        .withMaterialized('caller_grants', buildCallerGrantsQuery(knex, securityContext.systemUserId))
-        .whereRaw(`NOT ${isAccessibleToUser('sf.submission_feature_id')}`);
-    }
-
-    const response = await this.connection.knex(existsQuery);
+    const response = await this.connection.knex(probeQuery);
 
     return response.rows.length > 0;
   }
@@ -418,7 +451,8 @@ export class SearchFeatureRepository extends BaseRepository {
    *
    * @param {Knex} knex - Knex instance
    * @param {string | null} anchorFeatureType - Route anchor/result feature type
-   * @param {Knex.QueryBuilder} featureIds - Paginated subquery returning matching submission_feature_id values.
+   * @param {Knex.QueryBuilder} featureIds - Paginated subquery returning matching submission_feature_id values. It
+   *   must not declare `active_security_coverage` itself (built with `'enclosing'`): this statement declares it.
    * @param {SearchFeatureQueryOptions} queryOptions - Applied cursor pagination and sort options
    * @return {Knex.QueryBuilder} Knex query builder with security filter applied
    */
@@ -452,19 +486,38 @@ export class SearchFeatureRepository extends BaseRepository {
 
     const referenceScope = knex.raw(isSubmissionFeatureCurrent('referenced_sf'));
     const propertiesJoin = this.buildTypedPropertiesLateralJoinSql(referenceScope);
+    // active_security_coverage is declared here, once for the statement: is_secured and provenance read it out
+    // here for every kind of caller, and the access filter inside the feature-ids subquery reads the same
+    // declaration (a CTE is visible to every subquery of the statement that declares it). Downloads and the map's
+    // feature set run the feature-ids subquery without this query around it, and there it declares its own.
+    //
+    // provenance says how a covered feature is secured: 'direct' when an active assignment names the feature itself,
+    // 'inherited' when only an ancestor is named, NULL when no active assignment covers it. The features named by
+    // active assignments are loaded once as active_security_assigned, so each row costs two in-memory bitmap tests
+    // and no stored bitmap is probed per row. It reads the assignment table directly, with the same date
+    // predicate as active coverage (isSecurityAssignmentActive).
     const finalQuery = knex
+      .queryBuilder()
+      .withMaterialized('active_security_coverage', buildActiveSecurityCoverageQuery(knex))
+      .withMaterialized(
+        'active_security_assigned',
+        knex.raw(
+          `SELECT rb_or_agg(active_assignment.assigned_feature_ids) AS feature_ids
+          FROM submission_upload_security_assignment active_assignment
+          WHERE ${isSecurityAssignmentActive('active_assignment')}`
+        )
+      )
       .from(authorizedFeatures.as('authorized_features'))
       .select(
         'authorized_features.submission_feature_id',
         'authorized_features.parent_submission_feature_id',
-        knex.raw(`(SELECT CASE WHEN bool_or(sfs.submission_feature_id = authorized_features.submission_feature_id)
-          THEN 'direct' ELSE 'inherited' END
-          FROM submission_feature_closure c JOIN submission_feature_security sfs
-            ON sfs.submission_feature_id = c.target_submission_feature_id
-          WHERE c.source_submission_feature_id = authorized_features.submission_feature_id AND c.is_ancestor
-            AND sfs.record_effective_date <= now()
-            AND (sfs.record_end_date IS NULL OR now() < sfs.record_end_date)
-          HAVING count(*) > 0) AS provenance`),
+        knex.raw(`CASE
+          WHEN NOT COALESCE(rb_contains((SELECT feature_ids FROM active_security_coverage), authorized_features.submission_feature_id), false)
+            THEN NULL
+          WHEN COALESCE(rb_contains((SELECT feature_ids FROM active_security_assigned), authorized_features.submission_feature_id), false)
+            THEN 'direct'
+          ELSE 'inherited'
+        END AS provenance`),
         'authorized_features.submission_id',
         'authorized_features.uuid',
         'authorized_features.feature_type_id',

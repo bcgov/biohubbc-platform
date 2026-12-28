@@ -14,7 +14,12 @@ import {
   isAndEqualityExpression
 } from './expression-predicate-sql';
 import { applySearchQueryOptions } from './search-feature-pagination-sql';
-import { buildCallerGrantsQuery, buildSecurityFilter, isSubmissionFeatureCurrent } from './sql-fragments';
+import {
+  buildActiveSecurityCoverageQuery,
+  buildCallerGrantsQuery,
+  buildSecurityFilter,
+  isSubmissionFeatureCurrent
+} from './sql-fragments';
 
 /**
  * Pure SQL builders that compile an expression tree into Knex
@@ -40,6 +45,15 @@ import { buildCallerGrantsQuery, buildSecurityFilter, isSubmissionFeatureCurrent
  * knex QueryBuilders without ever executing SQL or holding a connection.
  */
 
+// Where the `active_security_coverage` CTE that a feature-id query's access filter reads is declared.
+//
+// - `'own'` (the default): the query declares it itself, so it is complete whether it runs alone or as a subquery.
+//   Downloads and the map's feature set run it this way.
+// - `'enclosing'`: the statement the query is nested in declares it, and the query reads that one. A CTE is visible
+//   to every subquery of the statement that declares it, so the coverage is loaded once for the whole statement. The
+//   query still reads the CTE: run alone, or nested in a statement that forgot to declare it, it fails with "relation
+//   active_security_coverage does not exist" and returns nothing.
+
 /**
  * Build a Knex subquery that returns submission_feature_id rows matching the
  * given expression tree, scoped to the anchor feature type — without executing.
@@ -59,16 +73,18 @@ import { buildCallerGrantsQuery, buildSecurityFilter, isSubmissionFeatureCurrent
  *   only), or `undefined` for no access filter, used for internal admin reads and for a data release, which is held
  *   behind a system administrator's decision.
  * @param {SearchFeatureQueryOptions} [options] - Optional anchor ordering and pagination
+ * @param {'own' | 'enclosing'} [coverage='own'] - Where `active_security_coverage` is declared.
  * @return {Knex.QueryBuilder} Unexecuted subquery returning submission_feature_id rows
  */
 export function buildExpressionTreeFeatureIdsSubquery(
   anchorFeatureType: string | null,
   expression: NormalizedExpressionTree,
   systemUserId: number | null | undefined,
-  options?: SearchFeatureQueryOptions
+  options?: SearchFeatureQueryOptions,
+  coverage: 'own' | 'enclosing' = 'own'
 ): Knex.QueryBuilder {
   const knex = getKnex();
-  return buildExpressionTargetIdsQuery(anchorFeatureType, expression, knex, systemUserId, options);
+  return buildExpressionTargetIdsQuery(anchorFeatureType, expression, knex, systemUserId, options, coverage);
 }
 
 /**
@@ -85,12 +101,14 @@ export function buildExpressionTreeFeatureIdsSubquery(
  *   only), or `undefined` for no access filter, used for internal admin reads and for a data release, which is held
  *   behind a system administrator's decision.
  * @param {SearchFeatureQueryOptions} [options] - Optional search ordering and page limit.
+ * @param {'own' | 'enclosing'} [coverage='own'] - Where `active_security_coverage` is declared.
  * @return {Knex.QueryBuilder} Unexecuted subquery returning submission_feature_id rows.
  */
 export function buildBroadFeatureTypeSubquery(
   featureTypeName: string | null,
   systemUserId: number | null | undefined,
-  options?: SearchFeatureQueryOptions
+  options?: SearchFeatureQueryOptions,
+  coverage: 'own' | 'enclosing' = 'own'
 ): Knex.QueryBuilder {
   const knex = getKnex();
   let query = knex('submission_feature as sf')
@@ -134,12 +152,18 @@ export function buildBroadFeatureTypeSubquery(
       );
   }
 
+  // The filter reads caller_grants for a signed-in caller and active_security_coverage for every filtered caller.
+  // Both are declared here, on the query that owns the filter, so it is complete whether it runs alone or nested;
+  // unless the caller says the enclosing statement declares the coverage, which is then loaded once for both.
   const securityFilter = buildSecurityFilter(knex, systemUserId, 'sf.submission_feature_id');
-  if (securityFilter) {
-    query = query.whereRaw(securityFilter);
-  }
   if (systemUserId) {
     query = query.withMaterialized('caller_grants', buildCallerGrantsQuery(knex, systemUserId));
+  }
+  if (securityFilter) {
+    if (coverage === 'own') {
+      query = query.withMaterialized('active_security_coverage', buildActiveSecurityCoverageQuery(knex));
+    }
+    query = query.whereRaw(securityFilter);
   }
 
   applySearchQueryOptions(query, 'sf', options);
@@ -238,6 +262,8 @@ export function buildUrnExpressionTreeFeatureIdsSubquery(
  * @param {number | null | undefined} systemUserId - Security context (null = anonymous, undefined = unrestricted).
  * @param {SearchFeatureFilters} [filters] - Submission/upload scope.
  * @param {SearchFeatureQueryOptions} [options] - Optional anchor ordering and pagination.
+ * @param {'own' | 'enclosing'} [coverage='own'] - Where `active_security_coverage` is declared. The
+ *   search page passes `'enclosing'`: its statement declares the CTE once, for this subquery and for its own columns.
  * @return {Knex.QueryBuilder} Unexecuted subquery returning submission_feature_id rows.
  */
 export function buildSearchFeatureIdsSubquery(
@@ -245,11 +271,12 @@ export function buildSearchFeatureIdsSubquery(
   expression: NormalizedExpressionTree | null,
   systemUserId: number | null | undefined,
   filters?: SearchFeatureFilters,
-  options?: SearchFeatureQueryOptions
+  options?: SearchFeatureQueryOptions,
+  coverage: 'own' | 'enclosing' = 'own'
 ): Knex.QueryBuilder {
   const featureIds = expression
-    ? dependencies.buildExpressionTreeFeatureIdsSubquery(anchorFeatureType, expression, systemUserId, options)
-    : dependencies.buildBroadFeatureTypeSubquery(anchorFeatureType, systemUserId, options);
+    ? dependencies.buildExpressionTreeFeatureIdsSubquery(anchorFeatureType, expression, systemUserId, options, coverage)
+    : dependencies.buildBroadFeatureTypeSubquery(anchorFeatureType, systemUserId, options, coverage);
 
   applySearchFeatureFilters(
     featureIds,
@@ -301,8 +328,9 @@ export function applySearchFeatureFilters(
 /**
  * Builds the current feature IDs used by the broad estimate path.
  *
- * Unlike the paginated broad search, this query resolves security as two small sets and removes
- * denied IDs once instead of evaluating the canonical access predicate for every matching feature.
+ * Unlike the paginated broad search, this query resolves security as one denied set (active coverage minus the
+ * caller's grants) and tests each id against it, instead of evaluating the canonical access predicate for every
+ * matching feature.
  * It deliberately omits closure self-loop readiness, matching the expression estimate's tolerance
  * for an asynchronously rebuilding closure while avoiding millions of point probes.
  *
@@ -317,7 +345,7 @@ export function buildBroadFeatureTypeCountSubquery(
   const knex = getKnex();
   const denied = buildDeniedEvidenceFeatureIdsQuery(knex, systemUserId);
 
-  // `denied` reads caller_grants, so caller_grants is declared first.
+  // `denied` reads caller_grants and active_security_coverage, so both are declared first.
   return knex
     .queryBuilder()
     .modify((query) => {
@@ -325,15 +353,14 @@ export function buildBroadFeatureTypeCountSubquery(
         query.withMaterialized('caller_grants', buildCallerGrantsQuery(knex, systemUserId));
       }
     })
-    .with('denied', denied)
+    .withMaterialized('active_security_coverage', buildActiveSecurityCoverageQuery(knex))
+    .withMaterialized('denied', denied)
     .from('submission_feature as sf')
     .select('sf.submission_feature_id')
     .join('feature_type as ft', 'ft.feature_type_id', 'sf.feature_type_id')
     .where('ft.name', featureTypeName)
     .whereRaw(isSubmissionFeatureCurrent('sf'))
-    .whereNotExists(
-      knex('denied').select(knex.raw('1')).whereRaw('denied.submission_feature_id = sf.submission_feature_id')
-    );
+    .whereRaw(isNotDeniedEvidence('sf.submission_feature_id'));
 }
 
 /**
@@ -383,7 +410,7 @@ export function buildExpressionTreeCountFeatureIdsSubquery(
   const denied = buildDeniedEvidenceFeatureIdsQuery(knex, systemUserId);
   const matchingAnchors = buildCountClauseAnchorIdsQuery(expression, anchorFeatureType, knex);
 
-  // `denied` reads caller_grants, so caller_grants is declared first.
+  // `denied` reads caller_grants and active_security_coverage, so both are declared first.
   return knex
     .queryBuilder()
     .modify((query) => {
@@ -391,11 +418,12 @@ export function buildExpressionTreeCountFeatureIdsSubquery(
         query.withMaterialized('caller_grants', buildCallerGrantsQuery(knex, systemUserId));
       }
     })
-    .with('denied', denied)
+    .withMaterialized('active_security_coverage', buildActiveSecurityCoverageQuery(knex))
+    .withMaterialized('denied', denied)
     .from(matchingAnchors.as('matching_anchors'))
     .select('matching_anchors.submission_feature_id')
     .whereRaw(buildExpressionAvailability(expression, knex))
-    .whereNotIn('matching_anchors.submission_feature_id', knex('denied').select('denied.submission_feature_id'));
+    .whereRaw(isNotDeniedEvidence('matching_anchors.submission_feature_id'));
 }
 
 /**
@@ -571,10 +599,7 @@ function buildPredicateAnchorIdsQuery(
       .distinct('count_related_anchor.submission_feature_id')
       .joinRaw('JOIN LATERAL (?) AS count_related_anchor ON true', [relatedAnchors])
       .whereRaw(closureSelfIsAvailable('count_evidence_self', 'count_property_evidence.submission_feature_id'))
-      .whereNotIn(
-        'count_property_evidence.submission_feature_id',
-        knex('denied').select('denied.submission_feature_id')
-      );
+      .whereRaw(isNotDeniedEvidence('count_property_evidence.submission_feature_id'));
   };
 
   const related = buildRelated(
@@ -690,7 +715,7 @@ function buildAndEqualityAnchorIdsQuery(
             .whereRaw('grouped_anchor_self.source_submission_feature_id = grouped_anchor.submission_feature_id')
             .whereRaw('grouped_anchor_self.target_submission_feature_id = grouped_anchor.submission_feature_id')
         )
-        .whereNotIn('p.submission_feature_id', knex('denied').select('denied.submission_feature_id')),
+        .whereRaw(isNotDeniedEvidence('p.submission_feature_id')),
       property.internal_predicate
     );
 
@@ -710,44 +735,49 @@ function buildAndEqualityAnchorIdsQuery(
 }
 
 /**
- * Builds the secured evidence IDs that the caller cannot access.
+ * Body of the `denied` CTE: the secured features the caller cannot access, as a single row with one `feature_ids`
+ * bitmap column.
  *
- * Count estimates deliberately start from the sparse active-security set rather than applying the
- * result-path security predicate to every evidence row. For a signed-in caller the secured set is
- * filtered to the ids that are not in the caller's scope bitmap union (the `caller_grants` CTE, which
- * the query that uses this one declares); a NULL union denies every secured id. The result path remains
- * authoritative and fail-closed; this estimate omits closure self-loop eligibility so historical or
- * not-yet-closed evidence may make the displayed approximate total high.
+ * Count estimates deliberately resolve security as one set rather than applying the result-path security predicate
+ * to every evidence row. The set is the active security coverage, and for a signed-in caller the coverage minus the
+ * caller's scope bitmap union; a NULL union removes nothing, so it denies every covered id. `feature_ids` is NULL
+ * when no assignment is active, which denies nothing.
+ *
+ * It reads the `active_security_coverage` CTE and, for a signed-in caller, the `caller_grants` CTE. The query that
+ * uses this one declares both before `denied`; without them it fails in the database.
+ *
+ * The result path remains authoritative and fail-closed; this estimate omits closure self-loop eligibility, so a
+ * current feature whose closure is not built yet is in no coverage and may make the displayed approximate total high.
+ *
+ * The hidden-secured probe (`SearchFeatureRepository.hasInaccessibleSecuredFeaturesByExpressionTree`) iterates the
+ * same set, so "secured and not granted" is defined in one place.
+ *
+ * @param {Knex} knex - Knex instance.
+ * @param {number | null} systemUserId - Security context (null = anonymous).
+ * @return {Knex.Raw} Raw `SELECT` returning one row (`feature_ids`: a `roaringbitmap`, or NULL), with no bindings.
  */
-function buildDeniedEvidenceFeatureIdsQuery(knex: Knex, systemUserId: number | null): Knex.QueryBuilder {
-  const secured = buildSecuredFeatureIdsQuery(knex);
-
+export function buildDeniedEvidenceFeatureIdsQuery(knex: Knex, systemUserId: number | null): Knex.Raw {
   if (systemUserId === null) {
-    return secured;
+    return knex.raw('SELECT feature_ids FROM active_security_coverage');
   }
 
-  return knex
-    .from(secured.as('secured'))
-    .select('secured.submission_feature_id')
-    .whereRaw(
-      'NOT COALESCE(rb_contains((SELECT feature_ids FROM caller_grants), secured.submission_feature_id), false)'
-    );
+  return knex.raw(
+    `SELECT rb_andnot(
+      (SELECT feature_ids FROM active_security_coverage),
+      COALESCE((SELECT feature_ids FROM caller_grants), rb_build('{}'::integer[]))
+    ) AS feature_ids`
+  );
 }
 
-/** Builds feature IDs affected by currently enforcing security assignments. */
-function buildSecuredFeatureIdsQuery(knex: Knex): Knex.QueryBuilder {
-  return knex('submission_feature_security as sfs')
-    .distinct({ submission_feature_id: 'security_closure.source_submission_feature_id' })
-    .join(
-      'submission_feature_closure as security_closure',
-      'security_closure.target_submission_feature_id',
-      'sfs.submission_feature_id'
-    )
-    .where('security_closure.is_ancestor', true)
-    .whereRaw('sfs.record_effective_date <= now()')
-    .where((activeSecurity) => {
-      activeSecurity.whereNull('sfs.record_end_date').orWhereRaw('now() < sfs.record_end_date');
-    });
+/**
+ * Predicate for a feature that is not in the `denied` CTE ({@link buildDeniedEvidenceFeatureIdsQuery}), which the
+ * query it is placed in, or a query that one is nested in, must declare.
+ *
+ * @param {string} featureIdExpr - Trusted SQL expression for the submission_feature_id to test.
+ * @return {string} Boolean SQL expression with zero placeholders.
+ */
+function isNotDeniedEvidence(featureIdExpr: string): string {
+  return `NOT COALESCE(rb_contains((SELECT feature_ids FROM denied), ${featureIdExpr}), false)`;
 }
 
 /**
@@ -767,6 +797,8 @@ function buildSecuredFeatureIdsQuery(knex: Knex): Knex.QueryBuilder {
  * @param {NormalizedExpressionTreeClause} clause - Predicate or expression clause.
  * @param {Knex} knex - Knex instance used to build the subquery.
  * @param {number | null} [systemUserId] - Security context (null = anonymous).
+ * @param {SearchFeatureQueryOptions} [options] - Optional anchor ordering and pagination.
+ * @param {'own' | 'enclosing'} [coverage='own'] - Where `active_security_coverage` is declared.
  * @return {Knex.QueryBuilder} Unexecuted subquery returning target submission_feature_id rows.
  */
 function buildExpressionTargetIdsQuery(
@@ -774,7 +806,8 @@ function buildExpressionTargetIdsQuery(
   clause: NormalizedExpressionTreeClause,
   knex: Knex,
   systemUserId?: number | null,
-  options?: SearchFeatureQueryOptions
+  options?: SearchFeatureQueryOptions,
+  coverage: 'own' | 'enclosing' = 'own'
 ): Knex.QueryBuilder {
   // A scalar LIMIT probe is deliberate here. PostgreSQL may decorrelate a regular EXISTS into a
   // closure-first semi-join, scanning every self-loop before the outer page LIMIT.
@@ -807,13 +840,18 @@ function buildExpressionTargetIdsQuery(
 
   applyPublishedExpressionClause(query, clause, knex, systemUserId);
 
+  // Declared once on the anchor query; the evidence filters nested in the expression clauses read the same CTEs:
+  // caller_grants for a signed-in caller, active_security_coverage for every filtered caller. When the caller says
+  // the enclosing statement declares the coverage, it is not declared again here and is loaded once for both.
   const anchorSecurityFilter = buildSecurityFilter(knex, systemUserId, 'anchor_sf.submission_feature_id');
-  if (anchorSecurityFilter) {
-    query.whereRaw(anchorSecurityFilter);
-  }
-  // Declared once on the anchor query; the evidence filters nested in the expression clauses read the same CTE.
   if (systemUserId) {
     query.withMaterialized('caller_grants', buildCallerGrantsQuery(knex, systemUserId));
+  }
+  if (anchorSecurityFilter) {
+    if (coverage === 'own') {
+      query.withMaterialized('active_security_coverage', buildActiveSecurityCoverageQuery(knex));
+    }
+    query.whereRaw(anchorSecurityFilter);
   }
 
   applySearchQueryOptions(query, 'anchor_sf', options);

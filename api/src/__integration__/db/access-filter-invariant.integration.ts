@@ -28,11 +28,16 @@ import { DataRequestService } from '../../services/data-request-service';
 import { DownloadPipelineService } from '../../services/download/download-pipeline-service';
 import { DownloadScheduleService } from '../../services/download/download-schedule-service';
 import { DownloadService } from '../../services/download/download-service';
-import { SubmissionFeatureClosureService } from '../../services/submission-feature-closure-service';
 import { TagRuleEvaluationService } from '../../services/tag-rule-evaluation-service';
 import { TicketService } from '../../services/ticket-service';
 import { createTestUpload } from '../helpers/test-feature-property-helpers';
-import { createPolicy, createPolicyStatement, secureFeature, setupFullAccess } from '../helpers/test-rbac-helpers';
+import {
+  computeClosureAndSecurityCoverage,
+  createPolicy,
+  createPolicyStatement,
+  secureFeature,
+  setupFullAccess
+} from '../helpers/test-rbac-helpers';
 import { createTestSubmission } from '../helpers/test-submission-helpers';
 
 /**
@@ -127,9 +132,9 @@ describe('Access filter invariant (integration)', function () {
     await secureFeature(connection, securedNotGrantedId);
     await secureFeature(connection, securedGrantedId);
 
-    const closureService = new SubmissionFeatureClosureService(connection);
-    await closureService.computeClosureForUpload(uploadId);
-    await closureService.computeClosureForUpload(grantedUploadId);
+    // Coverage holds what the closure held when it was computed, so it is recomputed once the closure is built.
+    await computeClosureAndSecurityCoverage(connection, uploadId);
+    await computeClosureAndSecurityCoverage(connection, grantedUploadId);
 
     await setupFullAccess(
       connection,

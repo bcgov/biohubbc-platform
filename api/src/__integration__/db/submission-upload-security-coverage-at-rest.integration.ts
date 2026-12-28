@@ -32,7 +32,7 @@ describe('AC7 submission upload security coverage at rest (integration)', functi
     connection.release();
   });
 
-  it('AC7 has a nullable roaringbitmap coverage_feature_ids column with a comment and no default', async () => {
+  it('AC7 has a NOT NULL roaringbitmap coverage_feature_ids column with a comment and no default', async () => {
     const response = await connection.sql(SQL`
       SELECT
         udt_name,
@@ -49,7 +49,7 @@ describe('AC7 submission upload security coverage at rest (integration)', functi
     `);
 
     expect(response.rows, 'coverage_feature_ids column').to.eql([
-      { udt_name: 'roaringbitmap', is_nullable: 'YES', column_default: null, has_comment: true }
+      { udt_name: 'roaringbitmap', is_nullable: 'NO', column_default: null, has_comment: true }
     ]);
   });
 
