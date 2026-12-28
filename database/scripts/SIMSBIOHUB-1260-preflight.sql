@@ -1,9 +1,18 @@
 -- SIMSBIOHUB-1260 pre-flight. Read-only. Run against DEV, TEST and PROD before the deploy, and keep the output.
 --
 -- Migration 20261217130000 moves each rule's expression from security_rule_expression onto security_rule and drops
--- that table, so these queries only work before it runs. Nothing here blocks the deploy: the migration handles
--- every result. The output says what to check afterwards.
+-- that table, so these queries only work before it runs. Nothing here stops the deploy.
+-- Query 0 says whether to export the table first. The migration handles every result of queries 1 and 2, which say
+-- what to check afterwards.
 SET search_path = biohub, public;
+
+-- 0. Every link in the table, ended ones included. Expected: 0 and 0.
+--    Ended links are not carried over by the migration and cannot be restored by rolling it back, and queries 1 and 2
+--    leave them out. If all_links is not 0, export the table before the deploy.
+SELECT
+  COUNT(*) AS all_links,
+  COUNT(*) FILTER (WHERE record_end_date IS NOT NULL) AS ended_links
+FROM security_rule_expression;
 
 -- 1. Rules by how many active expressions they have. Expected: 0 and 0, because the api has never written this table.
 --    rules_with_one: after the migration, that many rules have security_rule.expression_id set to the same expression.
