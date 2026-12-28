@@ -220,15 +220,16 @@ export async function seed(knex: Knex): Promise<void> {
       await insertClosureAndEdges(trx, fixture, idMap);
       await insertArtifactLinks(trx, fixture, idMap, chain, context);
       await insertSecurity(trx, fixture, idMap, context);
-      await buildSecurityAssignmentBitmaps(trx);
 
       await assertReplayedCounts(trx, fixture, chain.submissionId);
     });
   }
 
-  // A wildcard scope covers every fixture, so its bitmap is built once every fixture is in place.
+  // Both builds read across fixtures (every security row; a wildcard scope's features), so each runs once, after
+  // every fixture is in place.
   await knex.transaction(async (trx) => {
     await trx.raw(`SET SCHEMA 'biohub'; SET SEARCH_PATH = 'biohub','public';`);
+    await buildSecurityAssignmentBitmaps(trx);
     await buildScopeFeatureBitmaps(trx);
   });
 }
@@ -784,14 +785,14 @@ async function insertSecurity(
 }
 
 /**
- * Build `submission_upload_security_assignment` from the security rows just inserted.
+ * Build `submission_upload_security_assignment` from the seeded security rows.
  *
  * Every writer of `submission_feature_security` keeps the assignment bitmaps in step with its rows. The
  * migration that added the table backfilled it before any seed ran, when these rows did not exist, so
  * without this step a freshly seeded database has security rows that no bitmap holds.
  *
- * The statement reads every security row, not only this fixture's, and only adds: it merges into a
- * bitmap row that already exists and writes nothing when that row already holds its rows' features.
+ * The statement reads every security row, so it runs once, after every fixture is replayed. It only adds: it
+ * merges into a bitmap row that already exists and writes nothing when that row already holds its rows' features.
  */
 async function buildSecurityAssignmentBitmaps(knex: Knex): Promise<void> {
   await knex.raw(BUILD_SECURITY_ASSIGNMENT_BITMAPS_SQL);
