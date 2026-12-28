@@ -18,6 +18,7 @@ import { fileURLToPath } from 'url';
   process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = 0;
   // Express APP
   const app = express();
+  app.disable('x-powered-by');
   // Getting Port
   const port = process.env.APP_PORT || 7100;
   // Resource path
