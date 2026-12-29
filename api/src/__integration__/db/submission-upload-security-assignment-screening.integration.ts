@@ -149,7 +149,7 @@ describe('Submission upload security assignment bitmaps in screening (integratio
     return securityRuleId;
   }
 
-  /** Assign a rule to features through the manual review, so the rows and the bitmaps start in parity. */
+  /** Assign a rule to features through the manual review. */
   async function addRuleInReview(securityRuleId: number, ids: number[]): Promise<void> {
     await new SubmissionUploadReviewSecurityService(connection).insertSubmissionUploadReviewSecurityRuleAssignments(
       submissionId,

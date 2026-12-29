@@ -23,13 +23,6 @@ import { computeScopeHash } from '../../utils/scope-hash';
 export interface SecureFeatureOptions {
   /** Rule to assign. Defaults to security_rule_id 1 from seed data. */
   securityRuleId?: number;
-  /**
-   * Ignored. It once chose whether the helper also wrote a per-feature row (`submission_feature_security`). The
-   * helper stores the assignment in the bitmap only, which is all the readers read since SIMSBIOHUB-1223; the
-   * writer services still write the rows, until SIMSBIOHUB-1269. Still accepted because the ticket's acceptance
-   * tests pass `{ row: false }`.
-   */
-  row?: boolean;
   /** Date the assignment takes effect, `YYYY-MM-DD`. Defaults to today. */
   recordEffectiveDate?: string;
   /** Date the assignment ends, `YYYY-MM-DD`. Defaults to none. */

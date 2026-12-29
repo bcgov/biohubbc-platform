@@ -2,6 +2,7 @@ import { expect } from 'chai';
 import { describe } from 'mocha';
 import sinon from 'sinon';
 import { getMockDBConnection } from '../../__mocks__/db';
+import { ApiConflictError } from '../../errors/api-error';
 import { IFlattenedBlock } from '../../models/submission-feature';
 import { FeatureIngestionRepository } from '../../repositories/ingestion/feature-ingestion-repository';
 import { SubmissionFeatureIngestionService } from './submission-feature-ingestion-service';
@@ -155,15 +156,41 @@ describe('SubmissionFeatureIngestionService', () => {
     });
   });
   describe('deleteSubmissionFeaturesBySubmissionUploadId', () => {
-    it('soft-deletes features scoped to one submission upload attempt', async () => {
+    it('deletes the features of one submission upload attempt after the security guard has passed', async () => {
       const service = new SubmissionFeatureIngestionService(getMockDBConnection());
+      const guardStub = sinon
+        .stub(service.submissionFeatureSecurityService, 'lockSubmissionFeatureSecurityForFeatureDelete')
+        .resolves();
       const deleteStub = sinon
         .stub(FeatureIngestionRepository.prototype, 'deleteSubmissionFeaturesBySubmissionUploadId')
         .resolves();
 
       await service.deleteSubmissionFeaturesBySubmissionUploadId('submission-upload-1');
 
+      sinon.assert.callOrder(guardStub, deleteStub);
+      sinon.assert.calledOnceWithExactly(guardStub, 'submission-upload-1');
       expect(deleteStub.calledOnceWithExactly('submission-upload-1')).to.be.true;
+    });
+
+    it('deletes nothing when a security rule names a feature of the upload', async () => {
+      const service = new SubmissionFeatureIngestionService(getMockDBConnection());
+      const refusal = new ApiConflictError('refused');
+      sinon
+        .stub(service.submissionFeatureSecurityService, 'lockSubmissionFeatureSecurityForFeatureDelete')
+        .rejects(refusal);
+      const deleteStub = sinon
+        .stub(FeatureIngestionRepository.prototype, 'deleteSubmissionFeaturesBySubmissionUploadId')
+        .resolves();
+
+      let thrown: unknown;
+      try {
+        await service.deleteSubmissionFeaturesBySubmissionUploadId('submission-upload-1');
+      } catch (error) {
+        thrown = error;
+      }
+
+      expect(thrown).to.equal(refusal);
+      sinon.assert.notCalled(deleteStub);
     });
   });
   describe('getKnownFeatureTypeMap', () => {

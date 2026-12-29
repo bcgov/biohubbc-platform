@@ -54,7 +54,7 @@ export class SubmissionFeatureSecurityService extends DBService {
    * Takes the coverage lock, then the assignment locks of the successor upload and of every upload that holds a
    * feature rules are copied from ({@link lockSecurityAssignmentCopy}), and recomputes the coverage of the upload's
    * assignment bitmaps in the same transaction. The repository write changes the successor upload's assignment
-   * bitmaps and, in step with them, the per-feature rows (`submission_feature_security`).
+   * bitmaps.
    *
    * The copy is refused, and nothing is written, when the successors of one rule and source would need two date
    * pairs: an assignment row has one, and widening it would secure features for longer than their own assignment.
@@ -150,9 +150,9 @@ export class SubmissionFeatureSecurityService extends DBService {
 
   /**
    * Assign prevalidated rules to current upload features with review provenance. The repository write changes
-   * the upload's assignment bitmaps and, in step with them, the per-feature rows (`submission_feature_security`);
-   * bitmap rows it leaves empty are then deleted, and the coverage of the upload's rows for these rules is recomputed, even when every assignment already exists: coverage depends on
-   * the closure too, and a row whose coverage is already right is not rewritten.
+   * the upload's assignment bitmaps; bitmap rows it leaves empty are then deleted, and the coverage of the upload's
+   * rows for these rules is recomputed, even when every assignment already exists: coverage depends on the closure
+   * too, and a row whose coverage is already right is not rewritten.
    *
    * The add is refused, and nothing is written, when the review's own assignment row for one of the rules would gain
    * a feature and is not open (not yet in effect, or with an end date). An assignment row has one date pair, so making
@@ -167,11 +167,14 @@ export class SubmissionFeatureSecurityService extends DBService {
    * of the upload. So once a newer upload has replaced part of an upload, a rule is added to the rest of it by
    * identifier, or in the newer upload's review. A feature that ended with no successor is skipped as before.
    *
+   * It is refused too when a feature named by identifier no longer exists in any upload: ingestion deleted it after a
+   * failed attempt, and the retry loads it again under a new identifier. An identifier from another upload is skipped.
+   *
    * @param {InsertSubmissionFeatureSecurity} input Upload boundary, feature selection, and mutation inputs.
    * @returns {Promise<void>} Resolves after persisting the mutation.
    * @throws {ApiConflictError} When a lock is not granted within `SECURITY_COVERAGE_LOCK_TIMEOUT`, the review's
-   *   assignment row for a rule is not open, or a newer upload has replaced the upload or a feature the selection can
-   *   include.
+   *   assignment row for a rule is not open, a newer upload has replaced the upload or a feature the selection can
+   *   include, or a named feature has been deleted.
    */
   async insertSubmissionFeatureSecurity(input: InsertSubmissionFeatureSecurity): Promise<void> {
     const featureScope = await this.normalizeSubmissionFeatureSecurityFeatureScope(input.featureScope);
@@ -186,7 +189,7 @@ export class SubmissionFeatureSecurityService extends DBService {
     );
     if (replaced.upload_ended || replaced.selection_replaced) {
       throw new ApiConflictError(
-        'The rule cannot be added: this upload has no current features, or a newer upload has replaced features in the selection. Add the rule in the newer upload, or select current features by identifier',
+        'The rule cannot be added: this upload has no current features, or features in the selection were replaced, by a newer upload or by loading this upload again. Reload the page and select the individual features to secure, or add the rule in the newer upload',
         [{ uploadEnded: replaced.upload_ended, selectionReplaced: replaced.selection_replaced }]
       );
     }
@@ -209,9 +212,8 @@ export class SubmissionFeatureSecurityService extends DBService {
 
   /**
    * Assign screened rules to the current upload features they match, with the screening event as provenance. The
-   * repository write changes the upload's assignment bitmaps and, in step with them, the per-feature rows
-   * (`submission_feature_security`); bitmap rows it leaves empty are then deleted, and the coverage of the upload's
-   * rows is recomputed.
+   * repository write changes the upload's assignment bitmaps; bitmap rows it leaves empty are then deleted, and the
+   * coverage of the upload's rows is recomputed.
    *
    * The screening is refused, and nothing is written, when the event's own assignment row for a rule would gain a
    * feature and is not open, for the reason given on {@link insertSubmissionFeatureSecurity}.
@@ -246,9 +248,8 @@ export class SubmissionFeatureSecurityService extends DBService {
 
   /**
    * Remove requested rules from current upload features; empty rule IDs remove nothing. The repository
-   * write changes the upload's assignment bitmaps and, in step with them, the per-feature rows
-   * (`submission_feature_security`); bitmap rows it leaves empty are then deleted, and the coverage of the upload's
-   * rows for these rules is recomputed, even when no assignment was removed.
+   * write changes the upload's assignment bitmaps; bitmap rows it leaves empty are then deleted, and the coverage
+   * of the upload's rows for these rules is recomputed, even when no assignment was removed.
    *
    * @param {DeleteSubmissionFeatureSecurityRules} input Upload boundary, feature selection, and mutation inputs.
    * @returns {Promise<void>} Resolves after persisting the mutation.
@@ -272,9 +273,9 @@ export class SubmissionFeatureSecurityService extends DBService {
 
   /**
    * Clear all direct assignments from current upload features. The repository write changes the upload's
-   * assignment bitmaps and, in step with them, the per-feature rows (`submission_feature_security`); bitmap rows it
-   * leaves empty are then deleted, and the coverage of the upload's rows is recomputed for the rules that lost a feature. A reset names no rules, and recomputing every rule of
-   * the upload would cost the request too much.
+   * assignment bitmaps; bitmap rows it leaves empty are then deleted, and the coverage of the upload's rows is
+   * recomputed for the rules that lost a feature. A reset names no rules, and recomputing every rule of the upload
+   * would cost the request too much.
    *
    * @param {DeleteSubmissionFeatureSecurity} input Upload boundary, feature selection, and mutation inputs.
    * @returns {Promise<void>} Resolves after persisting the mutation.
@@ -316,16 +317,45 @@ export class SubmissionFeatureSecurityService extends DBService {
   }
 
   /**
+   * Lock an upload's assignments before its never-published features are deleted, and refuse when a rule names one.
+   *
+   * A bitmap has no foreign key on the ids inside it, so the database does not stop the delete. Ingesting the upload
+   * again would give the feature a new id, and the rule would be lost.
+   *
+   * Call in the transaction that deletes, before the delete. A rule add that started first has committed when this
+   * reads. One that names a deleted feature and starts later waits until the delete commits, and is then refused
+   * because the feature is gone, also when a retry has since loaded the upload again
+   * ({@link insertSubmissionFeatureSecurity}).
+   *
+   * Takes no coverage lock, because it changes no assignment. No wait limit, because this runs in a job.
+   *
+   * @param {string} submissionUploadId Upload whose never-published features are about to be deleted.
+   * @returns {Promise<void>} Resolves when no rule names a feature the delete would remove.
+   * @throws {ApiConflictError} When a rule names one of those features.
+   * @memberof SubmissionFeatureSecurityService
+   */
+  async lockSubmissionFeatureSecurityForFeatureDelete(submissionUploadId: string): Promise<void> {
+    await this.submissionFeatureSecurityRepository.lockSecurityAssignmentUpload(submissionUploadId);
+    const rules = await this.submissionFeatureSecurityRepository.getUnpublishedSubmissionFeatureSecurityRules(
+      submissionUploadId
+    );
+    if (rules.length) {
+      throw new ApiConflictError('The features of this upload cannot be deleted: a security rule is assigned to them', [
+        { securityRuleIds: this.getDistinctSecurityRuleIds(rules) }
+      ]);
+    }
+  }
+
+  /**
    * Take the two locks every writer of an upload's assignments holds, in the one order all of them use: the
    * submission's coverage lock, shared, then the upload's assignment lock.
    *
    * Call before the first statement that reads or writes the upload's assignments. Waiting for the coverage lock
-   * while holding assignment rows could deadlock with the closure job, which updates those rows. The unique
-   * key of the per-feature rows (a feature and a rule) does not keep the bitmaps right, which are kept per source,
-   * so the assignment lock does: the writer statements read the upload's bitmaps and
-   * write them back, so a writer that started beside another could assign one feature under two sources, or write
-   * back a feature the other had just removed. Holding it to the end of the transaction also means the coverage
-   * recompute that follows sees no half-finished write of the upload.
+   * while holding assignment rows could deadlock with the closure job, which updates those rows. No
+   * constraint keeps a feature in one source's bitmap per rule, so the assignment lock does: the writer statements
+   * read the upload's bitmaps and write them back, so a writer that started beside another could assign one feature
+   * under two sources, or write back a feature the other had just removed. Holding it to the end of the transaction
+   * also means the coverage recompute that follows sees no half-finished write of the upload.
    *
    * @param {number} submissionId Submission that owns the upload.
    * @param {string} submissionUploadId Upload whose assignments the caller changes.
@@ -385,9 +415,9 @@ export class SubmissionFeatureSecurityService extends DBService {
   }
 
   /**
-   * The rules a writer refused, each once and in id order, for the error a caller reads.
+   * The rules behind a refusal, each once and in id order, for the error a caller reads.
    *
-   * @param {{ security_rule_id: number }[]} refused Rows a writer statement returned instead of writing.
+   * @param {{ security_rule_id: number }[]} refused Rows that caused the refusal.
    * @returns {number[]} Distinct rule ids, ascending.
    */
   private getDistinctSecurityRuleIds(refused: { security_rule_id: number }[]): number[] {

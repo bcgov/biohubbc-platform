@@ -204,7 +204,7 @@ export async function seed(knex: Knex): Promise<void> {
       await insertProperties(trx, fixture, idMap, context);
       await insertClosureAndEdges(trx, fixture, idMap);
       await insertArtifactLinks(trx, fixture, idMap, chain, context);
-      await insertSecurity(trx, fixture, idMap, chain, context);
+      await insertSecurity(trx, fixture, idMap, chain);
 
       await assertReplayedCounts(trx, fixture, chain.submissionId);
     });
@@ -735,10 +735,6 @@ async function insertArtifactLinks(
  * The fixture lists one entry per feature and rule; they are grouped here by rule. Every feature of a fixture is in
  * its one upload.
  *
- * Each entry is also written as a `submission_feature_security` row, with no source and the same default dates. The
- * api reads the bitmaps only, and its writers keep the rows in step with them until the table is dropped
- * (SIMSBIOHUB-1269), so a seeded database starts with the two in agreement.
- *
  * The rule is resolved by name (retired-tolerant) rather than by id: rule ids are assigned by migration
  * order and shift across environments, so binding by id risks applying the wrong rule.
  */
@@ -746,8 +742,7 @@ async function insertSecurity(
   knex: Knex,
   fixture: SnapshotFixture,
   idMap: Map<string, number>,
-  chain: FkChain,
-  context: SeedContext
+  chain: FkChain
 ): Promise<void> {
   if (fixture.security.length === 0) {
     return;
@@ -770,20 +765,13 @@ async function insertSecurity(
     ruleIdByName.set(name, rule.security_rule_id);
   }
 
-  const rows = fixture.security.map((row) => ({
-    submission_feature_id: resolveOrThrow(idMap, row.feature_uuid, 'security feature'),
-    security_rule_id: resolveOrThrow(ruleIdByName, row.security_rule_name, 'security_rule'),
-    create_user: context.systemUserId
-  }));
-
-  await knex.batchInsert('submission_feature_security', rows, BATCH_SIZE);
-
   const featureIdsByRuleId = new Map<number, number[]>();
 
-  for (const row of rows) {
-    const featureIds = featureIdsByRuleId.get(row.security_rule_id) ?? [];
-    featureIds.push(row.submission_feature_id);
-    featureIdsByRuleId.set(row.security_rule_id, featureIds);
+  for (const row of fixture.security) {
+    const securityRuleId = resolveOrThrow(ruleIdByName, row.security_rule_name, 'security_rule');
+    const featureIds = featureIdsByRuleId.get(securityRuleId) ?? [];
+    featureIds.push(resolveOrThrow(idMap, row.feature_uuid, 'security feature'));
+    featureIdsByRuleId.set(securityRuleId, featureIds);
   }
 
   for (const [securityRuleId, featureIds] of featureIdsByRuleId) {

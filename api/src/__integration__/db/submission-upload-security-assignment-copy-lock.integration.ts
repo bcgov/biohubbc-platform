@@ -170,13 +170,6 @@ describe('Submission upload security successor copy beside a baseline add (integ
           SELECT submission_upload_id FROM submission_upload WHERE submission_id = ${submissionId}
         );
       `);
-      // The writers still write the per-feature rows beside the bitmaps.
-      await cleanupConnection.sql(SQL`
-        DELETE FROM submission_feature_security
-        WHERE submission_feature_id IN (
-          SELECT submission_feature_id FROM submission_feature WHERE submission_id = ${submissionId}
-        );
-      `);
       await cleanupConnection.sql(SQL`DELETE FROM submission_feature WHERE submission_id = ${submissionId};`);
       await cleanupConnection.sql(SQL`DELETE FROM submission_validation WHERE submission_id = ${submissionId};`);
       await cleanupConnection.sql(SQL`

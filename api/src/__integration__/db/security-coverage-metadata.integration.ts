@@ -7,8 +7,7 @@
 // - The hidden-secured notice: whether a matching secured feature exists that the caller cannot access.
 // - The feature page: `secured` and `security_reasons`.
 //
-// Features are secured the way the finished system secures them: in the assignment bitmap only, with no
-// `submission_feature_security` row (`secureFeature(..., { row: false })`).
+// Features are secured in the assignment bitmap (`secureFeature`).
 //
 // Uses a transaction that is ROLLED BACK after each test, so no data is persisted.
 //
@@ -198,8 +197,8 @@ describe('Security coverage metadata (integration)', function () {
     const ownRule = await createSecurityRule('A');
 
     await new SubmissionFeatureClosureService(connection).computeClosureForUpload(uploadId);
-    await secureFeature(connection, direct, { row: false, securityRuleId: parentRule.securityRuleId });
-    await secureFeature(connection, both, { row: false, securityRuleId: ownRule.securityRuleId });
+    await secureFeature(connection, direct, { securityRuleId: parentRule.securityRuleId });
+    await secureFeature(connection, both, { securityRuleId: ownRule.securityRuleId });
 
     return { submissionId, uploadId, direct, inherited, both, unsecured, parentRule, ownRule };
   }
@@ -398,7 +397,7 @@ describe('Security coverage metadata (integration)', function () {
       const rule = await createSecurityRule('A');
 
       await new SubmissionFeatureClosureService(connection).computeClosureForUpload(uploadId);
-      await secureFeature(connection, parent, { row: false, securityRuleId: rule.securityRuleId });
+      await secureFeature(connection, parent, { securityRuleId: rule.securityRuleId });
 
       return { submissionId, child };
     }

@@ -5,6 +5,7 @@ import { computeSubmissionFeatureContentHash } from '../../utils/feature-content
 import { getLogger } from '../../utils/logger';
 import { normalizeCase } from '../../utils/normalize';
 import { DBService } from '../db-service';
+import { SubmissionFeatureSecurityService } from '../submission-feature-security-service';
 
 /**
  * Service for ingesting shallow-validated submission feature batches.
@@ -16,6 +17,7 @@ import { DBService } from '../db-service';
  */
 export class SubmissionFeatureIngestionService extends DBService {
   featureIngestionRepository: FeatureIngestionRepository;
+  submissionFeatureSecurityService: SubmissionFeatureSecurityService;
   defaultLog = getLogger('services/ingestion/submission-feature-ingestion-service');
   private knownFeatureTypeMapPromise: Promise<Map<string, number>> | null = null;
 
@@ -28,6 +30,7 @@ export class SubmissionFeatureIngestionService extends DBService {
   constructor(connection: IDBConnection) {
     super(connection);
     this.featureIngestionRepository = new FeatureIngestionRepository(connection);
+    this.submissionFeatureSecurityService = new SubmissionFeatureSecurityService(connection);
   }
 
   /**
@@ -127,13 +130,18 @@ export class SubmissionFeatureIngestionService extends DBService {
   }
 
   /**
-   * Delete pending rows from an incomplete ingestion attempt.
+   * Delete pending rows from an incomplete ingestion attempt. Refused, with nothing deleted, when a security rule
+   * names one of them.
+   *
+   * Call in one transaction: the lock that keeps a rule from being added during the delete lasts until it ends.
    *
    * @param {string} submissionUploadId Submission upload identifier whose pending features are removed.
    * @returns {Promise<void>} Resolves after pending feature rows for the upload have been deleted.
+   * @throws {ApiConflictError} When a security rule names a pending feature of the upload.
    * @memberof SubmissionFeatureIngestionService
    */
   async deleteSubmissionFeaturesBySubmissionUploadId(submissionUploadId: string): Promise<void> {
+    await this.submissionFeatureSecurityService.lockSubmissionFeatureSecurityForFeatureDelete(submissionUploadId);
     await this.featureIngestionRepository.deleteSubmissionFeaturesBySubmissionUploadId(submissionUploadId);
   }
 

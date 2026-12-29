@@ -2,7 +2,11 @@ import SQL from 'sql-template-strings';
 import { FeatureType } from '../../models/feature-type';
 import { SubmissionFeatureIngestionRecord } from '../../models/submission-feature';
 import { BaseRepository } from '../base-repository';
-import { resolveSubmissionFeatureParentId, submissionFeatureParentSourceId } from '../sql-fragments';
+import {
+  isSubmissionFeatureNeverPublished,
+  resolveSubmissionFeatureParentId,
+  submissionFeatureParentSourceId
+} from '../sql-fragments';
 
 /**
  * A repository class for ingestion-related data access.
@@ -160,16 +164,20 @@ export class FeatureIngestionRepository extends BaseRepository {
   /**
    * Delete never-published feature rows from an incomplete ingestion attempt.
    *
+   * {@link SubmissionFeatureSecurityRepository.getUnpublishedSubmissionFeatureSecurityRules} guards this delete and must
+   * select the same features. A condition added here is added there too.
+   *
    * @param {string} submissionUploadId The submission_upload_id (UUID).
    * @returns {Promise<void>} Resolves after all never-published feature rows for the upload have been deleted.
    * @memberof FeatureIngestionRepository
    */
   async deleteSubmissionFeaturesBySubmissionUploadId(submissionUploadId: string): Promise<void> {
     const sqlStatement = SQL`
-      DELETE FROM submission_feature
-      WHERE submission_upload_id = ${submissionUploadId}::uuid
-        AND record_effective_date IS NULL;
-    `;
+      DELETE FROM submission_feature AS sf
+      WHERE sf.submission_upload_id = ${submissionUploadId}::uuid
+        AND `;
+    sqlStatement.append(isSubmissionFeatureNeverPublished('sf'));
+    sqlStatement.append(SQL`;`);
 
     await this.connection.sql(sqlStatement);
   }

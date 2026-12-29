@@ -23,6 +23,20 @@ export function isSubmissionFeaturePublished(alias: string): string {
 }
 
 /**
+ * Predicate for a submission_feature row that has never been published.
+ *
+ * Not the opposite of {@link isSubmissionFeaturePublished}: a row with a publication date in the future is neither.
+ *
+ * The ingestion delete and the guard that runs before it both use this.
+ *
+ * @param alias SQL alias for submission_feature.
+ * @returns SQL predicate with zero placeholders.
+ */
+export function isSubmissionFeatureNeverPublished(alias: string): string {
+  return `${alias}.record_effective_date IS NULL`;
+}
+
+/**
  * Predicate for a feature that has not been withdrawn: it is published, or the upload that holds it is active.
  *
  * Deleting an upload ends only the `submission_upload` row, so its unreviewed features must be excluded here.
@@ -522,42 +536,5 @@ export function mergeIntoSecurityAssignmentBitmap(alias: string): string {
     DO UPDATE SET
       assigned_feature_ids = rb_runoptimize(rb_or(${alias}.assigned_feature_ids, EXCLUDED.assigned_feature_ids))
     WHERE NOT rb_contains(${alias}.assigned_feature_ids, EXCLUDED.assigned_feature_ids)
-  `;
-}
-
-/**
- * `ON CONFLICT` clause for an insert into `submission_feature_security` that a writer makes beside its write of the
- * assignment bitmaps (`submission_upload_security_assignment`), for each feature a bitmap row gains.
- *
- * A feature has one row per rule, whatever its source (`submission_feature_security_uk1`), while the bitmaps are
- * kept per source. So the row that already exists takes the source and dates the `INSERT` proposes, which are those
- * of the bitmap row the feature is in after the statement. A conflict is a reactivation (the feature leaves an ended
- * or not yet effective bitmap row of another source for the writer's), or a row no bitmap of the upload names for the
- * rule. Either way the bitmaps decide, because they are what the readers read.
- *
- * A row that already has the proposed source and dates is not rewritten: the audit trigger stamps every row that is.
- *
- * @param alias SQL alias the `INSERT` gives `submission_feature_security`.
- * @returns SQL clause with zero placeholders, to follow the `INSERT ... SELECT`.
- */
-export function mergeIntoSubmissionFeatureSecurityRow(alias: string): string {
-  return `
-    ON CONFLICT (submission_feature_id, security_rule_id)
-    DO UPDATE SET
-      submission_upload_review_id = EXCLUDED.submission_upload_review_id,
-      submission_upload_security_id = EXCLUDED.submission_upload_security_id,
-      record_effective_date = EXCLUDED.record_effective_date,
-      record_end_date = EXCLUDED.record_end_date
-    WHERE (
-        ${alias}.submission_upload_review_id,
-        ${alias}.submission_upload_security_id,
-        ${alias}.record_effective_date,
-        ${alias}.record_end_date
-      ) IS DISTINCT FROM (
-        EXCLUDED.submission_upload_review_id,
-        EXCLUDED.submission_upload_security_id,
-        EXCLUDED.record_effective_date,
-        EXCLUDED.record_end_date
-      )
   `;
 }
