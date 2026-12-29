@@ -11,6 +11,7 @@ import type { ReadPredicateNodeRow } from '../models/predicate';
 import { ExpressionClauseRepository } from '../repositories/expression-clause-repository';
 import { ExpressionRepository } from '../repositories/expression-repository';
 import { PredicateRepository } from '../repositories/predicate-repository';
+import { optimizeExpression } from '../utils/expression-optimization';
 import { DBService } from './db-service';
 import { ExpressionTreeNormalizationService } from './expression-tree-normalization-service';
 import type {
@@ -36,6 +37,7 @@ import type {
  * 2. Reuse existing anchors by hash when possible (dedupe by semantic identity).
  * 3. Insert missing expression/predicate anchors and clause edges when needed.
  * 4. Reconstruct a stored expression tree back into API shape.
+ * 5. Prepare an expression tree, from a request or saved, for matching features.
  *
  * Important design detail:
  * Hashes are semantic, not positional row IDs. Two separately submitted trees
@@ -118,6 +120,34 @@ export class ExpressionTreeService extends DBService {
    */
   async readExpressionTree(expressionId: string): Promise<ExpressionTree> {
     return this.reconstructExpressionTreeFromStorage(expressionId, new Set<string>());
+  }
+
+  /**
+   * Prepare an expression tree for matching features.
+   *
+   * Validates the tree, resolves its property metadata and builds typed internal
+   * predicates, then removes duplicate conditions and groups compatible ones.
+   * The SQL that matches features expects a tree in this form.
+   *
+   * @param {ExpressionTree} expressionTree - Root expression tree to prepare.
+   * @return {Promise<NormalizedExpressionTree>} Normalized and optimized expression tree.
+   * @memberof ExpressionTreeService
+   */
+  async prepareExpressionTree(expressionTree: ExpressionTree): Promise<NormalizedExpressionTree> {
+    const normalizedExpression = await this.expressionTreeNormalizationService.normalize(expressionTree);
+    return optimizeExpression(normalizedExpression);
+  }
+
+  /**
+   * Read a stored expression tree by root expression id and prepare it for matching features.
+   *
+   * @param {string} expressionId - Root expression identifier.
+   * @return {Promise<NormalizedExpressionTree>} Normalized and optimized expression tree.
+   * @memberof ExpressionTreeService
+   */
+  async readPreparedExpressionTree(expressionId: string): Promise<NormalizedExpressionTree> {
+    const expressionTree = await this.readExpressionTree(expressionId);
+    return this.prepareExpressionTree(expressionTree);
   }
 
   /**
