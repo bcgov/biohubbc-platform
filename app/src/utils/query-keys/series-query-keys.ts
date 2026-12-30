@@ -73,6 +73,23 @@ const assignableSubmissions = (seriesId: number, keyword: string) =>
   [...all(), 'admin', 'assignable-submissions', seriesId, { keyword }] as const;
 
 /**
+ * Key of one search of a contributor's series for a series picker.
+ *
+ * @param {string} clientId The client id of the contributor searched; an empty string for the caller's own client.
+ * @param {string} keyword The series path search sent.
+ * @returns The series options key.
+ */
+const options = (clientId: string, keyword: string) => [...all(), 'options', { clientId, keyword }] as const;
+
+/**
+ * Key of the series one submission is filed in.
+ *
+ * @param {number} submissionId The submission.
+ * @returns The submission series key.
+ */
+const submissionSeries = (submissionId: number) => [...all(), 'submission', submissionId] as const;
+
+/**
  * Query keys for series, ordered from broad to narrow so that each prefix names the set of queries a change
  * invalidates.
  */
@@ -84,5 +101,7 @@ export const seriesQueryKeys = {
   adminDetail,
   adminSubmissionsAll,
   adminSubmissions,
-  assignableSubmissions
+  assignableSubmissions,
+  options,
+  submissionSeries
 };

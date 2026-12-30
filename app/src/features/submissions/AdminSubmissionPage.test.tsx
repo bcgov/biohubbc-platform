@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   getDefaultBlueprint: vi.fn(),
   updateDefaultBlueprint: vi.fn(),
   getBlueprints: vi.fn(),
+  getSubmissionSeries: vi.fn(),
   setSnackbar: vi.fn(),
   createSubmissionDownload: vi.fn(),
   roleNames: [] as string[]
@@ -28,6 +29,7 @@ vi.mock('hooks/useApi', () => ({
       updateSubmissionDefaultBlueprint: mocks.updateDefaultBlueprint
     },
     blueprints: { getBlueprints: mocks.getBlueprints },
+    series: { getAdminSubmissionSeries: mocks.getSubmissionSeries },
     download: { createSubmissionDownload: mocks.createSubmissionDownload }
   })
 }));
@@ -106,6 +108,12 @@ describe('AdminSubmissionPage', () => {
       publish_timestamp: null
     });
     mocks.listUploads.mockResolvedValue({ uploads: [upload], pagination: { total: 11 } });
+    mocks.getSubmissionSeries.mockResolvedValue({
+      submission_id: 7,
+      name: 'Submission seven',
+      series_id: null,
+      series_path: null
+    });
   });
 
   it('shows scoped uploads by default and navigates to the clicked upload', async () => {
@@ -238,7 +246,8 @@ describe('AdminSubmissionPage', () => {
     expect(metadata.getByRole('row', { name: 'create_user 42' })).toBeVisible();
     expect(metadata.getByRole('row', { name: 'create_date 2026-09-01T12:00:00Z' })).toBeVisible();
     expect(metadata.getByRole('row', { name: 'contributor_name SIMS' })).toBeVisible();
-    expect(metadata.getAllByRole('row')).toHaveLength(7);
+    expect(await metadata.findByRole('row', { name: 'series None' })).toBeVisible();
+    expect(metadata.getAllByRole('row')).toHaveLength(8);
     expect(metadata.queryByText('contributor_id')).not.toBeInTheDocument();
     expect(metadata.queryByText('update_date')).not.toBeInTheDocument();
     expect(metadata.queryByText('update_user')).not.toBeInTheDocument();

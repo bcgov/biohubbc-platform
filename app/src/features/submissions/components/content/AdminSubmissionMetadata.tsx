@@ -8,21 +8,29 @@ import { SYSTEM_ROLE } from 'constants/roles';
 import { useApi } from 'hooks/useApi';
 import { useAuthStateContext } from 'hooks/useAuthStateContext';
 import { SubmissionRecordWithSecurity } from 'interfaces/useSubmissionsApi.interface';
-import { useMemo, useState } from 'react';
+import { ReactNode, useMemo, useState } from 'react';
 import { hasAtLeastOneValidValue } from 'utils/authUtils';
+import { seriesQueryKeys } from 'utils/query-keys/series-query-keys';
 import { submissionQueryKeys } from 'utils/query-keys/submission-query-keys';
+import { buildAdminSeriesPath } from 'utils/routes';
+import { formatSeriesPath } from 'utils/series';
 import { SubmissionDefaultBlueprintDialog } from '../dialog/SubmissionDefaultBlueprintDialog';
+import { SeriesPathLinks } from './SeriesPathLinks';
 
 interface SubmissionMetadataRow {
   id: string;
   property: string;
+  /** The value as text or a number, which is also the cell's tooltip. */
   value: string | number | null;
+  /** What the cell shows in place of the plain value, for a value that holds links. Its row grows to show all of it. */
+  content?: ReactNode;
   onEdit?: () => void;
 }
 
 /**
- * Display submission identity, contributor, creation fields and the default blueprint in the standard metadata grid.
- * System administrators can edit the default blueprint that the submission's future uploads use.
+ * Display submission identity, contributor, series, creation fields and the default blueprint in the standard metadata
+ * grid. Each series of the submission's series path links to its administrative page. System administrators can edit the
+ * default blueprint that the submission's future uploads use.
  *
  * @param props Submission whose metadata is displayed.
  * @returns {JSX.Element} Metadata page section and its default blueprint dialog.
@@ -39,8 +47,13 @@ export const AdminSubmissionMetadata = ({ submission }: { submission: Submission
         headerName: 'Value',
         flex: 0.7,
         renderCell: (params) => (
-          <Typography variant="body2" noWrap title={String(params.value ?? '')} sx={{ width: '100%' }}>
-            {params.value}
+          <Typography
+            variant="body2"
+            noWrap={!params.row.content}
+            title={String(params.value ?? '')}
+            className={params.row.content ? 'wrapped-value' : undefined}
+            sx={{ width: '100%', py: params.row.content ? 2 : 0 }}>
+            {params.row.content ?? params.value}
           </Typography>
         )
       },
@@ -71,10 +84,25 @@ export const AdminSubmissionMetadata = ({ submission }: { submission: Submission
     !defaultBlueprintQuery.isPending &&
     hasAtLeastOneValidValue([SYSTEM_ROLE.SYSTEM_ADMIN], authStateContext.biohubUserWrapper.roleNames);
 
+  const seriesQuery = useQuery({
+    queryKey: seriesQueryKeys.submissionSeries(submissionId),
+    queryFn: ({ signal }) => api.series.getAdminSubmissionSeries(submissionId, { signal })
+  });
+  // Undefined until the series has loaded; null once it is known that the submission is in no series.
+  const seriesPath = seriesQuery.data?.series_path;
+
   const rows: SubmissionMetadataRow[] = [
     { id: 'submission_id', property: 'submission_id', value: submission.submission_id },
     { id: 'uuid', property: 'uuid', value: submission.uuid },
     { id: 'contributor_name', property: 'contributor_name', value: submission.contributor_name },
+    seriesPath
+      ? {
+          id: 'series',
+          property: 'series',
+          value: formatSeriesPath(seriesPath),
+          content: <SeriesPathLinks path={seriesPath} buildPath={buildAdminSeriesPath} />
+        }
+      : { id: 'series', property: 'series', value: seriesPath === null ? 'None' : null },
     {
       id: 'default_blueprint',
       property: 'default_blueprint',
@@ -87,7 +115,24 @@ export const AdminSubmissionMetadata = ({ submission }: { submission: Submission
 
   return (
     <PageSection id="submission-metadata" label="About">
-      <CustomDataGrid autoHeight rows={rows} columns={columns} disableColumnSelector hideFooter rowSelection={false} />
+      <CustomDataGrid
+        autoHeight
+        rows={rows}
+        columns={columns}
+        getRowHeight={({ model }) => (model.content ? 'auto' : null)}
+        disableColumnSelector
+        hideFooter
+        rowSelection={false}
+        sx={{
+          // The grid cuts every cell's text to one line; a value that holds links wraps, so that each link can be used.
+          '& .MuiDataGrid-cell .wrapped-value.MuiTypography-root, & .MuiDataGrid-cell .wrapped-value .MuiTypography-root':
+            {
+              overflow: 'visible',
+              overflowWrap: 'anywhere',
+              whiteSpace: 'normal'
+            }
+        }}
+      />
       <SubmissionDefaultBlueprintDialog
         open={blueprintDialogOpen}
         submissionId={submissionId}

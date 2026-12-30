@@ -120,7 +120,8 @@ describe('changedQueryKeys', () => {
       seriesQueryKeys.adminDetail(3),
       seriesQueryKeys.adminList(3, page),
       seriesQueryKeys.adminSubmissions(3, page),
-      seriesQueryKeys.assignableSubmissions(3, 'moose')
+      seriesQueryKeys.assignableSubmissions(3, 'moose'),
+      seriesQueryKeys.submissionSeries(12)
     ];
     const submissionKey = submissionQueryKeys.record(12);
     for (const key of [...seriesKeys, submissionKey]) {
@@ -129,8 +130,39 @@ describe('changedQueryKeys', () => {
 
     await refreshChangedQueries(client, changedQueryKeys.seriesSubmission());
 
-    expect(seriesKeys.map((key) => client.getQueryData(key))).toEqual([undefined, undefined, undefined, undefined]);
+    expect(seriesKeys.map((key) => client.getQueryData(key))).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined
+    ]);
     expect(client.getQueryData(submissionKey)).toBe('old');
+    client.clear();
+  });
+
+  it('refreshes the submission, series and ticket lists after a submission is created', async () => {
+    expect(changedQueryKeys.submissionCreated()).toEqual([
+      ['submission'],
+      ['series'],
+      ['ticket', 'admin', 'list'],
+      ['ticket', 'user', 'list']
+    ]);
+
+    const client = createTestQueryClient();
+    const page = { page: 1, limit: 10 };
+    const seriesKeys = [
+      seriesQueryKeys.adminList(null, page),
+      seriesQueryKeys.adminSubmissions(3, page),
+      seriesQueryKeys.assignableSubmissions(3, '')
+    ];
+    for (const key of seriesKeys) {
+      client.setQueryData(key, 'old');
+    }
+
+    await refreshChangedQueries(client, changedQueryKeys.submissionCreated());
+
+    expect(seriesKeys.map((key) => client.getQueryData(key))).toEqual([undefined, undefined, undefined]);
     client.clear();
   });
 });

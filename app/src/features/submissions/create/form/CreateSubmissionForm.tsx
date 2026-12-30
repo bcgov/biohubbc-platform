@@ -9,14 +9,15 @@ import { AttachmentValidExtensions } from 'constants/attachments';
 import { useFormikContext } from 'formik';
 import { useConfigContext } from 'hooks/useContext';
 import { ICreateSubmissionForm } from './CreateSubmissionForm.interface';
+import { SeriesAutocomplete } from './SeriesAutocomplete';
 
 /**
- * Render the contributor selection, submission details, and archive input.
+ * Render the contributor, its series picker, submission details, and archive input.
  *
  * @returns The submission form fields.
  */
 export const CreateSubmissionForm = () => {
-  const { errors, setFieldError, setFieldValue } = useFormikContext<ICreateSubmissionForm>();
+  const { errors, values, handleChange, setFieldError, setFieldValue } = useFormikContext<ICreateSubmissionForm>();
   const config = useConfigContext();
 
   const uploadHandler: IUploadHandler = async (
@@ -46,6 +47,17 @@ export const CreateSubmissionForm = () => {
         name="clientId"
         label="Contributor client ID"
         placeholder="Defaults to your signed-in client"
+        onChange={(event) => {
+          handleChange(event);
+          // A series belongs to one contributor, so the one chosen for the previous client ID no longer applies.
+          void setFieldValue('series', null);
+        }}
+      />
+
+      <SeriesAutocomplete
+        clientId={values.clientId}
+        value={values.series}
+        onChange={(series) => void setFieldValue('series', series)}
       />
 
       {/* Name Field */}

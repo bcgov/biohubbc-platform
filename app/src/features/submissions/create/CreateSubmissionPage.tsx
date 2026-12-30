@@ -4,6 +4,7 @@ import Link from '@mui/material/Link';
 import Typography from '@mui/material/Typography';
 import { PrimaryButton } from 'components/button/PrimaryButton';
 import { SecondaryButton } from 'components/button/SecondaryButton';
+import { CREATE_SUBMISSION_INITIAL_VALUES } from 'constants/submission';
 import { useQueryClient } from '@tanstack/react-query';
 import { Formik, FormikProps } from 'formik';
 import { APIError } from 'hooks/api/useAxios';
@@ -14,31 +15,10 @@ import { useRef, useState } from 'react';
 import { Link as RouterLink, useNavigate } from 'react-router-dom';
 import { refreshChangedQueries } from 'utils/query-client';
 import { changedQueryKeys } from 'utils/query-keys/changed-query-keys';
-import yup from 'utils/YupSchema';
 import { uploadMultipartTar } from 'utils/submission-upload-utils';
 import { CreateSubmissionForm } from './form/CreateSubmissionForm';
 import { ICreateSubmissionForm } from './form/CreateSubmissionForm.interface';
-
-const initialSubmissionValues: ICreateSubmissionForm = {
-  clientId: '',
-  name: '',
-  description: '',
-  comment: '',
-  file: null as unknown as File
-};
-
-export const SubmissionYupSchema = yup.object().shape({
-  clientId: yup.string().trim().max(100),
-  name: yup.string().required('Enter a name for the submission').max(100),
-  description: yup.string().max(500).required('Description is required'),
-  comment: yup.string().max(500).required('Comment is required'),
-  file: yup
-    .mixed<File>()
-    .required('You must submit a .tar or .tar.gz file')
-    .test('fileType', 'Only .tar and .tar.gz files are supported', (value) => {
-      return value instanceof File && /\.tar(?:\.gz)?$/i.test(value.name);
-    })
-});
+import { SubmissionYupSchema } from './form/CreateSubmissionYupSchema';
 
 /**
  * Create a submission for the selected contributor or token default and upload its archive.
@@ -57,13 +37,13 @@ export const CreateSubmissionPage = () => {
   /**
    * Upload a user-provided TAR archive as a multipart submission upload.
    *
-   * @param values Contributor selection, submission details, and archive file.
+   * @param values Contributor, series, submission details, and archive file.
    * @returns Resolves after upload completion or displaying the request error.
    */
   const handleSubmit = async (values: ICreateSubmissionForm) => {
     setIsSubmitting(true);
 
-    const { file, clientId, ...submission } = values;
+    const { file, clientId, series, ...submission } = values;
     const selectedClientId = clientId.trim();
 
     try {
@@ -71,6 +51,7 @@ export const CreateSubmissionPage = () => {
       const uploadResponse = await bioHubApi.submissions.getSubmissionUploadUrls({
         ...submission,
         ...(selectedClientId ? { client_id: selectedClientId } : {}),
+        seriesId: series?.series_id ?? null,
         bytes: file.size,
         archiveFormat: file.name.toLowerCase().endsWith('.tar.gz') ? 'tar.gz' : 'tar'
       });
@@ -105,6 +86,11 @@ export const CreateSubmissionPage = () => {
     }
   };
 
+  /**
+   * Leave the form for the submissions list.
+   *
+   * @returns {void}
+   */
   const handleCancel = () => {
     navigate('/admin/submissions');
   };
@@ -147,7 +133,7 @@ export const CreateSubmissionPage = () => {
       }>
       <Formik
         innerRef={formikRef}
-        initialValues={initialSubmissionValues}
+        initialValues={CREATE_SUBMISSION_INITIAL_VALUES}
         validationSchema={SubmissionYupSchema}
         validateOnBlur
         validateOnChange={false}

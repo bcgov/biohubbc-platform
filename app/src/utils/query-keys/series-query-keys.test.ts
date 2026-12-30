@@ -38,4 +38,16 @@ describe('seriesQueryKeys', () => {
       { keyword: 'moose' }
     ]);
   });
+
+  it('keys a search of series to pick by the contributor and the keyword', () => {
+    expect(seriesQueryKeys.options('sims', 'moose')).toEqual([
+      'series',
+      'options',
+      { clientId: 'sims', keyword: 'moose' }
+    ]);
+  });
+
+  it('keys the series of a submission by the submission', () => {
+    expect(seriesQueryKeys.submissionSeries(7)).toEqual(['series', 'submission', 7]);
+  });
 });

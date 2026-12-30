@@ -4,8 +4,12 @@ import { MAX_INTEGER_ID } from '../../../../../constants/database';
 import { SYSTEM_ROLE } from '../../../../../constants/roles';
 import { getDBConnection } from '../../../../../database/db';
 import { defaultErrorResponses } from '../../../../../openapi/schemas/http-responses';
-import { UpdateSubmissionSeriesRequestSchema } from '../../../../../openapi/schemas/series';
+import {
+  SubmissionWithSeriesPathSchema,
+  UpdateSubmissionSeriesRequestSchema
+} from '../../../../../openapi/schemas/series';
 import { authorizeRequestHandler } from '../../../../../request-handlers/security/authorization';
+import { SeriesService } from '../../../../../services/series-service';
 import { SubmissionService } from '../../../../../services/submission-service';
 import { getLogger } from '../../../../../utils/logger';
 
@@ -70,6 +74,68 @@ export function updateSubmissionSeries(): RequestHandler {
       return res.status(204).send();
     } catch (error) {
       defaultLog.error({ label: 'updateSubmissionSeries', message: 'error', error });
+      await connection.rollback();
+      throw error;
+    } finally {
+      await connection.release();
+    }
+  };
+}
+
+export const GET: Operation = [
+  authorizeRequestHandler(() => ({
+    and: [
+      {
+        validSystemRoles: [SYSTEM_ROLE.SYSTEM_ADMIN, SYSTEM_ROLE.DATA_ADMINISTRATOR],
+        discriminator: 'SystemRole'
+      }
+    ]
+  })),
+  getSubmissionSeries()
+];
+
+GET.apiDoc = {
+  description:
+    'Read the series an active submission is filed in, with the path from the root series down to it. The series id and path are null for a submission filed in no series.',
+  tags: ['series'],
+  security: [{ Bearer: [] }],
+  parameters: [
+    {
+      in: 'path',
+      name: 'submissionId',
+      required: true,
+      schema: { type: 'integer', minimum: 1, maximum: MAX_INTEGER_ID }
+    }
+  ],
+  responses: {
+    200: {
+      description: 'The submission with its series id and path.',
+      content: { 'application/json': { schema: SubmissionWithSeriesPathSchema } }
+    },
+    ...defaultErrorResponses
+  }
+};
+
+/**
+ * Read a submission with the series it is filed in and that series' path, for system and data administrators.
+ *
+ * @returns {RequestHandler} Handler with the standard transaction and connection lifecycle.
+ */
+export function getSubmissionSeries(): RequestHandler {
+  return async (req, res) => {
+    const connection = getDBConnection(req.keycloak_token);
+
+    try {
+      await connection.open();
+
+      const seriesService = new SeriesService(connection);
+      const submission = await seriesService.getSubmissionWithSeriesPath(Number(req.params.submissionId));
+
+      await connection.commit();
+
+      return res.status(200).json(submission);
+    } catch (error) {
+      defaultLog.error({ label: 'getSubmissionSeries', message: 'error', error });
       await connection.rollback();
       throw error;
     } finally {

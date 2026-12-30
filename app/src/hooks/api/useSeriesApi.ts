@@ -5,7 +5,10 @@ import {
   ISeriesDetailResponse,
   ISeriesListParams,
   ISeriesListResponse,
-  ISeriesSubmissionListResponse
+  ISeriesSearch,
+  ISeriesSearchResponse,
+  ISeriesSubmissionListResponse,
+  ISubmissionWithSeriesPath
 } from 'interfaces/useSeriesApi.interface';
 import { ApiPaginationRequestOptions } from 'types/pagination';
 
@@ -135,6 +138,41 @@ export const useSeriesApi = (axios: AxiosInstance) => {
     await axios.put(`/api/administrative/submission/${submissionId}/series`, { seriesId, fromSeriesId });
   };
 
+  /**
+   * Search one contributor's series by text in their path.
+   *
+   * @param {ISeriesSearch} search The contributor's client id, left out to search the caller's own client, and the text
+   * a series path must contain; an empty keyword matches every series.
+   * @param {Pick<AxiosRequestConfig, 'signal'>} [options] Request cancellation.
+   * @return {*} {Promise<ISeriesSearchResponse>} The first matching series by path, each with its path.
+   */
+  const searchSeries = async (
+    search: ISeriesSearch,
+    options?: Pick<AxiosRequestConfig, 'signal'>
+  ): Promise<ISeriesSearchResponse> => {
+    const { data } = await axios.post<ISeriesSearchResponse>('/api/series/search', search, options);
+    return data;
+  };
+
+  /**
+   * Get the series a submission is filed in, with its path from the root series down.
+   *
+   * @param {number} submissionId The submission.
+   * @param {Pick<AxiosRequestConfig, 'signal'>} [options] Request cancellation.
+   * @return {*} {Promise<ISubmissionWithSeriesPath>} The submission; its series id and path are null when it is in no
+   * series.
+   */
+  const getAdminSubmissionSeries = async (
+    submissionId: number,
+    options?: Pick<AxiosRequestConfig, 'signal'>
+  ): Promise<ISubmissionWithSeriesPath> => {
+    const { data } = await axios.get<ISubmissionWithSeriesPath>(
+      `/api/administrative/submission/${submissionId}/series`,
+      options
+    );
+    return data;
+  };
+
   return {
     getAdminSeriesList,
     createAdminSeries,
@@ -142,6 +180,8 @@ export const useSeriesApi = (axios: AxiosInstance) => {
     getAdminSubseriesList,
     getAdminSeriesSubmissions,
     searchAssignableSubmissions,
-    updateSubmissionSeries
+    updateSubmissionSeries,
+    searchSeries,
+    getAdminSubmissionSeries
   };
 };

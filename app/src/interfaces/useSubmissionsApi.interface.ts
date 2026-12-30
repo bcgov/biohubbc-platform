@@ -206,6 +206,8 @@ export interface PresignedUploadUrlResponse {
 
 export interface ICreateSubmission {
   client_id?: string;
+  /** The series the submission is filed in; null for none. */
+  seriesId: number | null;
   bytes: number;
   archiveFormat?: 'tar' | 'tar.gz';
   name: string;

@@ -71,6 +71,30 @@ export interface ISeriesSubmissionListResponse {
   pagination: ApiPaginationResponseParams;
 }
 
+/** The first submissions that match a search for submissions to file in a series. */
+export interface IAssignableSubmissionsResponse {
+  submissions: ISubmissionWithSeriesPath[];
+}
+
+/** The body of a search of one contributor's series. */
+export interface ISeriesSearch {
+  /** The client id of the contributor whose series are searched; left out to search the caller's own client. */
+  clientId?: string;
+  keyword: string;
+}
+
+/** A series a picker offers, with its path from the root series down to itself. */
+export interface ISeriesOption {
+  series_id: number;
+  name: string;
+  path: ISeriesPathItem[];
+}
+
+/** The first series that match a search, sorted by path. */
+export interface ISeriesSearchResponse {
+  series: ISeriesOption[];
+}
+
 /** A submission with the series it is filed in. */
 export interface ISubmissionWithSeriesPath {
   submission_id: number;
@@ -78,9 +102,4 @@ export interface ISubmissionWithSeriesPath {
   series_id: number | null;
   /** The path of the submission's series, from the root series down; null when it is in no series. */
   series_path: ISeriesPathItem[] | null;
-}
-
-/** The first submissions that match a search for submissions to file in a series. */
-export interface IAssignableSubmissionsResponse {
-  submissions: ISubmissionWithSeriesPath[];
 }

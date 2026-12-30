@@ -5,7 +5,9 @@ import {
   ICreateAdminSeries,
   ISeriesDetailResponse,
   ISeriesListResponse,
-  ISeriesSubmissionListResponse
+  ISeriesSearchResponse,
+  ISeriesSubmissionListResponse,
+  ISubmissionWithSeriesPath
 } from 'interfaces/useSeriesApi.interface';
 import { useSeriesApi } from './useSeriesApi';
 
@@ -137,7 +139,38 @@ describe('useSeriesApi', () => {
     expect(await useSeriesApi(axios).searchAssignableSubmissions(3, 'moose')).toEqual(response);
   });
 
-  it('passes the cancellation signal to each read of one series', async () => {
+  it('searchSeries posts the contributor and the keyword', async () => {
+    const response: ISeriesSearchResponse = {
+      series: [
+        {
+          series_id: 8,
+          name: '2025',
+          path: [
+            { series_id: 7, name: 'Moose Monitoring' },
+            { series_id: 8, name: '2025' }
+          ]
+        }
+      ]
+    };
+    const search = { clientId: 'sims-svc-4464', keyword: 'moose' };
+    mock.onPost('/api/series/search', search).reply(200, response);
+
+    expect(await useSeriesApi(axios).searchSeries(search)).toEqual(response);
+  });
+
+  it('getAdminSubmissionSeries reads the series of one submission', async () => {
+    const response: ISubmissionWithSeriesPath = {
+      submission_id: 7,
+      name: 'Moose 2025',
+      series_id: 8,
+      series_path: [{ series_id: 8, name: 'Moose Monitoring' }]
+    };
+    mock.onGet('/api/administrative/submission/7/series').reply(200, response);
+
+    expect(await useSeriesApi(axios).getAdminSubmissionSeries(7)).toEqual(response);
+  });
+
+  it('passes the cancellation signal to each read of series data', async () => {
     const { signal } = new AbortController();
     const page = { page: 1, limit: 10 };
     mock.onAny().reply(200, {});
@@ -147,9 +180,11 @@ describe('useSeriesApi', () => {
     await api.getAdminSubseriesList(3, page, { signal });
     await api.getAdminSeriesSubmissions(3, page, { signal });
     await api.searchAssignableSubmissions(3, '', { signal });
+    await api.searchSeries({ keyword: '' }, { signal });
+    await api.getAdminSubmissionSeries(7, { signal });
 
     const requests = [...mock.history.get, ...mock.history.post];
-    expect(requests).toHaveLength(4);
+    expect(requests).toHaveLength(6);
     expect(requests.every((request) => request.signal === signal)).toBe(true);
   });
 
