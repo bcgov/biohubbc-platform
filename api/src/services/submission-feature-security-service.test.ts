@@ -3,6 +3,7 @@ import sinon from 'sinon';
 import { getMockDBConnection } from '../__mocks__/db';
 import { ExpressionTree } from '../models/expression-tree';
 import { NormalizedExpressionTree } from '../models/expression-tree-internal';
+import { ExpressionTreeNormalizationService } from './expression-tree-normalization-service';
 import { SubmissionFeatureSecurityService } from './submission-feature-security-service';
 
 describe('SubmissionFeatureSecurityService assignment-state scope', () => {
@@ -29,7 +30,7 @@ describe('SubmissionFeatureSecurityService assignment-state scope', () => {
       )} before querying`, async () => {
         const service = new SubmissionFeatureSecurityService(getMockDBConnection());
         const normalize = sinon
-          .stub(service.expressionTreeNormalizationService, 'normalize')
+          .stub(ExpressionTreeNormalizationService.prototype, 'normalize')
           .resolves(normalizedExpression);
         const query = sinon
           .stub(service.submissionFeatureSecurityRepository, 'getSubmissionFeatureSecuritySelectedRules')
@@ -85,7 +86,7 @@ describe('SubmissionFeatureSecurityService assignment-state scope', () => {
         )}`, async () => {
           const service = new SubmissionFeatureSecurityService(getMockDBConnection());
           const normalize = sinon
-            .stub(service.expressionTreeNormalizationService, 'normalize')
+            .stub(ExpressionTreeNormalizationService.prototype, 'normalize')
             .resolves(normalizedExpression);
           const mutate = sinon.stub(service.submissionFeatureSecurityRepository, method).resolves();
           const input = {

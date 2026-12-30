@@ -16,7 +16,6 @@ import {
 } from '../models/submission-upload';
 import { SearchFeatureRepository } from '../repositories/search-feature-repository';
 import { SubmissionRepository } from '../repositories/submission-repository';
-import { optimizeExpression } from '../utils/expression-optimization';
 import { getLogger } from '../utils/logger';
 import {
   encodeSearchFeatureCursor,
@@ -25,7 +24,7 @@ import {
 } from '../utils/pagination';
 import { ApiCursorPaginationOptions, ApiCursorPaginationResults, ApiPaginationOptions } from '../zod-schema/pagination';
 import { DBService } from './db-service';
-import { ExpressionTreeNormalizationService } from './expression-tree-normalization-service';
+import { ExpressionTreeService } from './expression-tree-service';
 import { SearchFeatureResultWithRelevancy } from './search-feature-service.interface';
 import { SubmissionUploadService } from './upload/submission-upload-service';
 
@@ -38,7 +37,7 @@ const defaultLog = getLogger('services/search-feature-service');
 export class SearchFeatureService extends DBService {
   searchFeatureRepository: SearchFeatureRepository;
   submissionUploadService: SubmissionUploadService;
-  expressionTreeNormalizationService: ExpressionTreeNormalizationService;
+  expressionTreeService: ExpressionTreeService;
 
   /**
    * Initializes the SearchFeatureService with a database connection.
@@ -49,7 +48,7 @@ export class SearchFeatureService extends DBService {
     super(connection);
     this.submissionUploadService = new SubmissionUploadService(connection);
     this.searchFeatureRepository = new SearchFeatureRepository(connection);
-    this.expressionTreeNormalizationService = new ExpressionTreeNormalizationService(connection);
+    this.expressionTreeService = new ExpressionTreeService(connection);
   }
 
   /**
@@ -336,7 +335,6 @@ export class SearchFeatureService extends DBService {
       return null;
     }
 
-    const normalizedExpression = await this.expressionTreeNormalizationService.normalize(expressionTree);
-    return optimizeExpression(normalizedExpression);
+    return this.expressionTreeService.prepareExpressionTree(expressionTree);
   }
 }

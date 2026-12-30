@@ -16,7 +16,6 @@ import { dependencies as expressionEvaluation } from '../../repositories/express
 import { SubmissionFeatureRepository } from '../../repositories/submission-feature-repository';
 import { CsvPropertyDefinition } from '../../utils/csv-utils';
 import { buildParquetKey } from '../../utils/export-utils';
-import { optimizeExpression } from '../../utils/expression-optimization';
 import { getObjectStoreBucketName } from '../../utils/file-utils';
 import { createHashCountStream } from '../../utils/hash-stream';
 import {
@@ -29,7 +28,6 @@ import {
 import { PolicyStatementService } from '../access-policy/policy-statement-service';
 import { CodeService } from '../code-service';
 import { DBService } from '../db-service';
-import { ExpressionTreeNormalizationService } from '../expression-tree-normalization-service';
 import { ExpressionTreeService } from '../expression-tree-service';
 import { BucketType, ObjectStorageService } from '../object-storage/object-storage-service';
 import { ArtifactService } from '../upload/artifact-service';
@@ -57,7 +55,6 @@ export class DownloadPipelineService extends DBService {
   downloadVersionRepository: DownloadVersionRepository;
   submissionFeatureRepository: SubmissionFeatureRepository;
   expressionTreeService: ExpressionTreeService;
-  expressionTreeNormalizationService: ExpressionTreeNormalizationService;
   policyStatementService: PolicyStatementService;
   artifactService: ArtifactService;
 
@@ -67,7 +64,6 @@ export class DownloadPipelineService extends DBService {
     this.downloadVersionRepository = new DownloadVersionRepository(connection);
     this.submissionFeatureRepository = new SubmissionFeatureRepository(connection);
     this.expressionTreeService = new ExpressionTreeService(connection);
-    this.expressionTreeNormalizationService = new ExpressionTreeNormalizationService(connection);
     this.policyStatementService = new PolicyStatementService(connection);
     this.artifactService = new ArtifactService(connection);
   }
@@ -267,16 +263,11 @@ export class DownloadPipelineService extends DBService {
         continue;
       }
 
-      // The expression evaluator consumes the optimized internal tree shape.
-      // `readExpressionTree` returns the public API tree, so validate and optimize
-      // through the same stages used by search before generating SQL.
-      const expressionTree = await this.expressionTreeService.readExpressionTree(statement.expression_id);
-      const normalizedExpression = await this.expressionTreeNormalizationService.normalize(expressionTree);
-      const optimizedExpression = optimizeExpression(normalizedExpression);
+      const expression = await this.expressionTreeService.readPreparedExpressionTree(statement.expression_id);
       statementSubqueries.push(
         expressionEvaluation.buildUrnExpressionTreeFeatureIdsSubquery(
           featureTypeName,
-          optimizedExpression,
+          expression,
           { submissionId, submissionFeatureId },
           securityFilterUserId
         )

@@ -2,7 +2,7 @@ import { expect } from 'chai';
 import { describe } from 'mocha';
 import sinon from 'sinon';
 import { getMockDBConnection } from '../__mocks__/db';
-import { ApiGeneralError } from '../errors/api-error';
+import { ApiGeneralError, ApiValidationError } from '../errors/api-error';
 import { Expression, ResolvedExpressionAnchor } from '../models/expression';
 import { ExpressionClause } from '../models/expression-clause';
 import { ExpressionTree, ExpressionTreeClause, ExpressionTreePredicate } from '../models/expression-tree';
@@ -11,10 +11,11 @@ import {
   NormalizedExpressionTreeClause,
   NormalizedExpressionTreePredicate
 } from '../models/expression-tree-internal';
-import { FEATURE_PROPERTY_TYPE } from '../models/feature-property';
+import { ExpressionPredicatePropertyMetadata, FEATURE_PROPERTY_TYPE } from '../models/feature-property';
 import { Predicate, ReadPredicateNodeRow, ResolvedPredicateAnchor } from '../models/predicate';
 import { ExpressionClauseRepository } from '../repositories/expression-clause-repository';
 import { ExpressionRepository } from '../repositories/expression-repository';
+import { FeaturePropertyRepository } from '../repositories/feature-property-repository';
 import { PredicateRepository } from '../repositories/predicate-repository';
 import { parseTimestamp } from '../utils/timestamp';
 import { ExpressionTreeNormalizationService } from './expression-tree-normalization-service';
@@ -763,6 +764,209 @@ describe('ExpressionTreeService', () => {
       } catch (error) {
         expect(error).to.be.instanceOf(ApiGeneralError);
       }
+    });
+  });
+});
+
+describe('ExpressionTreeService expression preparation', () => {
+  const p1GreaterThan7: ExpressionTreePredicate = {
+    type: 'predicate',
+    feature_property_id: 1,
+    blueprint_feature_type_property_id: null,
+    operator: 'GreaterThan',
+    value: 7
+  };
+  const p1LessThan9: ExpressionTreePredicate = { ...p1GreaterThan7, operator: 'LessThan', value: 9 };
+  const p2Equals5: ExpressionTreePredicate = {
+    ...p1GreaterThan7,
+    feature_property_id: 2,
+    operator: 'Equals',
+    value: 5
+  };
+
+  const createExpressionTree = (): ExpressionTree => ({
+    type: 'expression',
+    operator: 'AND',
+    clauses: [
+      { ...p1GreaterThan7 },
+      { type: 'expression', operator: 'AND', clauses: [{ ...p2Equals5 }, { ...p1GreaterThan7 }] },
+      { ...p1LessThan9 }
+    ]
+  });
+
+  const preparedNumberPredicate = (
+    predicate: ExpressionTreePredicate,
+    value: number
+  ): NormalizedExpressionTreePredicate => ({
+    ...predicate,
+    feature_property_type_id: 30,
+    feature_property_type_name: FEATURE_PROPERTY_TYPE.NUMBER,
+    internal_predicate: { type: 'number', operator: predicate.operator, value }
+  });
+
+  const captureRejection = async (promise: Promise<unknown>): Promise<unknown> => {
+    let result: unknown;
+    try {
+      result = await promise;
+    } catch (error) {
+      return error;
+    }
+    return expect.fail(`Expected a rejection, but resolved with ${JSON.stringify(result)}`);
+  };
+
+  let getPropertyMetadataStub: sinon.SinonStub<
+    [featurePropertyId: number, blueprintFeatureTypePropertyId: number | null],
+    Promise<ExpressionPredicatePropertyMetadata>
+  >;
+
+  beforeEach(() => {
+    getPropertyMetadataStub = sinon
+      .stub(FeaturePropertyRepository.prototype, 'getExpressionPredicatePropertyMetadata')
+      .callsFake(async (featurePropertyId, blueprintFeatureTypePropertyId) => ({
+        feature_property_id: featurePropertyId,
+        blueprint_feature_type_property_id: blueprintFeatureTypePropertyId,
+        feature_property_type_id: 30,
+        feature_property_type_name: FEATURE_PROPERTY_TYPE.NUMBER,
+        display_name: `Property ${featurePropertyId}`
+      }));
+  });
+
+  afterEach(() => {
+    sinon.restore();
+  });
+
+  describe('prepareExpressionTree', () => {
+    it('flattens nested clauses, removes duplicates, groups bounds on one property and types every predicate', async () => {
+      // Verifies: the expression is both normalized and optimized
+
+      // Step 1: Prepare an expression with a nested AND, a repeated predicate and two bounds on one property
+      const service = new ExpressionTreeService(getMockDBConnection());
+      const result: NormalizedExpressionTree = await service.prepareExpressionTree(createExpressionTree());
+
+      // Step 2: Verify the root holds only the other property's typed predicate and one group
+      const groups = result.clauses.filter(
+        (clause): clause is NormalizedExpressionTree => clause.type === 'expression'
+      );
+      const predicates = result.clauses.filter((clause) => clause.type === 'predicate');
+
+      expect(result.type).to.equal('expression');
+      expect(result.operator).to.equal('AND');
+      expect(predicates).to.eql([preparedNumberPredicate(p2Equals5, 5)]);
+      expect(groups).to.have.length(1);
+
+      // Step 3: Verify the group holds each typed bound exactly once
+      expect(groups[0].operator).to.equal('AND');
+      expect(groups[0].clauses).to.have.deep.members([
+        preparedNumberPredicate(p1GreaterThan7, 7),
+        preparedNumberPredicate(p1LessThan9, 9)
+      ]);
+    });
+
+    it('rejects an operator that is not valid for the property type', async () => {
+      // Verifies: an invalid expression gives the validation error to the caller
+
+      // Step 1: Prepare a text operator on a number property
+      const service = new ExpressionTreeService(getMockDBConnection());
+      const error = await captureRejection(
+        service.prepareExpressionTree({
+          type: 'expression',
+          operator: 'AND',
+          clauses: [{ ...p1GreaterThan7, operator: 'Like', value: '7' }]
+        })
+      );
+
+      // Step 2: Verify the validation error
+      expect(error).to.be.instanceOf(ApiValidationError);
+      expect((error as ApiValidationError).message).to.equal('Predicate operator is not valid for property type');
+    });
+
+    it('passes on a property lookup error unchanged', async () => {
+      // Verifies: a lookup error is not wrapped or replaced
+
+      // Step 1: Make the property lookup fail
+      const lookupError = new Error('Property lookup failed');
+      getPropertyMetadataStub.rejects(lookupError);
+
+      // Step 2: Prepare the expression
+      const service = new ExpressionTreeService(getMockDBConnection());
+      const error = await captureRejection(service.prepareExpressionTree(createExpressionTree()));
+
+      // Step 3: Verify it is the same error object
+      expect(error).to.equal(lookupError);
+    });
+  });
+
+  describe('readPreparedExpressionTree', () => {
+    it('reads the saved expression and prepares it the same way as a request expression', async () => {
+      // Verifies: a saved expression and an equal request expression give the same prepared expression
+
+      // Step 1: Stub the saved rows: a root AND holding two predicates and a nested AND
+      const expressions: Expression[] = [
+        { expression_id: 'expr-1', operator: 'AND', expression_hash: 'expr-hash-1' },
+        { expression_id: 'expr-2', operator: 'AND', expression_hash: 'expr-hash-2' }
+      ];
+      const clause = (
+        expression_id: string,
+        sequence: number,
+        target: Partial<Pick<ExpressionClause, 'predicate_id' | 'child_expression_id'>>
+      ): ExpressionClause => ({
+        expression_clause_id: `${expression_id}-clause-${sequence}`,
+        expression_id,
+        sequence,
+        predicate_id: null,
+        child_expression_id: null,
+        ...target
+      });
+      const clauses: ExpressionClause[] = [
+        clause('expr-1', 1, { predicate_id: 'pred-1' }),
+        clause('expr-1', 2, { child_expression_id: 'expr-2' }),
+        clause('expr-1', 3, { predicate_id: 'pred-3' }),
+        clause('expr-2', 1, { predicate_id: 'pred-2' }),
+        clause('expr-2', 2, { predicate_id: 'pred-1' })
+      ];
+      const predicateNodes: ReadPredicateNodeRow[] = [
+        { predicate_id: 'pred-1', payload_count: 1, predicate_node: { ...p1GreaterThan7 } },
+        { predicate_id: 'pred-2', payload_count: 1, predicate_node: { ...p2Equals5 } },
+        { predicate_id: 'pred-3', payload_count: 1, predicate_node: { ...p1LessThan9 } }
+      ];
+      const getExpressionsByIdsStub = sinon
+        .stub(ExpressionRepository.prototype, 'getExpressionsByIds')
+        .callsFake(async (ids) => expressions.filter((row) => ids.includes(row.expression_id)));
+      sinon
+        .stub(ExpressionClauseRepository.prototype, 'getExpressionClausesByExpressionIds')
+        .callsFake(async (ids) => clauses.filter((row) => ids.includes(row.expression_id)));
+      sinon
+        .stub(PredicateRepository.prototype, 'readPredicateNodes')
+        .callsFake(async (ids) => predicateNodes.filter((row) => ids.includes(row.predicate_id)));
+
+      // Step 2: Prepare the saved expression, and the same expression as a request sends it
+      const service = new ExpressionTreeService(getMockDBConnection());
+      const savedResult: NormalizedExpressionTree = await service.readPreparedExpressionTree('expr-1');
+      const requestResult: NormalizedExpressionTree = await service.prepareExpressionTree(createExpressionTree());
+
+      // Step 3: Verify the requested id was read and both results match
+      expect(getExpressionsByIdsStub.firstCall.args).to.eql([['expr-1']]);
+      expect(savedResult).to.eql(requestResult);
+    });
+
+    it('rejects an unknown expression id with the same error as reading the expression', async () => {
+      // Verifies: the read error reaches the caller unchanged
+
+      // Step 1: Stub the reads to find nothing
+      sinon.stub(ExpressionRepository.prototype, 'getExpressionsByIds').resolves([]);
+      sinon.stub(ExpressionClauseRepository.prototype, 'getExpressionClausesByExpressionIds').resolves([]);
+      sinon.stub(PredicateRepository.prototype, 'readPredicateNodes').resolves([]);
+
+      // Step 2: Read the unknown id with and without preparing it
+      const service = new ExpressionTreeService(getMockDBConnection());
+      const readError = await captureRejection(service.readExpressionTree('unknown'));
+      const preparedError = await captureRejection(service.readPreparedExpressionTree('unknown'));
+
+      // Step 3: Verify both give the same general error
+      expect(readError).to.be.instanceOf(ApiGeneralError);
+      expect(preparedError).to.be.instanceOf(ApiGeneralError);
+      expect((preparedError as ApiGeneralError).message).to.equal((readError as ApiGeneralError).message);
+      expect((preparedError as ApiGeneralError).errors).to.eql((readError as ApiGeneralError).errors);
     });
   });
 });

@@ -3,9 +3,7 @@ import { TagRule, TagRuleEvaluation } from '../models/tag-rule';
 import { publishEvaluateTicketTagRulesJob } from '../queue/publisher';
 import { TagRuleRepository } from '../repositories/tag-rule-repository';
 import { SubmissionUploadRepository } from '../repositories/upload/submission-upload-repository';
-import { optimizeExpression } from '../utils/expression-optimization';
 import { DBService } from './db-service';
-import { ExpressionTreeNormalizationService } from './expression-tree-normalization-service';
 import { ExpressionTreeService } from './expression-tree-service';
 import { TicketTagService } from './ticket-tag-service';
 
@@ -26,7 +24,6 @@ export class TagRuleEvaluationService extends DBService {
   submissionUploadRepository: SubmissionUploadRepository;
   ticketTagService: TicketTagService;
   expressionTreeService: ExpressionTreeService;
-  expressionTreeNormalizationService: ExpressionTreeNormalizationService;
 
   constructor(connection: IDBConnection) {
     super(connection);
@@ -34,7 +31,6 @@ export class TagRuleEvaluationService extends DBService {
     this.submissionUploadRepository = new SubmissionUploadRepository(connection);
     this.ticketTagService = new TicketTagService(connection);
     this.expressionTreeService = new ExpressionTreeService(connection);
-    this.expressionTreeNormalizationService = new ExpressionTreeNormalizationService(connection);
   }
 
   /**
@@ -86,13 +82,10 @@ export class TagRuleEvaluationService extends DBService {
    * @memberof TagRuleEvaluationService
    */
   private async getTagRuleEvaluation(rule: TagRule): Promise<TagRuleEvaluation> {
-    const tree = await this.expressionTreeService.readExpressionTree(rule.expression_id);
-    const normalized = await this.expressionTreeNormalizationService.normalize(tree);
-
     return {
       tag_rule_id: rule.tag_rule_id,
       expression_id: rule.expression_id,
-      expression: optimizeExpression(normalized)
+      expression: await this.expressionTreeService.readPreparedExpressionTree(rule.expression_id)
     };
   }
 }

@@ -11,20 +11,19 @@ import {
   SubmissionFeatureSecuritySelectedRulesResult
 } from '../models/submission-feature-security';
 import { SubmissionFeatureSecurityRepository } from '../repositories/submission-feature-security-repository';
-import { optimizeExpression } from '../utils/expression-optimization';
 import { ApiPaginationOptions } from '../zod-schema/pagination';
 import { DBService } from './db-service';
-import { ExpressionTreeNormalizationService } from './expression-tree-normalization-service';
+import { ExpressionTreeService } from './expression-tree-service';
 
 /** Validates and normalizes feature-security operations before delegating persistence. */
 export class SubmissionFeatureSecurityService extends DBService {
   submissionFeatureSecurityRepository: SubmissionFeatureSecurityRepository;
-  expressionTreeNormalizationService: ExpressionTreeNormalizationService;
+  expressionTreeService: ExpressionTreeService;
 
   constructor(connection: IDBConnection) {
     super(connection);
     this.submissionFeatureSecurityRepository = new SubmissionFeatureSecurityRepository(connection);
-    this.expressionTreeNormalizationService = new ExpressionTreeNormalizationService(connection);
+    this.expressionTreeService = new ExpressionTreeService(connection);
   }
 
   /**
@@ -149,10 +148,7 @@ export class SubmissionFeatureSecurityService extends DBService {
     }
 
     if (featureScope.expression) {
-      const normalizedExpression = await this.expressionTreeNormalizationService.normalize(featureScope.expression);
-      const optimizedExpression = optimizeExpression(normalizedExpression);
-
-      return { expression: optimizedExpression };
+      return { expression: await this.expressionTreeService.prepareExpressionTree(featureScope.expression) };
     }
 
     return {};

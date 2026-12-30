@@ -6,10 +6,8 @@ import { SubmissionUploadReviewScope, SubmissionUploadReviewStatus } from '../mo
 import { SubmissionUploadSecurityMetadata } from '../models/submission-upload-security';
 import { SubmissionFeatureSecurityRepository } from '../repositories/submission-feature-security-repository';
 import { SubmissionUploadSecurityRepository } from '../repositories/submission-upload-security-repository';
-import { optimizeExpression } from '../utils/expression-optimization';
 import { getLogger } from '../utils/logger';
 import { DBService } from './db-service';
-import { ExpressionTreeNormalizationService } from './expression-tree-normalization-service';
 import { ExpressionTreeService } from './expression-tree-service';
 import { SecurityRuleService } from './security-rule-service';
 import { SubmissionUploadReviewService } from './upload/submission-upload-review-service';
@@ -34,7 +32,6 @@ export class SubmissionUploadSecurityService extends DBService {
   submissionUploadReviewService: SubmissionUploadReviewService;
   securityRuleService: SecurityRuleService;
   expressionTreeService: ExpressionTreeService;
-  expressionTreeNormalizationService: ExpressionTreeNormalizationService;
 
   constructor(connection: IDBConnection) {
     super(connection);
@@ -43,7 +40,6 @@ export class SubmissionUploadSecurityService extends DBService {
     this.submissionUploadReviewService = new SubmissionUploadReviewService(connection);
     this.securityRuleService = new SecurityRuleService(connection);
     this.expressionTreeService = new ExpressionTreeService(connection);
-    this.expressionTreeNormalizationService = new ExpressionTreeNormalizationService(connection);
   }
 
   /**
@@ -146,7 +142,7 @@ export class SubmissionUploadSecurityService extends DBService {
     const expression: ExpressionTree =
       trees.length === 1 ? trees[0] : { type: 'expression', operator: 'OR', clauses: trees };
 
-    return optimizeExpression(await this.expressionTreeNormalizationService.normalize(expression));
+    return this.expressionTreeService.prepareExpressionTree(expression);
   }
 
   /**
