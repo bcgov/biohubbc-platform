@@ -266,7 +266,7 @@ export const SecurityReasonSchema: OpenAPIV3.SchemaObject = {
 export const CreateSecurityReasonRequestSchema: OpenAPIV3.SchemaObject = {
   title: 'CreateSecurityReasonRequest',
   type: 'object',
-  required: ['name', 'description', 'security_category_id'],
+  required: ['name', 'description', 'security_category_id', 'expression'],
   additionalProperties: false,
   properties: {
     name: {
@@ -292,7 +292,7 @@ export const CreateSecurityReasonRequestSchema: OpenAPIV3.SchemaObject = {
       ...featureSearchExpressionTreeSchema,
       nullable: true,
       description:
-        'Expression that selects the features this rule secures. Omitted or null creates a rule that automatic security screening skips'
+        'Expression that selects the features this rule secures. Null creates a rule that automatic security screening skips'
     }
   }
 };

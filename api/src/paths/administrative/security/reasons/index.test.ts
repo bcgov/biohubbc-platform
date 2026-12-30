@@ -248,5 +248,20 @@ describe('administrative/security/reasons', () => {
       expect(validate(body)).to.be.undefined;
       expect(validate({ ...body, expresion: expression }).status).to.equal(400);
     });
+
+    it('refuses a body that leaves out the expression, and accepts null for none', () => {
+      // Verifies: a rule without an expression is a stated choice, because automatic screening skips it
+
+      // Step 1: Build the request validator the API runs from the endpoint's own schema
+      const { requestBody } = POST.apiDoc as OpenAPIV3.OperationObject;
+      const validator = new OpenAPIRequestValidator({ requestBody: requestBody as OpenAPIV3.RequestBodyObject });
+      const validate = (body: object) =>
+        validator.validateRequest({ headers: { 'content-type': 'application/json' }, body });
+      const body = { name: 'New Reason', description: 'A new reason', security_category_id: 2 };
+
+      // Step 2: Assert leaving it out is a 400 and null passes
+      expect(validate(body).status).to.equal(400);
+      expect(validate({ ...body, expression: null })).to.be.undefined;
+    });
   });
 });

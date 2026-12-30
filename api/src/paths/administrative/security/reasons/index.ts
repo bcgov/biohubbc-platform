@@ -144,7 +144,7 @@ export function createSecurityReason(): RequestHandler {
     try {
       await connection.open();
 
-      const expression = validateNullableExpressionTree(req.body.expression ?? null);
+      const expression = validateNullableExpressionTree(req.body.expression);
       const securityRuleService = new SecurityRuleService(connection);
       const result = await securityRuleService.createSecurityRule({
         name,

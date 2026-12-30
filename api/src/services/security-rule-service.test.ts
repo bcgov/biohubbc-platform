@@ -184,32 +184,25 @@ describe('SecurityRuleService', () => {
       expect(result).to.eql({ ...securityRule(), expression });
     });
 
-    for (const { description, body } of [
-      { description: 'omitted', body: request },
-      { description: 'null', body: { ...request, expression: null } }
-    ]) {
-      it(`inserts a rule with no expression when it is ${description}`, async () => {
-        // Verifies: an expression is optional when creating a rule
+    it('inserts a rule with no expression when it is null', async () => {
+      // Verifies: a rule can be created without an expression
 
-        // Step 1: Stub the category and the insert
-        const service = new SecurityRuleService(getMockDBConnection());
-        const withoutExpression = securityRule({ expression_id: null });
-        sinon.stub(SecurityCategoryRepository.prototype, 'getSecurityCategory').resolves(mockCategory);
-        const writeStub = sinon.stub(ExpressionTreeService.prototype, 'writeExpressionTree');
-        const insertStub = sinon
-          .stub(SecurityRuleRepository.prototype, 'insertSecurityRule')
-          .resolves(withoutExpression);
-        sinon.stub(SecurityRuleRepository.prototype, 'getSecurityRule').resolves(withoutExpression);
+      // Step 1: Stub the category and the insert
+      const service = new SecurityRuleService(getMockDBConnection());
+      const withoutExpression = securityRule({ expression_id: null });
+      sinon.stub(SecurityCategoryRepository.prototype, 'getSecurityCategory').resolves(mockCategory);
+      const writeStub = sinon.stub(ExpressionTreeService.prototype, 'writeExpressionTree');
+      const insertStub = sinon.stub(SecurityRuleRepository.prototype, 'insertSecurityRule').resolves(withoutExpression);
+      sinon.stub(SecurityRuleRepository.prototype, 'getSecurityRule').resolves(withoutExpression);
 
-        // Step 2: Create the rule without an expression
-        const result = await service.createSecurityRule(body);
+      // Step 2: Create the rule without an expression
+      const result = await service.createSecurityRule({ ...request, expression: null });
 
-        // Step 3: Assert no expression was written
-        expect(writeStub).not.to.have.been.called;
-        expect(insertStub).to.have.been.calledOnceWith({ ...request, expression_id: null });
-        expect(result.expression).to.be.null;
-      });
-    }
+      // Step 3: Assert no expression was written
+      expect(writeStub).not.to.have.been.called;
+      expect(insertStub).to.have.been.calledOnceWith({ ...request, expression_id: null });
+      expect(result.expression).to.be.null;
+    });
 
     it('throws when the referenced category does not exist', async () => {
       // Verifies: a refused rule leaves no expression or rule behind

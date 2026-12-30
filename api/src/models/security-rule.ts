@@ -78,14 +78,14 @@ export interface SecurityRuleDetail extends SecurityRule {
 }
 
 /**
- * Create security rule request. Omitting the expression creates a rule without one.
+ * Create security rule request. The expression is always stated, and null creates a rule without one.
  */
 export interface CreateSecurityRule {
   name: string;
   description: string;
   security_category_id: number;
   is_active: boolean;
-  expression?: ExpressionTree | null;
+  expression: ExpressionTree | null;
 }
 
 /**
