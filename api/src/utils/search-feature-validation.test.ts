@@ -23,7 +23,7 @@ describe('search feature validation', () => {
       // Verifies: null is a stated absence, while an omitted expression is refused
 
       // Step 1: Assert null is returned as it is
-      expect(validateNullableExpressionTree(null)).to.equal(null);
+      expect(validateNullableExpressionTree(null)).to.be.null;
 
       // Step 2: Assert an omitted expression is refused
       expect(() => validateNullableExpressionTree(undefined)).to.throw(HTTP400, 'Expression is required');

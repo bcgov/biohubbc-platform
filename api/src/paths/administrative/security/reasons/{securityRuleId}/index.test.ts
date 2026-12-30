@@ -144,7 +144,7 @@ describe('administrative/security/reasons/{securityRuleId}', () => {
       };
 
       // Step 2: Assert the known fields pass and a misspelled one is a 400
-      expect(validate(body)).to.equal(undefined);
+      expect(validate(body)).to.be.undefined;
       expect(validate({ ...body, expresion: expression }).status).to.equal(400);
     });
   });

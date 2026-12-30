@@ -245,7 +245,7 @@ describe('administrative/security/reasons', () => {
       const body = { name: 'New Reason', description: 'A new reason', security_category_id: 2, expression };
 
       // Step 2: Assert the known fields pass and a misspelled one is a 400
-      expect(validate(body)).to.equal(undefined);
+      expect(validate(body)).to.be.undefined;
       expect(validate({ ...body, expresion: expression }).status).to.equal(400);
     });
   });

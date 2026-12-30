@@ -207,7 +207,7 @@ describe('SecurityRuleService', () => {
         // Step 3: Assert no expression was written
         expect(writeStub).not.to.have.been.called;
         expect(insertStub).to.have.been.calledOnceWith({ ...request, expression_id: null });
-        expect(result.expression).to.equal(null);
+        expect(result.expression).to.be.null;
       });
     }
 
@@ -296,7 +296,7 @@ describe('SecurityRuleService', () => {
       // Step 3: Assert the rule was updated to hold no expression
       expect(writeStub).not.to.have.been.called;
       expect(updateStub).to.have.been.calledOnceWith(1, { ...request, expression_id: null });
-      expect(result.expression).to.equal(null);
+      expect(result.expression).to.be.null;
     });
 
     it('keeps an unchanged expression without checking it again', async () => {

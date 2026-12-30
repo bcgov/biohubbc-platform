@@ -439,8 +439,8 @@ describe('Security rule expressions (integration)', function () {
     const validator = new OpenAPIRequestValidator({ requestBody: requestBody as OpenAPIV3.RequestBodyObject });
     const validate = (body: object) =>
       validator.validateRequest({ headers: { 'content-type': 'application/json' }, body });
-    expect(validate({ ...bodyWithoutExpression, expression })).to.equal(undefined);
-    expect(validate({ ...bodyWithoutExpression, expression: null })).to.equal(undefined);
+    expect(validate({ ...bodyWithoutExpression, expression })).to.be.undefined;
+    expect(validate({ ...bodyWithoutExpression, expression: null })).to.be.undefined;
     const refusal = validate(bodyWithoutExpression);
     expect(refusal.status).to.equal(400);
     expect(refusal.errors.map((error: { path: string }) => error.path)).to.eql(['expression']);
@@ -448,10 +448,10 @@ describe('Security rule expressions (integration)', function () {
     const cleared = await updateRule(before.security_rule_id, { ...bodyWithoutExpression, expression: null });
 
     expect(cleared.status).to.equal(200);
-    expect(cleared.body.expression).to.equal(null);
+    expect(cleared.body.expression).to.be.null;
     const after = await readRule(before.security_rule_id);
-    expect(after.expression).to.equal(null);
-    expect(after.expression_id).to.equal(null);
+    expect(after.expression).to.be.null;
+    expect(after.expression_id).to.be.null;
   });
 
   it('AC13: a save based on an outdated read is refused, and the first save is kept', async () => {
@@ -621,7 +621,7 @@ describe('Security rule expressions (integration)', function () {
     const rule = await readRule(created.security_rule_id);
 
     expect(created.expression_id).to.be.a('string');
-    expect(rule.expression_id).to.equal(null);
-    expect(rule.expression).to.equal(null);
+    expect(rule.expression_id).to.be.null;
+    expect(rule.expression).to.be.null;
   });
 });

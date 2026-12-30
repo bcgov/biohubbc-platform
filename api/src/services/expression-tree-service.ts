@@ -1,4 +1,4 @@
-import lodash from 'lodash';
+import isEqual from 'lodash/isEqual.js';
 import { createHash } from 'node:crypto';
 import { IDBConnection } from '../database/db';
 import { ApiGeneralError, ApiValidationError } from '../errors/api-error';
@@ -108,7 +108,7 @@ export class ExpressionTreeService extends DBService {
   async updateExpressionTree(currentExpressionId: string, tree: ExpressionTree): Promise<{ expression_id: string }> {
     const currentTree = await this.readExpressionTree(currentExpressionId);
 
-    if (lodash.isEqual(tree, currentTree)) {
+    if (isEqual(tree, currentTree)) {
       return { expression_id: currentExpressionId };
     }
 
@@ -224,7 +224,7 @@ export class ExpressionTreeService extends DBService {
    */
   private hasClosedRings(geometry: GeoJSONGeometry): boolean {
     const isClosed = (ring: number[][]) => {
-      const [start, end] = [ring[0], ring[ring.length - 1]];
+      const [start, end] = [ring[0], ring.at(-1)!];
       return start[0] === end[0] && start[1] === end[1];
     };
 
