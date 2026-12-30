@@ -17,6 +17,10 @@ interface DownloadVersionExportButtonProps {
   downloadId: string;
   downloadVersionId: string;
   status: DownloadStatus;
+  /**
+   * The number of features the version holds, or null for a version built before features were counted.
+   */
+  featureCount: number | null;
 }
 
 // Unsorted, the exports of a version are listed newest first, so the first is its latest.
@@ -31,13 +35,17 @@ const LATEST_EXPORT_PAGINATION: ApiPaginationRequestOptions = { page: 1, limit: 
  * when the last build failed, a click builds one and downloads it if it finishes within the wait, while the button
  * stays on screen.
  *
+ * A ready version that holds no features has no files, so it has nothing to export: the button cannot be clicked, and
+ * its exports are not loaded.
+ *
  * @param {DownloadVersionExportButtonProps} props - Selected download and version export state.
  * @return {JSX.Element} The version-aware Export button.
  */
 export const DownloadVersionExportButton = ({
   downloadId,
   downloadVersionId,
-  status
+  status,
+  featureCount
 }: DownloadVersionExportButtonProps) => {
   const api = useApi();
   const queryClient = useQueryClient();
@@ -46,15 +54,15 @@ export const DownloadVersionExportButton = ({
   const isMountedRef = useRef(false);
   const [pollUntil] = useState(() => Date.now() + DOWNLOAD_BUILD_POLL_TIMEOUT_MS);
   const isVersionBuilding = status === 'pending' || status === 'processing';
+  const isExportable = status === 'ready' && featureCount !== 0;
   const latestExportQuery = useQuery({
     queryKey: downloadQueryKeys.versionExports(downloadId, downloadVersionId, LATEST_EXPORT_PAGINATION),
-    queryFn:
-      status === 'ready'
-        ? ({ signal }) =>
-            api.downloadExport.listDownloadVersionExports(downloadId, downloadVersionId, LATEST_EXPORT_PAGINATION, {
-              signal
-            })
-        : skipToken,
+    queryFn: isExportable
+      ? ({ signal }) =>
+          api.downloadExport.listDownloadVersionExports(downloadId, downloadVersionId, LATEST_EXPORT_PAGINATION, {
+            signal
+          })
+      : skipToken,
     refetchInterval: (query) => {
       const latestExportStatus = query.state.data?.exports[0]?.status;
       const isLatestExportBuilding = latestExportStatus === 'pending' || latestExportStatus === 'processing';
@@ -196,7 +204,7 @@ export const DownloadVersionExportButton = ({
     <PrimaryButton
       size="small"
       loading={isExporting || isVersionBuilding || latestExportQuery.isLoading || isExportBuilding}
-      disabled={status !== 'ready'}
+      disabled={!isExportable}
       onClick={handleExport}>
       Export
     </PrimaryButton>

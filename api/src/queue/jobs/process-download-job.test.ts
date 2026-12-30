@@ -78,8 +78,8 @@ describe('process-download-job', () => {
 
   /**
    * Stubs the step that stores the version's feature set and the repository read that splits it
-   * by feature type. Defaults to an empty set. The service method that unions those types with
-   * the statements' types runs for real, and is spied on.
+   * by feature type. Defaults to an empty set. The service method that lists the version's files
+   * from that split runs for real, and is spied on.
    */
   const stubFeatureSet = (featureCount = 0, storedFeatureTypeNames: string[] = []) => {
     const storeStub = sinon
@@ -118,10 +118,9 @@ describe('process-download-job', () => {
       schemaLookup.set('c', [{ feature_property_name: 'three', feature_property_type_name: 'string' }]);
 
       const statements = [createMockStatement('a'), createMockStatement('b'), createMockStatement('c')];
-      stubFeatureSet();
+      stubFeatureSet(3, ['a', 'b', 'c']);
       sinon.stub(DownloadPipelineService.prototype, 'resolveParquetSchema').resolves({
         schemaLookup,
-        featureTypes: ['a', 'b', 'c'],
         statements
       });
 
@@ -147,7 +146,7 @@ describe('process-download-job', () => {
       expect(ensureExportStub).to.have.been.calledAfter(transitionStub);
       expect(ensureExportStub).to.have.been.calledAfter(writeStub);
 
-      // writeFeatureTypeParquet called once per statement, in statements order. Each payload
+      // writeFeatureTypeParquet called once per feature type in the stored set, in name order. Each payload
       // threads the version id and the owning download id (derived from the version's download_id).
       expect(writeStub).to.have.been.calledThrice;
       expect(writeStub.firstCall.args[0]).to.deep.include({
@@ -183,7 +182,6 @@ describe('process-download-job', () => {
       const { storeStub, listFileFeatureSetsSpy } = stubFeatureSet(3, ['a', 'b']);
       sinon.stub(DownloadPipelineService.prototype, 'resolveParquetSchema').resolves({
         schemaLookup: new Map<string, CsvPropertyDefinition[]>(),
-        featureTypes: ['a', 'b', 'c'],
         statements
       });
       const writeStub = sinon.stub(DownloadPipelineService.prototype, 'writeFeatureTypeParquet').resolves();
@@ -198,13 +196,13 @@ describe('process-download-job', () => {
         statements
       });
 
-      // Step 4: The files are asked for once, after the store, with the statements' feature types
-      expect(listFileFeatureSetsSpy).to.have.been.calledOnceWithExactly(DOWNLOAD_VERSION_ID, ['a', 'b', 'c']);
+      // Step 4: The files are asked for once, after the store, for the version alone
+      expect(listFileFeatureSetsSpy).to.have.been.calledOnceWithExactly(DOWNLOAD_VERSION_ID);
       expect(listFileFeatureSetsSpy).to.have.been.calledAfter(storeStub);
 
       // Step 5: The store ran before the first file, and no write payload carries the statement or source
       expect(storeStub).to.have.been.calledBefore(writeStub);
-      expect(writeStub).to.have.been.calledThrice;
+      expect(writeStub).to.have.been.calledTwice;
       expect(writeStub.firstCall.args[0]).to.have.all.keys(
         'downloadId',
         'downloadVersionId',
@@ -215,11 +213,12 @@ describe('process-download-job', () => {
       );
     });
 
-    it('writes a file for every feature type in the stored set, even one no statement covers', async () => {
-      // Verifies: the file loop follows the types the service returns — the sorted union of the
-      // statements' types and the stored set's types — not the statements alone
+    it('writes a file for each feature type in the stored set only, whatever the statements cover', async () => {
+      // Verifies: the file loop follows the stored set's types, not the statements: a type the set
+      // holds features of gets its file even with no statement on this attempt, and a type with a
+      // statement but no features in the set gets no file
 
-      // Step 1: A retry resolves statements for 'c' and 'a' only; the stored set also holds 'b' features
+      // Step 1: A retry resolves statements for 'c' and 'a' only; the stored set holds 'a' and 'b' features
       setupMockConnection();
       sinon
         .stub(DownloadVersionRepository.prototype, 'getDownloadVersion')
@@ -238,7 +237,6 @@ describe('process-download-job', () => {
       const { listFeatureIdsByTypeStub } = stubFeatureSet(4, ['a', 'b']);
       sinon.stub(DownloadPipelineService.prototype, 'resolveParquetSchema').resolves({
         schemaLookup,
-        featureTypes: ['c', 'a'],
         statements: [createMockStatement('c'), createMockStatement('a')]
       });
       const writeStub = sinon.stub(DownloadPipelineService.prototype, 'writeFeatureTypeParquet').resolves();
@@ -246,29 +244,59 @@ describe('process-download-job', () => {
       // Step 2: Run the handler
       await processDownloadJobHandler([createMockJob(DOWNLOAD_VERSION_ID)]);
 
-      // Step 3: One file per type, each once, in name order — 'a' is not written twice and
-      // 'c' (a statement with no features in the set) still gets its file
-      expect(writeStub.getCalls().map((call) => call.args[0].featureTypeName)).to.deep.equal(['a', 'b', 'c']);
+      // Step 3: One file per type in the set, each once, in name order; 'c' has no feature in the set
+      expect(writeStub.getCalls().map((call) => call.args[0].featureTypeName)).to.deep.equal(['a', 'b']);
 
       // Step 4: The type with no statement is written with its own schema properties
       expect(writeStub.secondCall.args[0].properties).to.deep.equal(bProps);
 
       // Step 5: The stored set is split by feature type once for the whole build, and each file is
-      // written from its own part: no write walks the whole set. The type with no feature in the
-      // set gets null ids (an empty file)
+      // written from its own part: no write walks the whole set
       expect(listFeatureIdsByTypeStub).to.have.been.calledOnceWithExactly(DOWNLOAD_VERSION_ID);
       expect(writeStub.getCalls().map((call) => call.args[0].featureIds)).to.deep.equal([
         featureIdsOf('a'),
-        featureIdsOf('b'),
-        null
+        featureIdsOf('b')
       ]);
 
-      // Step 6: Each write carries its type's count from that same split, and 0 for the empty file
+      // Step 6: Each write carries its type's count from that same split
       expect(writeStub.getCalls().map((call) => call.args[0].featureCount)).to.deep.equal([
         featureCountOf('a'),
-        featureCountOf('b'),
-        0
+        featureCountOf('b')
       ]);
+    });
+
+    it('writes no file and still transitions to READY with featureCount 0 when the statements select nothing', async () => {
+      // Verifies: a wildcard download whose stored set is empty gets no file and reaches READY as empty
+
+      // Step 1: Statements over two feature types, and an empty stored set
+      setupMockConnection();
+      sinon
+        .stub(DownloadVersionRepository.prototype, 'getDownloadVersion')
+        .resolves(createMockDownloadVersionStatusRecord());
+      const transitionStub = sinon
+        .stub(DownloadPipelineService.prototype, 'transitionDownloadVersionStatus')
+        .resolves();
+      sinon
+        .stub(DownloadRepository.prototype, 'getDownloadSource')
+        .resolves({ policy_id: '11111111-1111-1111-1111-111111111111', requested_by: 1 });
+      const schemaLookup = new Map<string, CsvPropertyDefinition[]>();
+      schemaLookup.set('a', []);
+      schemaLookup.set('b', []);
+      stubFeatureSet();
+      sinon.stub(DownloadPipelineService.prototype, 'resolveParquetSchema').resolves({
+        schemaLookup,
+        statements: [createMockStatement('a'), createMockStatement('b')]
+      });
+      const writeStub = sinon.stub(DownloadPipelineService.prototype, 'writeFeatureTypeParquet').resolves();
+
+      // Step 2: Run the handler
+      await processDownloadJobHandler([createMockJob(DOWNLOAD_VERSION_ID)]);
+
+      // Step 3: No file, and READY records an explicit 0
+      expect(writeStub).to.not.have.been.called;
+      expect(transitionStub.secondCall.args[1]).to.equal(DownloadStatusEnum.READY);
+      expect(transitionStub.secondCall.args[3]).to.deep.equal({ featureCount: 0 });
+      expect(ensureExportStub).to.have.been.calledOnceWithExactly(DOWNLOAD_ID, DOWNLOAD_VERSION_ID);
     });
 
     it('propagates an error from storeDownloadVersionFeatureSet without writing a file or transitioning to READY', async () => {
@@ -291,7 +319,6 @@ describe('process-download-job', () => {
       storeStub.rejects(testError);
       sinon.stub(DownloadPipelineService.prototype, 'resolveParquetSchema').resolves({
         schemaLookup: new Map<string, CsvPropertyDefinition[]>(),
-        featureTypes: ['a'],
         statements: [createMockStatement('a')]
       });
       const writeStub = sinon.stub(DownloadPipelineService.prototype, 'writeFeatureTypeParquet').resolves();
@@ -327,10 +354,9 @@ describe('process-download-job', () => {
 
       const schemaLookup = new Map<string, CsvPropertyDefinition[]>();
       schemaLookup.set('a', []);
-      stubFeatureSet();
+      stubFeatureSet(1, ['a']);
       sinon.stub(DownloadPipelineService.prototype, 'resolveParquetSchema').resolves({
         schemaLookup,
-        featureTypes: ['a'],
         statements: [createMockStatement('a')]
       });
 
@@ -365,10 +391,9 @@ describe('process-download-job', () => {
       schemaLookup.set('observation', obsProps);
       schemaLookup.set('survey', surveyProps);
 
-      stubFeatureSet();
+      stubFeatureSet(2, ['observation', 'survey']);
       sinon.stub(DownloadPipelineService.prototype, 'resolveParquetSchema').resolves({
         schemaLookup,
-        featureTypes: ['observation', 'survey'],
         statements: [createMockStatement('observation'), createMockStatement('survey')]
       });
 
@@ -383,7 +408,7 @@ describe('process-download-job', () => {
       expect(writeStub.secondCall.args[0].properties).to.deep.equal(surveyProps);
     });
 
-    it('skips writeFeatureTypeParquet and still transitions to READY when featureTypes is empty', async () => {
+    it('skips writeFeatureTypeParquet and still transitions to READY when there are no statements', async () => {
       setupMockConnection();
 
       sinon
@@ -398,7 +423,6 @@ describe('process-download-job', () => {
       stubFeatureSet();
       sinon.stub(DownloadPipelineService.prototype, 'resolveParquetSchema').resolves({
         schemaLookup: new Map<string, CsvPropertyDefinition[]>(),
-        featureTypes: [],
         statements: []
       });
 
@@ -436,7 +460,6 @@ describe('process-download-job', () => {
       stubFeatureSet(10, ['a', 'b', 'c']);
       sinon.stub(DownloadPipelineService.prototype, 'resolveParquetSchema').resolves({
         schemaLookup,
-        featureTypes: ['a', 'b', 'c'],
         statements: [createMockStatement('a'), createMockStatement('b'), createMockStatement('c')]
       });
 
@@ -467,7 +490,6 @@ describe('process-download-job', () => {
       stubFeatureSet();
       sinon.stub(DownloadPipelineService.prototype, 'resolveParquetSchema').resolves({
         schemaLookup: new Map<string, CsvPropertyDefinition[]>(),
-        featureTypes: [],
         statements: []
       });
 
@@ -498,7 +520,6 @@ describe('process-download-job', () => {
       stubFeatureSet();
       sinon.stub(DownloadPipelineService.prototype, 'resolveParquetSchema').resolves({
         schemaLookup: new Map<string, CsvPropertyDefinition[]>(),
-        featureTypes: [],
         statements: []
       });
 
@@ -570,10 +591,9 @@ describe('process-download-job', () => {
       const schemaLookup = new Map<string, CsvPropertyDefinition[]>();
       schemaLookup.set('a', []);
 
-      stubFeatureSet();
+      stubFeatureSet(1, ['a']);
       sinon.stub(DownloadPipelineService.prototype, 'resolveParquetSchema').resolves({
         schemaLookup,
-        featureTypes: ['a'],
         statements: [createMockStatement('a')]
       });
 
@@ -614,7 +634,6 @@ describe('process-download-job', () => {
       stubFeatureSet();
       sinon.stub(DownloadPipelineService.prototype, 'resolveParquetSchema').resolves({
         schemaLookup: new Map<string, CsvPropertyDefinition[]>(),
-        featureTypes: [],
         statements: []
       });
 
@@ -637,7 +656,6 @@ describe('process-download-job', () => {
       stubFeatureSet();
       sinon.stub(DownloadPipelineService.prototype, 'resolveParquetSchema').resolves({
         schemaLookup: new Map<string, CsvPropertyDefinition[]>(),
-        featureTypes: [],
         statements: []
       });
 

@@ -42,9 +42,14 @@ const exportsPage = (latestExport?: { status: string; part_count: number }) => (
   pagination: { total: latestExport ? 1 : 0, current_page: 1, last_page: 1 }
 });
 
-const renderButton = async (status: DownloadStatus = 'ready') => {
+const renderButton = async (status: DownloadStatus = 'ready', featureCount: number | null = 3) => {
   const view = render(
-    <DownloadVersionExportButton downloadId="download-1" downloadVersionId="version-1" status={status} />
+    <DownloadVersionExportButton
+      downloadId="download-1"
+      downloadVersionId="version-1"
+      status={status}
+      featureCount={featureCount}
+    />
   );
   // Let the latest export load.
   await advance(0);
@@ -117,6 +122,24 @@ describe('DownloadVersionExportButton', () => {
     expect(screen.getByRole('button')).toBeDisabled();
     expect(screen.getByRole('progressbar')).toBeInTheDocument();
     expect(mocks.listExports).not.toHaveBeenCalled();
+  });
+
+  it('cannot be clicked, and loads no exports, for a ready version that holds no features', async () => {
+    await renderButton('ready', 0);
+
+    expect(screen.getByRole('button', { name: 'Export' })).toBeDisabled();
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+    expect(mocks.listExports).not.toHaveBeenCalled();
+    expect(mocks.getFeatureTypes).not.toHaveBeenCalled();
+    expect(mocks.createExport).not.toHaveBeenCalled();
+  });
+
+  it('can be clicked for a ready version built before features were counted', async () => {
+    await renderButton('ready', null);
+    await clickExport();
+
+    expect(mocks.createExport).toHaveBeenCalled();
+    expect(mocks.triggerIframeDownload.mock.calls).toEqual([['https://store.example/1'], ['https://store.example/2']]);
   });
 
   it('builds a new export when the last one failed, then downloads it', async () => {

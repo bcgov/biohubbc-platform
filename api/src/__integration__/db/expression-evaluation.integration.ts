@@ -572,8 +572,8 @@ describe('expression-evaluation (integration)', function () {
       // Edge Case #8 from spec.md — a download with N feature types where the policy creator
       // can read some but not others. Per-statement evaluation returns the readable rows for
       // the accessible type and an empty set for the inaccessible type. The pipeline still
-      // completes (one Parquet per statement, some empty) — "5 in, 5 files, 1 empty" is a
-      // valid, deliberate outcome, not a failure.
+      // completes: the inaccessible type adds nothing to the stored set and so gets no file,
+      // a valid, deliberate outcome, not a failure.
       // The broad subquery's security filter resolves "is this feature secured" via the closure
       // (isEffectivelySecured), so the secured `restricted` feature only reads as secured
       // once its closure self-loop exists. Seed it under a shared upload and rebuild the closure
@@ -609,7 +609,7 @@ describe('expression-evaluation (integration)', function () {
 
       // Per-statement subquery for the type the user CAN'T see → the caller's inaccessible
       // secured feature is stripped, and crucially the subquery does not throw. At pipeline
-      // level this is what produces an empty (or reduced) Parquet file rather than a failed
+      // level this is what drops the type's file (or reduces it) rather than failing the
       // download. Other UNSECURED features of this type may exist in seed data and legitimately
       // appear, so the guarantee under test is that the secured, inaccessible feature is absent.
       const restrictedIds = await runSubquery(buildBroadFeatureTypeSubquery('capture', null));
