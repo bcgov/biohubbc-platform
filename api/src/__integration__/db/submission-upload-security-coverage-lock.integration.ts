@@ -211,13 +211,6 @@ describe('Submission upload security coverage locks (integration)', function () 
           SELECT submission_upload_id FROM submission_upload WHERE submission_id = ${submissionId}
         );
       `);
-      // The writers still write the per-feature rows beside the bitmaps.
-      await cleanupConnection.sql(SQL`
-        DELETE FROM submission_feature_security
-        WHERE submission_feature_id IN (
-          SELECT submission_feature_id FROM submission_feature WHERE submission_id = ${submissionId}
-        );
-      `);
       await cleanupConnection.sql(SQL`
         DELETE FROM submission_feature_closure
         WHERE source_submission_feature_id IN (

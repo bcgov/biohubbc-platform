@@ -1,4 +1,5 @@
 -- SIMSBIOHUB-1218, 1222 and 1223 (security bitmaps) pre-flight. READ-ONLY: every statement is a SELECT.
+-- Stops working once SIMSBIOHUB-1269 is released: it drops submission_feature_security.
 -- Run against DEV, TEST and PROD before the release is promoted.
 -- Statements are schema-qualified, so each can be run by itself in DBeaver.
 -- Record the results on the PR.

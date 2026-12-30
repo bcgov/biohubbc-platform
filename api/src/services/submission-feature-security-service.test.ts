@@ -505,6 +505,48 @@ describe('SubmissionFeatureSecurityService assignment-state scope', () => {
       });
     });
 
+    it('lockSubmissionFeatureSecurityForFeatureDelete takes only the upload lock, without a limit, then reads the rules', async () => {
+      // Verifies: call order, no coverage lock, which could deadlock with a writer, and no lock timeout in a job
+
+      // Step 1: Stub the collaborators, with no rule on the features
+      const { service, setTimeout, lock, uploadLock } = createStubbedService();
+      const readRules = sinon
+        .stub(service.submissionFeatureSecurityRepository, 'getUnpublishedSubmissionFeatureSecurityRules')
+        .resolves([]);
+
+      // Step 2: Run the guard
+      await service.lockSubmissionFeatureSecurityForFeatureDelete('upload');
+
+      // Step 3: Verify the order and the arguments
+      sinon.assert.callOrder(uploadLock, readRules);
+      sinon.assert.calledOnceWithExactly(uploadLock, 'upload');
+      sinon.assert.calledOnceWithExactly(readRules, 'upload');
+      sinon.assert.notCalled(lock);
+      sinon.assert.notCalled(setTimeout);
+    });
+
+    it('lockSubmissionFeatureSecurityForFeatureDelete throws a conflict that names each rule once', async () => {
+      // Verifies: a rule on a feature refuses the delete, and a rule from two sources is reported once
+
+      // Step 1: Stub the collaborators, with rule 9 assigned by two sources
+      const { service } = createStubbedService();
+      sinon
+        .stub(service.submissionFeatureSecurityRepository, 'getUnpublishedSubmissionFeatureSecurityRules')
+        .resolves([{ security_rule_id: 9 }, { security_rule_id: 8 }, { security_rule_id: 9 }]);
+
+      // Step 2: Run the guard
+      let thrown: unknown;
+      try {
+        await service.lockSubmissionFeatureSecurityForFeatureDelete('upload');
+      } catch (error) {
+        thrown = error;
+      }
+
+      // Step 3: Verify the error
+      expect(thrown).to.be.instanceOf(ApiConflictError);
+      expect((thrown as ApiConflictError).errors).to.deep.equal([{ securityRuleIds: [8, 9] }]);
+    });
+
     it('recomputeSecurityCoverageForSubmission locks exclusively, then recomputes every row, and waits without a limit', async () => {
       // Verifies: call order, the lock mode, a recompute limited to no upload or rule, and no lock timeout in a job
 

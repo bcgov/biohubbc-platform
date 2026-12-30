@@ -38,8 +38,7 @@ import { createTestSubmission } from '../helpers/test-submission-helpers';
 
 /**
  * Every method in api/src whose SQL writes security assignments (`submission_upload_security_assignment`), as
- * `<file>: <method>`. A write to the per-feature table (`submission_feature_security`) is found too: the same
- * statements keep it in step with the bitmaps until SIMSBIOHUB-1269 removes it, and no other method may write it.
+ * `<file>: <method>`.
  *
  * A new entry is a new writer. Its caller must take the submission's coverage lock and then the upload's
  * assignment lock before it first reads or writes assignments, and recompute the coverage it changes, as the
@@ -659,10 +658,9 @@ describe('Submission upload security coverage kept by the assignment writers (in
         }));
     }
 
-    /** `<file>: <method>` for every class method whose body holds SQL that writes an assignment table. */
+    /** `<file>: <method>` for every class method whose body holds SQL that writes security assignments. */
     function assignmentWriterMethods(): string[] {
-      const writes =
-        /\b(INSERT INTO|UPDATE|DELETE FROM) (submission_feature_security|submission_upload_security_assignment)\b/;
+      const writes = /\b(INSERT INTO|UPDATE|DELETE FROM) submission_upload_security_assignment\b/;
       const methodStart = /^ {2}(?:(?:private|protected|public|static|async) )*(\w+)\(/;
       const found = new Set<string>();
 

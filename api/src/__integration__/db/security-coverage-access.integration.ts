@@ -1,8 +1,7 @@
 // Acceptance tests for SIMSBIOHUB-1223: every access decision about a current feature reads the active security
 // coverage of `submission_upload_security_assignment`, on every surface that delivers features to a caller.
 //
-// Features are secured the way the finished system secures them: in the assignment bitmap only, with no
-// `submission_feature_security` row (`secureFeature(..., { row: false })`).
+// Features are secured in the assignment bitmap (`secureFeature`).
 //
 // Uses a transaction that is ROLLED BACK after each test, so no data is persisted.
 //
@@ -395,7 +394,7 @@ describe('Security coverage access (integration)', function () {
       const c = await insertFeature(featureType, submissionId, uploadId, keyword);
 
       await new SubmissionFeatureClosureService(connection).computeClosureForUpload(uploadId);
-      await secureFeature(connection, a, { row: false, securityRuleId: await createSecurityRule() });
+      await secureFeature(connection, a, { securityRuleId: await createSecurityRule() });
 
       return { fixture: { submissionId, featureType, keyword, featureIds: [a, b, c] }, a, b, c };
     }
@@ -517,12 +516,10 @@ describe('Security coverage access (integration)', function () {
 
       await new SubmissionFeatureClosureService(connection).computeClosureForUpload(uploadId);
       await secureFeature(connection, futureDated.featureId, {
-        row: false,
         securityRuleId: futureDated.securityRuleId,
         recordEffectiveDate: daysFromToday(7)
       });
       await secureFeature(connection, ended.featureId, {
-        row: false,
         securityRuleId: ended.securityRuleId,
         recordEffectiveDate: daysFromToday(-14),
         recordEndDate: daysFromToday(-7)

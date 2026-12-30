@@ -45,23 +45,13 @@ function bitmapMergeClause(sql: string): string {
 }
 
 /**
- * Assert the statement writes one per-feature row for each feature a bitmap row gains, guarded by the refusal, and
- * rewrites the row a feature already has for the rule to the proposed source and dates.
+ * Assert the statement does not name the per-feature table `submission_feature_security`: the bitmaps of
+ * `submission_upload_security_assignment` are the only record of an assignment.
  *
  * @param {string} sql Native SQL of the statement.
- * @param {string} gained SQL expression of the bitmap of gained features.
  */
-function expectFeatureRowsWrittenFor(sql: string, gained: string): void {
-  expect(sql).to.include('INSERT INTO submission_feature_security AS feature_row (');
-  expect(sql).to.include(`CROSS JOIN LATERAL rb_iterate(${gained}) AS feature(submission_feature_id)`);
-  // The dates of the bitmap row the feature joins: its own when it exists, else from today.
-  expect(sql).to.include('COALESCE(target.record_effective_date, now()::date)');
-  // One row per feature and rule, whatever the source.
-  expect(sql).to.include('ON CONFLICT (submission_feature_id, security_rule_id)');
-  expect(sql).to.include('submission_upload_review_id = EXCLUDED.submission_upload_review_id');
-  expect(sql).to.include('submission_upload_security_id = EXCLUDED.submission_upload_security_id');
-  expect(sql).to.include('record_effective_date = EXCLUDED.record_effective_date');
-  expect(sql).to.include('record_end_date = EXCLUDED.record_end_date');
+function expectNoFeatureRows(sql: string): void {
+  expect(sql).not.to.match(/\bsubmission_feature_security\b/);
 }
 
 describe('SubmissionFeatureSecurityRepository', () => {
@@ -83,7 +73,7 @@ describe('SubmissionFeatureSecurityRepository', () => {
       expect(knex).not.to.have.been.called;
     });
 
-    it('evaluates every rule over the upload in one statement and writes the event bitmaps and their rows', async () => {
+    it('evaluates every rule over the upload in one statement and writes the event bitmaps', async () => {
       const knex = sinon
         .stub()
         .resolves({ rows: [{ matched_feature_count: 4, inserted_count: 3, refused_rule_ids: [] }], rowCount: 1 });
@@ -130,27 +120,14 @@ describe('SubmissionFeatureSecurityRepository', () => {
       // A bitmap row's dates are never changed: a row of the event that is not open refuses the whole write.
       expect(bitmapMergeClause(sql)).not.to.match(/record_(effective|end)_date\s*=/);
       expect(sql).to.include('NOT (target.record_effective_date <= now() AND target.record_end_date IS NULL)');
-      // The move, the per-feature rows and the upsert are all guarded by the refusal.
-      expect(sql.match(/NOT EXISTS \(SELECT 1 FROM refused\)/g)).to.have.lengthOf(3);
-      // The per-feature rows of the features the event's bitmap gains, with the event as their source.
-      expectFeatureRowsWrittenFor(sql, 'own.feature_ids');
+      // The move and the upsert are both guarded by the refusal.
+      expect(sql.match(/NOT EXISTS \(SELECT 1 FROM refused\)/g)).to.have.lengthOf(2);
+      expectNoFeatureRows(sql);
       expect(sql).to.match(
-        /target\.submission_upload_review_id IS NULL\s+AND target\.submission_upload_security_id = \$\d+::integer\s+WHERE NOT EXISTS/
+        /target\.submission_upload_review_id IS NULL\s+AND target\.submission_upload_security_id = \$\d+::integer\s+AND NOT/
       );
-      // The upload for the active rows, then upload and event for the refusal and the move, the event and then
-      // upload and event for the per-feature rows, and upload and event for the upsert.
-      expect(bindings.slice(-10)).to.eql([
-        'upload-id',
-        'upload-id',
-        9001,
-        'upload-id',
-        9001,
-        9001,
-        'upload-id',
-        9001,
-        'upload-id',
-        9001
-      ]);
+      // The upload for the active rows, then upload and event for the refusal, the move and the upsert.
+      expect(bindings.slice(-7)).to.eql(['upload-id', 'upload-id', 9001, 'upload-id', 9001, 'upload-id', 9001]);
       expect(result).to.eql({ matched_feature_count: 4, inserted_count: 3, refused_rule_ids: [] });
     });
   });
@@ -158,7 +135,7 @@ describe('SubmissionFeatureSecurityRepository', () => {
   describe('predecessor security copy', () => {
     afterEach(() => sinon.restore());
 
-    it('copies active predecessor assignments to the successor bitmaps and their rows with their source and expiry, skipping what the upload already holds', async () => {
+    it('copies active predecessor assignments to the successor bitmaps with their source and expiry, skipping what the upload already holds', async () => {
       const sql = sinon.stub().resolves({ rows: [], rowCount: 1 });
       const repository = new SubmissionFeatureSecurityRepository(getMockDBConnection({ sql }));
 
@@ -212,11 +189,9 @@ describe('SubmissionFeatureSecurityRepository', () => {
       expect(text).to.include('WHERE incoming_rows.end_date_count > 1');
       expect(text).to.include('OR target.record_effective_date > statement_timestamp()');
       expect(text).to.include('AND target.record_end_date IS DISTINCT FROM incoming_rows.record_end_date');
-      expect(text.match(/NOT EXISTS \(SELECT 1 FROM refused\)/g)).to.have.lengthOf(3);
+      expect(text.match(/NOT EXISTS \(SELECT 1 FROM refused\)/g)).to.have.lengthOf(2);
       expect(bitmapMergeClause(text)).not.to.match(/record_(effective|end)_date\s*=/);
-      // The per-feature rows of the features the upload's bitmaps gain, with the source and end date of their
-      // predecessor rows.
-      expectFeatureRowsWrittenFor(text, 'incoming_rows.feature_ids');
+      expectNoFeatureRows(text);
       expect(text).to.match(/SELECT refused\.security_rule_id FROM refused\s*$/);
       expect(text).to.include(
         'ON CONFLICT (submission_upload_id, security_rule_id, submission_upload_review_id, submission_upload_security_id)'
@@ -225,7 +200,7 @@ describe('SubmissionFeatureSecurityRepository', () => {
       expect(text).to.include('WHERE NOT rb_contains(t.assigned_feature_ids, EXCLUDED.assigned_feature_ids)');
       // One statement, keyed by the successor upload throughout.
       expect(sql).to.have.been.calledOnce;
-      expect(statement.values).to.eql(Array(9).fill('upload-id'));
+      expect(statement.values).to.eql(Array(8).fill('upload-id'));
     });
 
     it('pairs each occurrence with the published feature approval ends when copying from the published features', async () => {
@@ -258,7 +233,7 @@ describe('SubmissionFeatureSecurityRepository', () => {
     const REPLACED =
       'EXISTS ( SELECT 1 FROM submission_feature WHERE submission_upload_id = $2::uuid AND record_end_date IS NOT NULL AND successor_submission_feature_id IS NOT NULL';
 
-    it('reads whether the upload has no feature left without an end date, and whether a named feature has a successor', async () => {
+    it('reads whether the upload has no feature left without an end date, and whether a named feature has a successor or no row', async () => {
       const state = { upload_ended: false, selection_replaced: true };
       const sql = sinon.stub().resolves({ rows: [state], rowCount: 1 });
       const repository = new SubmissionFeatureSecurityRepository(getMockDBConnection({ sql }));
@@ -268,8 +243,12 @@ describe('SubmissionFeatureSecurityRepository', () => {
       const statement = sql.firstCall.args[0];
       const text = (statement.text as string).replace(/\s+/g, ' ');
       expect(text).to.include(UPLOAD_ENDED);
-      expect(text).to.include(`${REPLACED} AND submission_feature_id = ANY($3::integer[]) ) AS selection_replaced`);
-      expect(statement.values).to.eql(['upload-id', 'upload-id', [4, 5, 6]]);
+      // A named feature with no row in any upload was deleted. The lookup names no upload, so that an identifier from
+      // another upload does not count.
+      expect(text).to.include(
+        `${REPLACED} AND submission_feature_id = ANY($3::integer[]) ) OR EXISTS ( SELECT 1 FROM unnest($4::integer[]) AS named(submission_feature_id) WHERE NOT EXISTS ( SELECT 1 FROM submission_feature sf WHERE sf.submission_feature_id = named.submission_feature_id ) ) AS selection_replaced`
+      );
+      expect(statement.values).to.eql(['upload-id', 'upload-id', [4, 5, 6], [4, 5, 6]]);
       expect(result).to.eql(state);
     });
 
@@ -292,7 +271,7 @@ describe('SubmissionFeatureSecurityRepository', () => {
   describe('insertSubmissionFeatureSecurity', () => {
     afterEach(() => sinon.restore());
 
-    it('writes the review bitmaps and their rows, in one statement, from the selection less what an active row holds', async () => {
+    it('writes the review bitmaps, in one statement, from the selection less what an active row holds', async () => {
       const knex = sinon.stub().resolves({ rows: [], rowCount: 1 });
       const repository = new SubmissionFeatureSecurityRepository(getMockDBConnection({ knex }));
 
@@ -337,9 +316,6 @@ describe('SubmissionFeatureSecurityRepository', () => {
         'review-id',
         'upload-id',
         'review-id',
-        'review-id',
-        'upload-id',
-        'review-id',
         'upload-id',
         'review-id'
       ]);
@@ -347,10 +323,9 @@ describe('SubmissionFeatureSecurityRepository', () => {
       // the statement returns the refused rules.
       expect(bitmapMergeClause(sql)).not.to.match(/record_(effective|end)_date\s*=/);
       expect(sql).to.include('NOT (target.record_effective_date <= now() AND target.record_end_date IS NULL)');
-      // The move, the per-feature rows and the upsert are all guarded by the refusal.
-      expect(sql.match(/NOT EXISTS \(SELECT 1 FROM refused\)/g)).to.have.lengthOf(3);
-      // The per-feature rows of the features the review's bitmap gains, with the review as their source.
-      expectFeatureRowsWrittenFor(sql, 'own.feature_ids');
+      // The move and the upsert are both guarded by the refusal.
+      expect(sql.match(/NOT EXISTS \(SELECT 1 FROM refused\)/g)).to.have.lengthOf(2);
+      expectNoFeatureRows(sql);
       expect(sql).to.match(/SELECT refused\.security_rule_id FROM refused\s*$/);
     });
   });
@@ -361,17 +336,15 @@ describe('SubmissionFeatureSecurityRepository', () => {
     const input = { submissionId: 1, submissionUploadId: 'upload-id', featureScope: {} };
 
     /**
-     * Assert the statement subtracts the selection, as one bitmap, from the upload's bitmaps, and deletes the
-     * per-feature rows of the same selection.
+     * Assert the statement subtracts the selection, as one bitmap, from the upload's bitmaps, and names no
+     * other table of assignments.
      *
      * @param {string} sql Native SQL of the statement.
      */
     function expectBitmapSubtractOfSelection(sql: string): void {
-      // The selection is evaluated once; the rows are deleted from its bitmap.
+      // The selection is evaluated once.
       expect(sql.match(/from "submission_feature"/g)).to.have.lengthOf(1);
-      expect(sql).to.include('DELETE FROM submission_feature_security feature_row');
-      expect(sql).to.include('CROSS JOIN LATERAL rb_iterate(selected.feature_ids) AS feature(submission_feature_id)');
-      expect(sql).to.include('WHERE feature_row.submission_feature_id = feature.submission_feature_id');
+      expectNoFeatureRows(sql);
       expect(sql).to.include('rb_build_agg(features.submission_feature_id)');
       expect(sql).to.include('rb_runoptimize(rb_andnot(t.assigned_feature_ids, selected.feature_ids))');
       expect(sql).to.include('rb_intersect(t.assigned_feature_ids, selected.feature_ids)');
@@ -390,9 +363,8 @@ describe('SubmissionFeatureSecurityRepository', () => {
       expect(knex).to.have.been.calledOnce;
       const { sql, bindings } = knex.firstCall.args[0].toSQL().toNative();
       expectBitmapSubtractOfSelection(sql);
-      expect(sql).to.match(/feature_row\.security_rule_id = ANY\(\$\d+::integer\[\]\)/);
       expect(sql).to.match(/t\.security_rule_id = ANY\(\$\d+::integer\[\]\)/);
-      expect(bindings).to.eql([1, 'upload-id', [1101], 'upload-id', [1101]]);
+      expect(bindings).to.eql([1, 'upload-id', 'upload-id', [1101]]);
     });
 
     it('deleteSubmissionFeatureSecurityRules binds an empty rule list as an empty array, which matches no row', async () => {
@@ -401,7 +373,7 @@ describe('SubmissionFeatureSecurityRepository', () => {
 
       await repository.deleteSubmissionFeatureSecurityRules({ ...input, securityRuleIds: [] });
 
-      expect(knex.firstCall.args[0].toSQL().toNative().bindings).to.eql([1, 'upload-id', [], 'upload-id', []]);
+      expect(knex.firstCall.args[0].toSQL().toNative().bindings).to.eql([1, 'upload-id', 'upload-id', []]);
     });
 
     it('deleteSubmissionFeatureSecurity subtracts the selection from the bitmaps of every rule in one statement', async () => {
@@ -477,6 +449,25 @@ describe('SubmissionFeatureSecurityRepository', () => {
       expect(statement.text).not.to.include('pg_advisory_xact_lock_shared');
       // A key of its own: another prefix and seed than the coverage lock.
       expect(statement.values).to.eql(['submission-upload-security-assignment', 'upload-id', 6]);
+    });
+  });
+
+  describe('getUnpublishedSubmissionFeatureSecurityRules', () => {
+    afterEach(() => sinon.restore());
+
+    it("reads the upload's rules that name a never-published feature, whatever the dates of the assignment", async () => {
+      const sql = sinon.stub().resolves(mockQueryResult([], 0));
+      const repository = new SubmissionFeatureSecurityRepository(getMockDBConnection({ sql }));
+
+      await repository.getUnpublishedSubmissionFeatureSecurityRules('upload-id');
+
+      expect(sql).to.have.been.calledOnce;
+      const statement = sql.firstCall.args[0];
+      expect(statement.text).to.include('rb_iterate(assignment.assigned_feature_ids)');
+      expect(statement.text).to.include('feature.record_effective_date IS NULL');
+      // An ended or future assignment protects its feature too.
+      expect(statement.text).not.to.include('assignment.record_');
+      expect(statement.values).to.eql(['upload-id']);
     });
   });
 

@@ -8,7 +8,7 @@ import {
 } from '../helpers/test-security-assignment-helpers';
 
 /**
- * Security coverage over every submission, on the database as it stands: whatever the migration backfilled, the
+ * Security assignments and their coverage over every submission, on the database as it stands: whatever the migration backfilled, the
  * snapshot seed built and earlier writers left. It does not run the backfill itself, and nothing is written.
  *
  * Once the column exists, the data cases pass vacuously on a database with no security rows.
@@ -59,6 +59,38 @@ describe('AC7 submission upload security coverage at rest (integration)', functi
       FROM submission_upload_security_assignment
       WHERE coverage_feature_ids IS NULL
       ORDER BY submission_upload_security_assignment_id;
+    `);
+
+    expect(response.rows).to.eql([]);
+  });
+
+  it('names only features of its own upload in every assignment bitmap', async () => {
+    // The check of a feature's historical ancestors looks for a rule only in the feature's own upload.
+    const response = await connection.sql(SQL`
+      SELECT assignment.submission_upload_security_assignment_id, assigned.submission_feature_id
+      FROM submission_upload_security_assignment assignment
+      CROSS JOIN LATERAL rb_iterate(assignment.assigned_feature_ids) AS assigned(submission_feature_id)
+      WHERE NOT EXISTS (
+        SELECT 1
+        FROM submission_feature sf
+        WHERE sf.submission_feature_id = assigned.submission_feature_id
+          AND sf.submission_upload_id = assignment.submission_upload_id
+      )
+      ORDER BY assignment.submission_upload_security_assignment_id, assigned.submission_feature_id;
+    `);
+
+    expect(response.rows).to.eql([]);
+  });
+
+  it('names a feature in the bitmap of one source only for each rule', async () => {
+    // No constraint holds this. The rollback of migration 20261228120000 makes one row per feature and rule, and fails on two.
+    const response = await connection.sql(SQL`
+      SELECT assigned.submission_feature_id, assignment.security_rule_id
+      FROM submission_upload_security_assignment assignment
+      CROSS JOIN LATERAL rb_iterate(assignment.assigned_feature_ids) AS assigned(submission_feature_id)
+      GROUP BY assigned.submission_feature_id, assignment.security_rule_id
+      HAVING count(*) > 1
+      ORDER BY assigned.submission_feature_id, assignment.security_rule_id;
     `);
 
     expect(response.rows).to.eql([]);

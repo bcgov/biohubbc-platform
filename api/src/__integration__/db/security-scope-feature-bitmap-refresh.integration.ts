@@ -994,12 +994,6 @@ describe('Security scope feature bitmap refresh (integration)', function () {
           );
         `);
         await db.sql(SQL`
-          DELETE FROM submission_feature_security
-          WHERE submission_feature_id IN (
-            SELECT submission_feature_id FROM submission_feature WHERE submission_id = ANY(${submissionIds}::integer[])
-          );
-        `);
-        await db.sql(SQL`
           DELETE FROM submission_feature_closure
           WHERE source_submission_feature_id IN (
             SELECT submission_feature_id FROM submission_feature WHERE submission_id = ANY(${submissionIds}::integer[])

@@ -1,5 +1,5 @@
 // Acceptance tests for SIMSBIOHUB-1223, AC4 to AC7: the readers that report security without deciding access to a
-// current feature return what they returned before, once nothing writes `submission_feature_security`.
+// current feature read the assignment bitmaps of `submission_upload_security_assignment`.
 //
 // - AC4: the review lists of an upload (the applied state per rule, a feature's rules and the upload's feature
 //   search), for an upload that is not approved yet and for a published one.
@@ -8,8 +8,7 @@
 // - AC6: the rule list's `feature_count` and the count the rule-delete guard reads.
 // - AC7: a submission's security status on the submissions list and on the submission page.
 //
-// Features are secured the way the finished system secures them: in the assignment bitmap only, with no
-// `submission_feature_security` row (`secureFeature(..., { row: false })`).
+// Features are secured in the assignment bitmap (`secureFeature`).
 //
 // Uses a transaction that is ROLLED BACK after each test, so no data is persisted.
 //
@@ -240,7 +239,7 @@ describe('Security assigned readers (integration)', function () {
     const rule = await createSecurityRule();
 
     await new SubmissionFeatureClosureService(connection).computeClosureForUpload(historicalUploadId);
-    await secureFeature(connection, superseded, { row: false, securityRuleId: rule.securityRuleId });
+    await secureFeature(connection, superseded, { securityRuleId: rule.securityRuleId });
 
     const currentUploadId = await createTestUpload(connection, submissionId);
     const successor = await insertFeature('sample_site', submissionId, currentUploadId);
@@ -278,7 +277,7 @@ describe('Security assigned readers (integration)', function () {
     const rule = await createSecurityRule();
 
     await new SubmissionFeatureClosureService(connection).computeClosureForUpload(historicalUploadId);
-    await secureFeature(connection, historicalParent, { row: false, securityRuleId: rule.securityRuleId });
+    await secureFeature(connection, historicalParent, { securityRuleId: rule.securityRuleId });
 
     const currentUploadId = await createTestUpload(connection, submissionId);
     const successor = await insertFeature('sample_site', submissionId, currentUploadId);
@@ -321,7 +320,7 @@ describe('Security assigned readers (integration)', function () {
       if (published) {
         await new SubmissionFeatureClosureService(connection).computeClosureForUpload(uploadId);
       }
-      await secureFeature(connection, parent, { row: false, securityRuleId: rule.securityRuleId });
+      await secureFeature(connection, parent, { securityRuleId: rule.securityRuleId });
 
       const bitmaps = await bitmapsOfRule(submissionId, [uploadId], rule.securityRuleId);
       expect(bitmaps.assigned, 'fixture: the parent is the only feature assigned the rule').to.deep.equal([parent]);
@@ -530,8 +529,8 @@ describe('Security assigned readers (integration)', function () {
       const rule = await createSecurityRule();
 
       await new SubmissionFeatureClosureService(connection).computeClosureForUpload(uploadId);
-      await secureFeature(connection, first, { row: false, securityRuleId: rule.securityRuleId });
-      await secureFeature(connection, second, { row: false, securityRuleId: rule.securityRuleId });
+      await secureFeature(connection, first, { securityRuleId: rule.securityRuleId });
+      await secureFeature(connection, second, { securityRuleId: rule.securityRuleId });
 
       const review = await new SubmissionUploadReviewService(connection).insertSubmissionUploadReview(submissionId, {
         submission_upload_id: uploadId,
@@ -583,7 +582,7 @@ describe('Security assigned readers (integration)', function () {
       const feature = await insertFeature('survey', submissionId, uploadId, { published: false });
       const rule = await createSecurityRule();
 
-      await secureFeature(connection, feature, { row: false, securityRuleId: rule.securityRuleId });
+      await secureFeature(connection, feature, { securityRuleId: rule.securityRuleId });
 
       const bitmaps = await bitmapsOfRule(submissionId, [uploadId], rule.securityRuleId);
       expect(bitmaps.assigned, 'fixture: the unpublished feature is assigned the rule').to.deep.equal([feature]);
@@ -600,7 +599,6 @@ describe('Security assigned readers (integration)', function () {
 
       await new SubmissionFeatureClosureService(connection).computeClosureForUpload(uploadId);
       await secureFeature(connection, feature, {
-        row: false,
         securityRuleId: rule.securityRuleId,
         recordEffectiveDate: daysFromToday(30)
       });
@@ -703,8 +701,8 @@ describe('Security assigned readers (integration)', function () {
       const fixture = await seedTwoFeatures();
       const firstRule = await createSecurityRule();
       const secondRule = await createSecurityRule();
-      await secureFeature(connection, fixture.features[0], { row: false, securityRuleId: firstRule.securityRuleId });
-      await secureFeature(connection, fixture.features[0], { row: false, securityRuleId: secondRule.securityRuleId });
+      await secureFeature(connection, fixture.features[0], { securityRuleId: firstRule.securityRuleId });
+      await secureFeature(connection, fixture.features[0], { securityRuleId: secondRule.securityRuleId });
 
       return fixture;
     }
@@ -713,8 +711,8 @@ describe('Security assigned readers (integration)', function () {
     async function seedAllSecuredDirectly(): Promise<{ submissionId: number; name: string }> {
       const fixture = await seedTwoFeatures();
       const rule = await createSecurityRule();
-      await secureFeature(connection, fixture.features[0], { row: false, securityRuleId: rule.securityRuleId });
-      await secureFeature(connection, fixture.features[1], { row: false, securityRuleId: rule.securityRuleId });
+      await secureFeature(connection, fixture.features[0], { securityRuleId: rule.securityRuleId });
+      await secureFeature(connection, fixture.features[1], { securityRuleId: rule.securityRuleId });
 
       return fixture;
     }
@@ -728,7 +726,7 @@ describe('Security assigned readers (integration)', function () {
       await new SubmissionFeatureClosureService(connection).computeClosureForSubmission(submissionId);
 
       const rule = await createSecurityRule();
-      await secureFeature(connection, dataset, { row: false, securityRuleId: rule.securityRuleId });
+      await secureFeature(connection, dataset, { securityRuleId: rule.securityRuleId });
 
       return { submissionId, name };
     }

@@ -2,10 +2,10 @@
 // feature set and the review lists return the same thing read from the bitmaps of
 // `submission_upload_security_assignment` as they did read from the rows of `submission_feature_security`.
 //
-// Each test builds one fixture and writes every assignment to BOTH stores: the `submission_feature_security` row
-// (inserted here) and the bitmap (`secureFeature(..., { row: false })`). "Before" is then computed from the rows
-// with the old row-based SQL, which is kept in this file. The rows are deleted, and the reader is called: what it
-// returns with no rows must equal "before".
+// Each test builds one fixture and writes every assignment twice: as a row of a temporary table of this test's own,
+// also named `submission_feature_security`, and in the bitmap (`secureFeature`). "Before" is then computed from the
+// rows with the old row-based SQL, which is kept in this file. The rows are deleted, and the reader is called: what
+// it returns with no rows must equal "before".
 //
 // Uses a transaction that is ROLLED BACK after each test, so no data is persisted.
 //
@@ -156,6 +156,16 @@ describe('Security read parity: rows before, bitmaps after (integration)', funct
     connection = getAPIUserDBConnection();
     await connection.open();
 
+    // The per-feature rows "before" is computed from. A temporary table is found first by its unqualified name.
+    await connection.sql(SQL`
+      CREATE TEMP TABLE submission_feature_security (
+        submission_feature_id integer NOT NULL,
+        security_rule_id integer NOT NULL,
+        record_effective_date date NOT NULL,
+        record_end_date date
+      ) ON COMMIT DROP;
+    `);
+
     // pg-boss is not running under make test-db; scope bitmaps are built directly by the rbac helpers.
     sinon
       .stub(SecurityScopeService.dependencies, 'publishComputeScopeFeatureBitmapJob')
@@ -253,7 +263,7 @@ describe('Security read parity: rows before, bitmaps after (integration)', funct
   }
 
   /**
-   * Write one assignment to both stores: the `submission_feature_security` row, with the dates `secureFeature`
+   * Write one assignment twice: the temporary `submission_feature_security` row, with the dates `secureFeature`
    * gives the bitmap row, and the bitmap. The closure is already built, so the bitmap's coverage is final.
    */
   async function assignRule(
@@ -269,20 +279,17 @@ describe('Security read parity: rows before, bitmaps after (integration)', funct
         submission_feature_id,
         security_rule_id,
         record_effective_date,
-        record_end_date,
-        create_user
+        record_end_date
       )
       VALUES (
         ${submissionFeatureId},
         ${securityRuleId},
         COALESCE(${recordEffectiveDate}::date, now()),
-        ${recordEndDate}::date,
-        ${connection.systemUserId()}
+        ${recordEndDate}::date
       );
     `);
 
     await secureFeature(connection, submissionFeatureId, {
-      row: false,
       securityRuleId,
       ...(recordEffectiveDate === null ? {} : { recordEffectiveDate }),
       recordEndDate

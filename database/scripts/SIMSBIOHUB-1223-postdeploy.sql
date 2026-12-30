@@ -1,4 +1,5 @@
 -- SIMSBIOHUB-1218, 1222 and 1223 (security bitmaps) post-deploy check. READ-ONLY: every statement is a SELECT.
+-- Statements 5 to 8 stop working once SIMSBIOHUB-1269 is released: it drops submission_feature_security.
 -- Run against DEV, TEST and PROD after the database-setup Job has finished and every api and queue pod runs the new image.
 -- Statements are schema-qualified, so each can be run by itself in DBeaver.
 -- Every query states what it should return. Anything else: do not approve uploads or change rules until it is resolved,

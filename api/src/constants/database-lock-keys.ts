@@ -65,8 +65,10 @@ export const SECURITY_COVERAGE_LOCK_SEED = 5;
  * Serialises every writer of an upload's assignment bitmaps (`submission_upload_security_assignment`): review add,
  * remove and reset, automatic screening and the successor copy. Each of them reads the upload's bitmaps and writes
  * them back, and nothing in the table keeps a feature in one source's bitmap per rule, so two that ran together
- * could both add the same feature, or one could write back a feature the other had just removed. Always taken
- * exclusive, and after the coverage lock ({@link SECURITY_COVERAGE_LOCK_PREFIX}).
+ * could both add the same feature, or one could write back a feature the other had just removed. Ingestion takes it
+ * too, before it deletes an upload's never-published features, so no rule is added to a feature being deleted.
+ * Always taken exclusive. A writer takes it after the coverage lock ({@link SECURITY_COVERAGE_LOCK_PREFIX}); the
+ * ingestion delete does not take the coverage lock.
  *
  * Use with {@link SECURITY_ASSIGNMENT_UPLOAD_LOCK_SEED} as
  * `hashtextextended('<prefix>:' || submission_upload_id, seed)`.

@@ -4,11 +4,9 @@
 //   refreshed, and when the remove service returns, the stored scope bitmap no longer holds any feature of the
 //   submission, with no refresh in between.
 // - AC10: review add, remove and reset, automatic screening and the successor copy each apply their rules, as the
-//   review lists and the search show, and each leaves the per-feature rows of `submission_feature_security` in
-//   agreement with the assignment bitmaps of the upload it wrote. (As first written, AC10 asserted that no row was
-//   added, changed or removed; this release still writes the rows, and removing that moves to SIMSBIOHUB-1269.)
+//   review lists and the search show.
 //
-// Every assignment is made through a service. Nothing here inserts into `submission_feature_security`.
+// Every assignment is made through a service.
 //
 // Uses a transaction that is ROLLED BACK after each test, so no data is persisted.
 //
@@ -34,7 +32,6 @@ import { SubmissionUploadReviewSecurityService } from '../../services/upload/sub
 import { SubmissionUploadReviewService } from '../../services/upload/submission-upload-review-service';
 import { createAssignedFeatureProperty, createTestUpload } from '../helpers/test-feature-property-helpers';
 import { setupFullAccess } from '../helpers/test-rbac-helpers';
-import { getSecurityAssignmentParityMismatches } from '../helpers/test-security-assignment-helpers';
 import { createTestSubmission } from '../helpers/test-submission-helpers';
 
 /** Every feature of the fixture is of this type, so one search covers them all and one scope URN names them. */
@@ -192,14 +189,6 @@ describe('Security assignment writers (integration)', function () {
   }
 
   // ── Readers ──────────────────────────────────────────────────────────
-
-  /** Assert the per-feature rows and the assignment bitmaps of an upload name the same features, rules, sources and dates. */
-  async function expectRowsAgreeWithBitmaps(submissionUploadId: string, step: string): Promise<void> {
-    expect(
-      await getSecurityAssignmentParityMismatches(connection, submissionUploadId),
-      `submission_feature_security rows against the bitmaps ${step}`
-    ).to.deep.equal([]);
-  }
 
   /** Whether the review's selected-rules list reports the rule as applied to a selection of an upload's features. */
   async function appliedToSelection(
@@ -367,18 +356,17 @@ describe('Security assignment writers (integration)', function () {
 
   // ── AC10 ─────────────────────────────────────────────────────────────
 
-  describe('AC10 — writers keep the row table in agreement with the bitmaps', () => {
-    it('AC10 review add: the rule is applied in the review lists and the search, and rows and bitmaps agree', async () => {
+  describe('AC10 — writers apply their rules', () => {
+    it('AC10 review add: the rule is applied in the review lists and the search', async () => {
       const rule = await createRule();
       await expectNothingSecured(rule, 'before the add');
 
       await addRule(rule, [parentId]);
 
       await expectParentSecured(rule, 'after the add');
-      await expectRowsAgreeWithBitmaps(uploadId, 'after the add');
     });
 
-    it('AC10 review remove: the rule is no longer applied in the review lists and the search, and rows and bitmaps agree', async () => {
+    it('AC10 review remove: the rule is no longer applied in the review lists and the search', async () => {
       const rule = await createRule();
       await addRule(rule, [parentId]);
       await expectParentSecured(rule, 'fixture, before the remove');
@@ -392,10 +380,9 @@ describe('Security assignment writers (integration)', function () {
       );
 
       await expectNothingSecured(rule, 'after the remove');
-      await expectRowsAgreeWithBitmaps(uploadId, 'after the remove');
     });
 
-    it('AC10 review reset: no rule is applied in the review lists and the search, and rows and bitmaps agree', async () => {
+    it('AC10 review reset: no rule is applied in the review lists and the search', async () => {
       const rule = await createRule();
       await addRule(rule, [parentId]);
       await expectParentSecured(rule, 'fixture, before the reset');
@@ -403,10 +390,9 @@ describe('Security assignment writers (integration)', function () {
       await reviewSecurityService.deleteSubmissionUploadReviewSecurityAssignments(submissionId, uploadId, reviewId);
 
       await expectNothingSecured(rule, 'after the reset');
-      await expectRowsAgreeWithBitmaps(uploadId, 'after the reset');
     });
 
-    it('AC10 screening: the matching rule is applied in the review lists and the search, and rows and bitmaps agree', async () => {
+    it('AC10 screening: the matching rule is applied in the review lists and the search', async () => {
       // Only this test's rule is screened; the seeded rules are deactivated for the transaction.
       await connection.sql(SQL`UPDATE security_rule SET is_active = false WHERE is_active;`);
       const rule = await createRule();
@@ -455,10 +441,9 @@ describe('Security assignment writers (integration)', function () {
         [openId, false]
       ]);
       expect(await searchIds(ANONYMOUS), 'anonymous search after screening').to.deep.equal([openId]);
-      await expectRowsAgreeWithBitmaps(uploadId, 'after screening');
     });
 
-    it("AC10 successor copy: the predecessor's rule is applied to its successor in the review lists, and rows and bitmaps agree", async () => {
+    it("AC10 successor copy: the predecessor's rule is applied to its successor in the review lists", async () => {
       const rule = await createRule();
       await addRule(rule, [parentId]);
       await expectParentSecured(rule, 'fixture, before the copy');
@@ -512,8 +497,6 @@ describe('Security assignment writers (integration)', function () {
       ).to.deep.equal([]);
       // The successor upload is not published, so the search still shows the predecessors, secured as before.
       expect(ascending(await searchIds(ANONYMOUS)), 'anonymous search after the copy').to.deep.equal([openId]);
-      await expectRowsAgreeWithBitmaps(successorUploadId, 'of the replacement upload after the copy');
-      await expectRowsAgreeWithBitmaps(uploadId, 'of the baseline upload after the copy');
     });
   });
 });

@@ -31,8 +31,8 @@ import {
   isSecurityAssignmentActive,
   isSecurityAssignmentOpen,
   isSubmissionFeatureCurrent,
-  mergeIntoSecurityAssignmentBitmap,
-  mergeIntoSubmissionFeatureSecurityRow
+  isSubmissionFeatureNeverPublished,
+  mergeIntoSecurityAssignmentBitmap
 } from './sql-fragments';
 import { buildSubmissionUploadFeatureIdsSubquery } from './submission-upload-feature-search';
 
@@ -49,12 +49,6 @@ export class SubmissionFeatureSecurityRepository extends BaseRepository {
    * not secured by the rule: it is copied, and leaves that row, as a review add reactivates a feature. A row left
    * empty stays until {@link deleteEmptySubmissionUploadSecurityAssignments} runs. Predecessor rows are left
    * unchanged.
-   *
-   * Also writes the per-feature rows (`submission_feature_security`), in the same statement and from the same
-   * bitmaps: one row for each feature the upload's bitmaps gain, with the rule and source of the bitmap row it joins
-   * and that row's dates. The readers of this release do not read them; a pod of the release before it, and a
-   * rollback to it, do. The rows' unique key is the feature and the rule, whatever the source, so a row that already
-   * exists for a feature this statement assigns is rewritten to the source and dates of the feature's bitmap row.
    *
    * The upload's baselines are built into one bitmap and intersected with each predecessor row, and only the
    * intersection is expanded, so the cost follows the upload's features and the submission's assignment rows.
@@ -232,38 +226,6 @@ export class SubmissionFeatureSecurityRepository extends BaseRepository {
           AND other.record_end_date <= statement_timestamp()
           AND rb_intersect(other.assigned_feature_ids, gained.feature_ids)
           AND NOT EXISTS (SELECT 1 FROM refused)
-      ), copied_rows AS (
-        -- The per-feature rows of the features the bitmaps gain below, with the dates their bitmap row has after
-        -- this statement: the dates of the row the upload already has for the rule and source, else from now to the
-        -- predecessor rows' end date.
-        INSERT INTO submission_feature_security AS feature_row (
-          submission_feature_id,
-          security_rule_id,
-          submission_upload_review_id,
-          submission_upload_security_id,
-          record_effective_date,
-          record_end_date
-        )
-        SELECT
-          feature.submission_feature_id,
-          incoming_rows.security_rule_id,
-          incoming_rows.submission_upload_review_id,
-          incoming_rows.submission_upload_security_id,
-          COALESCE(target.record_effective_date, now()::date),
-          incoming_rows.record_end_date
-        FROM incoming_rows
-        CROSS JOIN LATERAL rb_iterate(incoming_rows.feature_ids) AS feature(submission_feature_id)
-        LEFT JOIN submission_upload_security_assignment target
-          ON target.submission_upload_id = ${submissionUploadId}::uuid
-         AND target.security_rule_id = incoming_rows.security_rule_id
-         AND target.submission_upload_review_id IS NOT DISTINCT FROM incoming_rows.submission_upload_review_id
-         AND target.submission_upload_security_id IS NOT DISTINCT FROM incoming_rows.submission_upload_security_id
-        WHERE NOT EXISTS (SELECT 1 FROM refused)
-        `
-      )
-      .append(mergeIntoSubmissionFeatureSecurityRow('feature_row'))
-      .append(
-        SQL`
       ), written AS (
         INSERT INTO submission_upload_security_assignment AS t (
           submission_upload_id,
@@ -541,14 +503,8 @@ export class SubmissionFeatureSecurityRepository extends BaseRepository {
    * Per rule, the review's bitmap gains the selected features that no active row of the upload holds for the rule.
    * A feature an active row already holds stays in that row, under its source. A feature held only by a row that is
    * ended or not yet effective leaves that row for the review's (a reactivation). The selection is built into one
-   * bitmap and compared with the stored ones by set operations, so the bitmap side's cost follows the upload's
-   * assignment rows, not the selected features. The row write below costs one row per feature the add gains.
-   *
-   * Also writes the per-feature rows (`submission_feature_security`), in the same statement and from the same
-   * bitmaps: one row for each feature the review's bitmap gains, with the review as its source and the dates of the
-   * review's bitmap row. The readers of this release do not read them; a pod of the release before it, and a
-   * rollback to it, do. The rows' unique key is the feature and the rule, whatever the source, so the row of a
-   * reactivated feature is rewritten to the review and its dates, as the feature moves between bitmaps.
+   * bitmap and compared with the stored ones by set operations, so the cost follows the upload's assignment
+   * rows, not the selected features.
    *
    * A row has one date pair for all its features, and no write changes the dates of an existing row
    * ({@link mergeIntoSecurityAssignmentBitmap}). So when the review's own row for a rule would gain a feature and is
@@ -626,33 +582,6 @@ export class SubmissionFeatureSecurityRepository extends BaseRepository {
           AND other.submission_upload_review_id IS DISTINCT FROM ?::uuid
           AND rb_intersect(other.assigned_feature_ids, own.feature_ids)
           AND NOT EXISTS (SELECT 1 FROM refused)
-      ), assigned_rows AS (
-        -- The per-feature rows of the features the review's bitmap gains below, with the dates that bitmap row has
-        -- after this statement: its own when it exists (it is open, or the add is refused), else from now.
-        INSERT INTO submission_feature_security AS feature_row (
-          submission_feature_id,
-          security_rule_id,
-          submission_upload_review_id,
-          submission_upload_security_id,
-          record_effective_date,
-          record_end_date
-        )
-        SELECT
-          feature.submission_feature_id,
-          own.security_rule_id,
-          ?::uuid,
-          NULL,
-          COALESCE(target.record_effective_date, now()::date),
-          NULL
-        FROM own
-        CROSS JOIN LATERAL rb_iterate(own.feature_ids) AS feature(submission_feature_id)
-        LEFT JOIN submission_upload_security_assignment target
-          ON target.submission_upload_id = ?::uuid
-         AND target.security_rule_id = own.security_rule_id
-         AND target.submission_upload_review_id = ?::uuid
-         AND target.submission_upload_security_id IS NULL
-        WHERE NOT EXISTS (SELECT 1 FROM refused)
-        ${mergeIntoSubmissionFeatureSecurityRow('feature_row')}
       ), written AS (
         INSERT INTO submission_upload_security_assignment AS t (
           submission_upload_id,
@@ -688,9 +617,6 @@ export class SubmissionFeatureSecurityRepository extends BaseRepository {
         input.submissionUploadReviewId,
         input.submissionUploadId,
         input.submissionUploadReviewId,
-        input.submissionUploadReviewId,
-        input.submissionUploadId,
-        input.submissionUploadReviewId,
         input.submissionUploadId,
         input.submissionUploadReviewId
       ]
@@ -711,12 +637,6 @@ export class SubmissionFeatureSecurityRepository extends BaseRepository {
    * feature an active row already holds stays in that row, under its source. A feature held only by a row that is
    * ended or not yet effective leaves that row for the event's (a reactivation). Each rule's matches are built into
    * one bitmap and compared with the stored ones by set operations.
-   *
-   * Also writes the per-feature rows (`submission_feature_security`), in the same statement and from the same
-   * bitmaps: one row for each feature the event's bitmap gains, with the event as its source and the dates of the
-   * event's bitmap row. The readers of this release do not read them; a pod of the release before it, and a
-   * rollback to it, do. The rows' unique key is the feature and the rule, whatever the source, so the row of a
-   * reactivated feature is rewritten to the event and its dates, as the feature moves between bitmaps.
    *
    * A row has one date pair for all its features, and no write changes the dates of an existing row
    * ({@link mergeIntoSecurityAssignmentBitmap}). So when the event's own row for a rule would gain a feature and is
@@ -805,33 +725,6 @@ export class SubmissionFeatureSecurityRepository extends BaseRepository {
           AND other.submission_upload_security_id IS DISTINCT FROM ?::integer
           AND rb_intersect(other.assigned_feature_ids, own.feature_ids)
           AND NOT EXISTS (SELECT 1 FROM refused)
-      ), assigned_rows AS (
-        -- The per-feature rows of the features the event's bitmap gains below, with the dates that bitmap row has
-        -- after this statement: its own when it exists (it is open, or the screening is refused), else from now.
-        INSERT INTO submission_feature_security AS feature_row (
-          submission_feature_id,
-          security_rule_id,
-          submission_upload_review_id,
-          submission_upload_security_id,
-          record_effective_date,
-          record_end_date
-        )
-        SELECT
-          feature.submission_feature_id,
-          own.security_rule_id,
-          NULL,
-          ?::integer,
-          COALESCE(target.record_effective_date, now()::date),
-          NULL
-        FROM own
-        CROSS JOIN LATERAL rb_iterate(own.feature_ids) AS feature(submission_feature_id)
-        LEFT JOIN submission_upload_security_assignment target
-          ON target.submission_upload_id = ?::uuid
-         AND target.security_rule_id = own.security_rule_id
-         AND target.submission_upload_review_id IS NULL
-         AND target.submission_upload_security_id = ?::integer
-        WHERE NOT EXISTS (SELECT 1 FROM refused)
-        ${mergeIntoSubmissionFeatureSecurityRow('feature_row')}
       ), upserted AS (
         INSERT INTO submission_upload_security_assignment AS t (
           submission_upload_id,
@@ -870,9 +763,6 @@ export class SubmissionFeatureSecurityRepository extends BaseRepository {
         input.submissionUploadSecurityId,
         input.submissionUploadId,
         input.submissionUploadSecurityId,
-        input.submissionUploadSecurityId,
-        input.submissionUploadId,
-        input.submissionUploadSecurityId,
         input.submissionUploadId,
         input.submissionUploadSecurityId
       ]
@@ -890,10 +780,6 @@ export class SubmissionFeatureSecurityRepository extends BaseRepository {
    * for each rule, whatever the row's source and dates. The selection is built into one bitmap and subtracted from
    * each row that intersects it. A row left empty stays until {@link deleteEmptySubmissionUploadSecurityAssignments}
    * runs.
-   *
-   * Also deletes the per-feature rows (`submission_feature_security`) of the selected features for the rules, in the
-   * same statement and from the same selection. The readers of this release do not read them; a pod of the release
-   * before it, and a rollback to it, do.
    *
    * The caller holds the upload's assignment lock ({@link lockSecurityAssignmentUpload}), so no add is writing back
    * a bitmap it read before this removal.
@@ -914,13 +800,6 @@ export class SubmissionFeatureSecurityRepository extends BaseRepository {
       WITH selected AS MATERIALIZED (
         SELECT rb_build_agg(features.submission_feature_id) AS feature_ids
         FROM (?) AS features
-      ), deleted_rows AS (
-        -- An empty selection is NULL and iterates to no feature.
-        DELETE FROM submission_feature_security feature_row
-        USING selected
-        CROSS JOIN LATERAL rb_iterate(selected.feature_ids) AS feature(submission_feature_id)
-        WHERE feature_row.submission_feature_id = feature.submission_feature_id
-          AND feature_row.security_rule_id = ANY(?::integer[])
       )
       UPDATE submission_upload_security_assignment t
       SET assigned_feature_ids = rb_runoptimize(rb_andnot(t.assigned_feature_ids, selected.feature_ids))
@@ -930,7 +809,7 @@ export class SubmissionFeatureSecurityRepository extends BaseRepository {
         -- Skip bitmaps that hold none of the selected ids. An empty selection is NULL and matches no row.
         AND rb_intersect(t.assigned_feature_ids, selected.feature_ids)
     `,
-      [featureIds, input.securityRuleIds, input.submissionUploadId, input.securityRuleIds]
+      [featureIds, input.submissionUploadId, input.securityRuleIds]
     );
 
     await this.connection.knex(query);
@@ -943,10 +822,6 @@ export class SubmissionFeatureSecurityRepository extends BaseRepository {
    * for every rule, whatever the row's source and dates. The selection is built into one bitmap and subtracted from
    * each row that intersects it. A row left empty stays until {@link deleteEmptySubmissionUploadSecurityAssignments}
    * runs.
-   *
-   * Also deletes the per-feature rows (`submission_feature_security`) of the selected features, in the same
-   * statement and from the same selection. The readers of this release do not read them; a pod of the release before
-   * it, and a rollback to it, do.
    *
    * The caller holds the upload's assignment lock ({@link lockSecurityAssignmentUpload}), so no add is writing back
    * a bitmap it read before this removal.
@@ -970,12 +845,6 @@ export class SubmissionFeatureSecurityRepository extends BaseRepository {
       WITH selected AS MATERIALIZED (
         SELECT rb_build_agg(features.submission_feature_id) AS feature_ids
         FROM (?) AS features
-      ), deleted_rows AS (
-        -- An empty selection is NULL and iterates to no feature.
-        DELETE FROM submission_feature_security feature_row
-        USING selected
-        CROSS JOIN LATERAL rb_iterate(selected.feature_ids) AS feature(submission_feature_id)
-        WHERE feature_row.submission_feature_id = feature.submission_feature_id
       )
       UPDATE submission_upload_security_assignment t
       SET assigned_feature_ids = rb_runoptimize(rb_andnot(t.assigned_feature_ids, selected.feature_ids))
@@ -1174,11 +1043,14 @@ export class SubmissionFeatureSecurityRepository extends BaseRepository {
    * writes them back, so two that ran together could put one feature in two sources' bitmaps for a rule, or write
    * back a feature the other had just removed. The table has no key that prevents either. The successor copy also
    * holds it for each upload whose bitmaps it reads without writing, so a rule added to a baseline is either
-   * committed before the copy reads or waits until the copy has committed.
+   * committed before the copy reads or waits until the copy has committed. The delete of an upload's never-published
+   * features by ingestion holds it for the same reason: a rule is either committed before the delete looks for one,
+   * or its add waits and then finds the features gone.
    *
    * Take it after the coverage lock ({@link lockSecurityCoverage}) and before the first statement that reads or
    * writes the upload's assignments. Every writer takes the two in that order, and the closure job takes only the
-   * coverage lock. Only the successor copy holds the lock of more than one upload, and it takes them in the order
+   * coverage lock. The ingestion delete takes only this one, and never waits for the coverage lock after it. Only the
+   * successor copy holds the lock of more than one upload, and it takes them in the order
    * {@link getSubmissionFeatureSecurityCopyLockUploads} returns. So none of them can deadlock another on these locks.
    * A new caller that needs two uploads' locks must take them in that order too.
    *
@@ -1188,7 +1060,7 @@ export class SubmissionFeatureSecurityRepository extends BaseRepository {
    * as the request spelled it, and the writer statements compare it as a uuid, so an upper-case and a lower-case
    * spelling name the same upload and must take the same lock.
    *
-   * @param {string} submissionUploadId Upload whose assignment bitmaps the caller changes.
+   * @param {string} submissionUploadId Upload whose assignment bitmaps the caller changes or relies on.
    * @returns {Promise<void>}
    * @memberof SubmissionFeatureSecurityRepository
    */
@@ -1225,7 +1097,7 @@ export class SubmissionFeatureSecurityRepository extends BaseRepository {
 
   /**
    * What a review add on an upload would skip without saying so. The add selects features with no end date
-   * ({@link buildSubmissionFeatureSecurityCandidateQuery}), and a feature is ended in two places only:
+   * ({@link buildSubmissionFeatureSecurityCandidateQuery}), so it skips features that were ended or deleted:
    *
    * - `upload_ended`: no feature of the upload is without an end date. A newer upload superseded this one while it
    *   waited (`endPendingSubmissionFeatures` ends every pending feature at once), or replaced every feature it
@@ -1235,17 +1107,21 @@ export class SubmissionFeatureSecurityRepository extends BaseRepository {
    *   it would not get the rule. With identifiers, the selection is those features. Without, it is taken as the
    *   whole upload: a selection by expression is matched against features with no end date, so it cannot say
    *   which ended features it would have matched.
+   *   Also true when a named identifier has no feature row in any upload. Only the ingestion delete removes feature
+   *   rows, so the upload was loaded again after a failed attempt, and the feature came back under a new identifier.
+   *   The test is any upload, not this one: an identifier from another upload is skipped, as before.
    *
    * A feature that ended with no successor, in an upload that still has features without an end date, is neither:
    * the add skips it, as it always has.
    *
-   * Both probes are index lookups whatever the size of the upload: `submission_feature_idx9` holds the features with
-   * no end date, and `submission_feature_idx12` holds the replaced ones (migration `20261219120000`).
+   * The first two probes are index lookups whatever the size of the upload: `submission_feature_idx9` holds the
+   * features with no end date, and `submission_feature_idx12` holds the replaced ones (migration `20261219120000`).
+   * The probe for deleted features is one primary key lookup per named identifier.
    *
    * @param {string} submissionUploadId Upload boundary.
    * @param {number[]} [submissionFeatureIds] Feature identifiers named by the request; omitted when it names none.
    * @returns {Promise<SubmissionFeatureSecurityReplacedState>} Whether the upload has ended, and whether the
-   *   selection reaches a replaced feature.
+   *   selection reaches a replaced or deleted feature.
    * @memberof SubmissionFeatureSecurityRepository
    */
   async getSubmissionFeatureSecurityReplacedState(
@@ -1270,6 +1146,14 @@ export class SubmissionFeatureSecurityRepository extends BaseRepository {
     if (submissionFeatureIds) {
       sqlStatement.append(SQL`
             AND submission_feature_id = ANY(${submissionFeatureIds}::integer[])
+        ) OR EXISTS (
+          SELECT 1
+          FROM unnest(${submissionFeatureIds}::integer[]) AS named(submission_feature_id)
+          WHERE NOT EXISTS (
+            SELECT 1
+            FROM submission_feature sf
+            WHERE sf.submission_feature_id = named.submission_feature_id
+          )
       `);
     }
     sqlStatement.append(SQL`
@@ -1278,6 +1162,58 @@ export class SubmissionFeatureSecurityRepository extends BaseRepository {
 
     const response = await this.connection.sql(sqlStatement, SubmissionFeatureSecurityReplacedState);
     return response.rows[0];
+  }
+
+  /**
+   * Get the rules that name a never-published feature of the upload: the features the ingestion delete removes
+   * ({@link FeatureIngestionRepository.deleteSubmissionFeaturesBySubmissionUploadId}).
+   *
+   * A row counts whatever its own dates are. Ended and future assignments are kept with the feature too.
+   *
+   * Each bitmap is searched only until its first match, one primary key lookup per feature. An upload with no rules
+   * costs one index lookup. Two parts of the statement keep it so:
+   *
+   * - `rb_iterate` is in a select list, which returns the ids one at a time. In `FROM`, PostgreSQL expands the whole
+   *   bitmap before the first lookup.
+   * - `OFFSET 0` keeps the lookup by primary key. Without it the planner, which has no statistics yet for an upload
+   *   just ingested, can read all the upload's features first.
+   *
+   * The caller holds the upload's assignment lock ({@link lockSecurityAssignmentUpload}), so no rule is added
+   * between this read and the delete that follows it.
+   *
+   * @param {string} submissionUploadId Upload whose assignments are read.
+   * @returns {Promise<Pick<SubmissionFeatureSecurityRule, 'security_rule_id'>[]>} One entry per assignment row, so a
+   *   rule assigned by two sources is returned twice. Empty when no rule names such a feature.
+   * @memberof SubmissionFeatureSecurityRepository
+   */
+  async getUnpublishedSubmissionFeatureSecurityRules(
+    submissionUploadId: string
+  ): Promise<Pick<SubmissionFeatureSecurityRule, 'security_rule_id'>[]> {
+    const sqlStatement = SQL`
+      SELECT assignment.security_rule_id
+      FROM submission_upload_security_assignment assignment
+      WHERE assignment.submission_upload_id = ${submissionUploadId}::uuid
+        AND EXISTS (
+          SELECT 1
+          FROM (SELECT rb_iterate(assignment.assigned_feature_ids) AS submission_feature_id) assigned
+          CROSS JOIN LATERAL (
+            SELECT sf.submission_upload_id, sf.record_effective_date
+            FROM submission_feature sf
+            WHERE sf.submission_feature_id = assigned.submission_feature_id
+            OFFSET 0
+          ) feature
+          WHERE feature.submission_upload_id = assignment.submission_upload_id
+            AND `;
+    sqlStatement.append(isSubmissionFeatureNeverPublished('feature'));
+    sqlStatement.append(SQL`
+        );
+    `);
+
+    const response = await this.connection.sql(
+      sqlStatement,
+      SubmissionFeatureSecurityRule.pick({ security_rule_id: true })
+    );
+    return response.rows;
   }
 
   /**

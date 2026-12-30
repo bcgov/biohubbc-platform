@@ -3,8 +3,7 @@
 // Each add ORs its features into the rule's bitmap row for the review. Two adds that run together must both
 // land: neither may overwrite the other's ids, and neither may fail on the row the other one creates. From two
 // reviews, a feature both name must end up in one review's bitmap only: the per-upload assignment lock makes the
-// second add wait for the first and then see what it committed (SIMSBIOHUB-1223; the per-feature rows' unique key
-// did this before).
+// second add wait for the first and then see what it committed (SIMSBIOHUB-1223).
 //
 // The race is only observable across sessions, so this one COMMITS: fixtures are committed on their own
 // connection, each add runs and commits on its own connection, and everything committed is deleted
@@ -130,13 +129,6 @@ describe('Submission upload security assignment concurrent adds (integration)', 
         DELETE FROM submission_upload_security_assignment
         WHERE submission_upload_id IN (
           SELECT submission_upload_id FROM submission_upload WHERE submission_id = ${submissionId}
-        );
-      `);
-      // The writers still write the per-feature rows beside the bitmaps.
-      await cleanupConnection.sql(SQL`
-        DELETE FROM submission_feature_security
-        WHERE submission_feature_id IN (
-          SELECT submission_feature_id FROM submission_feature WHERE submission_id = ${submissionId}
         );
       `);
       await cleanupConnection.sql(SQL`DELETE FROM submission_feature WHERE submission_id = ${submissionId};`);

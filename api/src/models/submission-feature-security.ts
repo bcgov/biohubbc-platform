@@ -127,7 +127,7 @@ export type SubmissionFeatureSecurityScreeningWrite = z.infer<typeof SubmissionF
  */
 export type SubmissionFeatureSecurityCopyFrom = 'baseline' | 'published';
 
-/** What a review add on an upload would skip without saying so, because a newer upload replaced it. */
+/** What a review add on an upload would skip without saying so, because a newer upload or a retry of this one replaced it. */
 export const SubmissionFeatureSecurityReplacedState = z.object({
   upload_ended: z.boolean(),
   selection_replaced: z.boolean()
