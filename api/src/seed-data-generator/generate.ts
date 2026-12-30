@@ -216,7 +216,8 @@ export async function generateSnapshot(options: GenerateSnapshotOptions): Promis
   );
   defaultLog.info({ label: 'generateSnapshot', message: 'index complete', submissionId: chain.submissionId });
 
-  // Step 6: Compute the reachability closure for the upload.
+  // Step 6: Compute the reachability closure for the upload. This also recomputes the submission's security
+  // coverage, which updates nothing here: the submission has no security assignments until Step 8.
   await withConnection((connection) =>
     new SubmissionFeatureClosureService(connection).computeClosureForUpload(chain.submissionUploadId)
   );

@@ -5,7 +5,7 @@
  * string with `hashtextextended(text, seed)`. Existing seeds in use: 1 (per-upload
  * closure recompute, legacy), 2 (per-upload security screening). Seed 3 is the
  * per-submission active-state lock. Seed 4 is the per-upload ingestion lock. Seed 5 is the
- * per-submission security coverage lock.
+ * per-submission security coverage lock. Seed 6 is the per-upload security assignment lock.
  */
 
 /**
@@ -58,3 +58,22 @@ export const SECURITY_COVERAGE_LOCK_PREFIX = 'submission-security-coverage';
  * Hash seed for the per-submission security coverage advisory lock.
  */
 export const SECURITY_COVERAGE_LOCK_SEED = 5;
+
+/**
+ * Prefix for the per-upload security assignment advisory lock.
+ *
+ * Serialises every writer of an upload's assignment bitmaps (`submission_upload_security_assignment`): review add,
+ * remove and reset, automatic screening and the successor copy. Each of them reads the upload's bitmaps and writes
+ * them back, and nothing in the table keeps a feature in one source's bitmap per rule, so two that ran together
+ * could both add the same feature, or one could write back a feature the other had just removed. Always taken
+ * exclusive, and after the coverage lock ({@link SECURITY_COVERAGE_LOCK_PREFIX}).
+ *
+ * Use with {@link SECURITY_ASSIGNMENT_UPLOAD_LOCK_SEED} as
+ * `hashtextextended('<prefix>:' || submission_upload_id, seed)`.
+ */
+export const SECURITY_ASSIGNMENT_UPLOAD_LOCK_PREFIX = 'submission-upload-security-assignment';
+
+/**
+ * Hash seed for the per-upload security assignment advisory lock.
+ */
+export const SECURITY_ASSIGNMENT_UPLOAD_LOCK_SEED = 6;

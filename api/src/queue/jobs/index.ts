@@ -99,7 +99,8 @@ export const JobQueues = {
   /**
    * Submission upload security queue — automatic security screening. Evaluates active security
    * rule expressions against a submission upload's features once it is indexed and assigns each
-   * rule to its matches in submission_feature_security. Records its lifecycle in submission_upload_security.
+   * rule to its matches in the upload's assignment bitmaps (submission_upload_security_assignment) and in
+   * submission_feature_security. Records its lifecycle in submission_upload_security.
    */
   SUBMISSION_UPLOAD_SECURITY: 'submission-upload-security',
   /**

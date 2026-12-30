@@ -1,9 +1,9 @@
 // Integration test for the security assignment bitmaps written by automatic screening.
 //
-// Screening writes `submission_feature_security` rows with the screening event as their source and, in the
-// same transaction, each rule's bitmap row for that event in `submission_upload_security_assignment`. These
-// tests drive `screenSubmissionUpload` against the real database and check that the bitmaps and the rows
-// describe the same assignments, that the event's counts still mean what they meant, and that screening an
+// Screening writes each rule's bitmap row for the screening event in `submission_upload_security_assignment`.
+// These tests drive `screenSubmissionUpload` against the real database and check which features each row holds,
+// that no feature is in two sources' rows of one rule, that the event's counts still mean what they meant
+// (`insertedAssignmentCount` is the feature and rule pairs the run newly assigned), and that screening an
 // unchanged upload again changes no bitmap. Only real SQL can show that.
 //
 // Every fixture and write is rolled back, including the seeded rules this suite deactivates so that only its
@@ -26,8 +26,9 @@ import { SubmissionUploadReviewSecurityService } from '../../services/upload/sub
 import { SubmissionUploadReviewService } from '../../services/upload/submission-upload-review-service';
 import { createAssignedFeatureProperty, createTestUpload } from '../helpers/test-feature-property-helpers';
 import {
+  getActiveSecurityAssignments,
   getSecurityAssignmentBitmapRows,
-  getSecurityAssignmentParityMismatches
+  getSecurityAssignmentSourceOverlaps
 } from '../helpers/test-security-assignment-helpers';
 import { createTestSubmission } from '../helpers/test-submission-helpers';
 
@@ -178,18 +179,12 @@ describe('Submission upload security assignment bitmaps in screening (integratio
   }
 
   /**
-   * Read the upload's `submission_feature_security` rows as `[feature, rule, review, event]`, ordered by
-   * feature and then rule.
+   * Read the active assignments of the given features as `[feature, rule, review, event]`, ordered by feature and
+   * then rule.
    */
-  async function getAssignmentRows(): Promise<Array<[number, number, string | null, number | null]>> {
-    const result = await connection.sql(SQL`
-      SELECT sfs.submission_feature_id, sfs.security_rule_id, sfs.submission_upload_review_id, sfs.submission_upload_security_id
-      FROM submission_feature_security sfs
-      JOIN submission_feature sf ON sf.submission_feature_id = sfs.submission_feature_id
-      WHERE sf.submission_upload_id = ${submissionUploadId}::uuid
-      ORDER BY sfs.submission_feature_id, sfs.security_rule_id
-    `);
-    return result.rows.map((row) => [
+  async function getAssignments(ids: number[]): Promise<Array<[number, number, string | null, number | null]>> {
+    const assignments = await getActiveSecurityAssignments(connection, ids);
+    return assignments.map((row) => [
       row.submission_feature_id,
       row.security_rule_id,
       row.submission_upload_review_id,
@@ -216,36 +211,38 @@ describe('Submission upload security assignment bitmaps in screening (integratio
     );
   }
 
-  /** Assert the bitmaps equal the rows for the screened upload. */
-  async function expectParity(step: string): Promise<void> {
+  /** Assert no feature of the screened upload is in two sources' bitmaps of one rule. */
+  async function expectOneSourcePerRule(step: string): Promise<void> {
     expect(
-      await getSecurityAssignmentParityMismatches(connection, submissionUploadId),
-      `parity mismatches in the screened upload after ${step}`
+      await getSecurityAssignmentSourceOverlaps(connection, submissionUploadId),
+      `features in two sources of a rule in the screened upload after ${step}`
     ).to.eql([]);
   }
 
-  it('AC5 screening: each rule has a bitmap row for the screening event holding the features whose row names it, the event counts match the fixture, and screening again changes no bitmap row', async () => {
+  it('AC5 screening: each rule has a bitmap row for the screening event holding the features it newly assigned, the event counts match the fixture, and screening again changes no bitmap row', async () => {
     // Rule one matches the first three features and rule two the last two; the third matches both, the fifth
     // none. The review already holds rule one on the first feature.
-    const [reviewed, onlyFirstRule, bothRules, onlySecondRule] = await insertFeatures(5);
+    const featureIds = await insertFeatures(5);
+    const [reviewed, onlyFirstRule, bothRules, onlySecondRule] = featureIds;
     const firstRuleId = await createRuleMatching([reviewed, onlyFirstRule, bothRules]);
     const secondRuleId = await createRuleMatching([bothRules, onlySecondRule]);
     await addRuleInReview(firstRuleId, [reviewed]);
-    await expectParity('the review adding the rule');
+    await expectOneSourcePerRule('the review adding the rule');
 
     await screen();
 
     const [event] = await getEvents();
     const eventId = event.submission_upload_security_id;
-    // What screening writes to the rows today: the reviewed feature's row keeps naming the review.
-    expect(await getAssignmentRows()).to.eql([
+    // The reviewed feature's assignment keeps naming the review; the fifth feature has none.
+    expect(await getAssignments(featureIds)).to.eql([
       [reviewed, firstRuleId, reviewId, null],
       [onlyFirstRule, firstRuleId, null, eventId],
       [bothRules, firstRuleId, null, eventId],
       [bothRules, secondRuleId, null, eventId],
       [onlySecondRule, secondRuleId, null, eventId]
     ]);
-    // Four distinct features matched a rule; four rows were inserted (the reviewed feature's row was not).
+    // Four distinct features matched a rule; four feature and rule pairs were newly assigned (the reviewed
+    // feature already had its rule).
     expect(event.status).to.equal('completed');
     expect(event.metadata).to.eql({
       evaluatedRuleCount: 2,
@@ -258,7 +255,7 @@ describe('Submission upload security assignment bitmaps in screening (integratio
       [`${firstRuleId}:event:${eventId}`]: [onlyFirstRule, bothRules],
       [`${secondRuleId}:event:${eventId}`]: [bothRules, onlySecondRule]
     });
-    await expectParity('screening');
+    await expectOneSourcePerRule('screening');
     const afterFirstRun = await getSecurityAssignmentBitmapRows(connection, submissionUploadId);
     expect(afterFirstRun.map((row) => row.is_run_optimised)).to.eql([true, true, true]);
 
@@ -273,7 +270,7 @@ describe('Submission upload security assignment bitmaps in screening (integratio
     });
     // No row changed (`revision_count`, bitmap) and none was added for the second event.
     expect(await getSecurityAssignmentBitmapRows(connection, submissionUploadId)).to.eql(afterFirstRun);
-    await expectParity('screening again');
+    await expectOneSourcePerRule('screening again');
   });
 
   it('AC5 screening over a review: a rule whose every match is held by a review gets no bitmap row for the screening event', async () => {
@@ -281,7 +278,7 @@ describe('Submission upload security assignment bitmaps in screening (integratio
     const heldRuleId = await createRuleMatching([reviewed]);
     const screenedRuleId = await createRuleMatching([screened]);
     await addRuleInReview(heldRuleId, [reviewed]);
-    await expectParity('the review adding the rule');
+    await expectOneSourcePerRule('the review adding the rule');
 
     await screen();
 
@@ -297,6 +294,6 @@ describe('Submission upload security assignment bitmaps in screening (integratio
       [`${heldRuleId}:review`]: [reviewed],
       [`${screenedRuleId}:event:${eventId}`]: [screened]
     });
-    await expectParity('screening');
+    await expectOneSourcePerRule('screening');
   });
 });

@@ -25,11 +25,16 @@ import { DownloadPipelineService } from '../../services/download/download-pipeli
 import { DownloadPolicyService } from '../../services/download/download-policy-service';
 import { DownloadService } from '../../services/download/download-service';
 import { ObjectStorageService } from '../../services/object-storage/object-storage-service';
-import { SubmissionFeatureClosureService } from '../../services/submission-feature-closure-service';
 import { TicketService } from '../../services/ticket-service';
 import { CsvPropertyDefinition } from '../../utils/csv-utils';
 import { createTestUpload } from '../helpers/test-feature-property-helpers';
-import { createPolicy, createPolicyStatement, secureFeature, setupFullAccess } from '../helpers/test-rbac-helpers';
+import {
+  computeClosureAndSecurityCoverage,
+  createPolicy,
+  createPolicyStatement,
+  secureFeature,
+  setupFullAccess
+} from '../helpers/test-rbac-helpers';
 import { createTestSubmission } from '../helpers/test-submission-helpers';
 
 describe('Download version feature set (integration)', function () {
@@ -343,9 +348,9 @@ describe('Download version feature set (integration)', function () {
       await secureFeature(connection, securedNotGrantedId);
       await secureFeature(connection, securedGrantedId);
 
-      const closureService = new SubmissionFeatureClosureService(connection);
-      await closureService.computeClosureForUpload(uploadId);
-      await closureService.computeClosureForUpload(grantedUploadId);
+      // Coverage holds what the closure held when it was computed, so it is recomputed once the closure is built.
+      await computeClosureAndSecurityCoverage(connection, uploadId);
+      await computeClosureAndSecurityCoverage(connection, grantedUploadId);
 
       // Supersede one feature after the closure is built, and keep its self-loop.
       await connection.sql(SQL`

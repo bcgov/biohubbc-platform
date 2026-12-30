@@ -4,7 +4,7 @@ import { defaultPoolConfig, getAPIUserDBConnection, IDBConnection, initDBPool } 
 import { SECURITY_APPLIED_STATUS } from '../../repositories/security-repository';
 import { SubmissionRepository } from '../../repositories/submission-repository';
 import { SubmissionFeatureClosureService } from '../../services/submission-feature-closure-service';
-import { secureFeature } from '../helpers/test-rbac-helpers';
+import { recomputeSecurityCoverage, secureFeature } from '../helpers/test-rbac-helpers';
 import { createTestFeature, createTestSubmission } from '../helpers/test-submission-helpers';
 
 /** Submission metadata survives empty or temporarily unavailable search graphs. Fixtures roll back per test. */
@@ -81,6 +81,7 @@ describe('Submission detail (integration)', function () {
     await createTestFeature(connection, submissionId, 'animal', {}, root);
     await secureFeature(connection, root);
     await new SubmissionFeatureClosureService(connection).computeClosureForSubmission(submissionId);
+    await recomputeSecurityCoverage(connection, submissionId);
 
     const result = await repository.getSubmissionRecordBySubmissionIdWithSecurity(submissionId, null);
 
@@ -94,6 +95,7 @@ describe('Submission detail (integration)', function () {
     const child = await createTestFeature(connection, submissionId, 'animal', {}, root);
     await secureFeature(connection, child);
     await new SubmissionFeatureClosureService(connection).computeClosureForSubmission(submissionId);
+    await recomputeSecurityCoverage(connection, submissionId);
 
     const result = await repository.getSubmissionRecordBySubmissionIdWithSecurity(submissionId, null);
 
@@ -105,14 +107,12 @@ describe('Submission detail (integration)', function () {
     const submissionId = await createTestSubmission(connection);
     const feature = await createTestFeature(connection, submissionId, 'survey', {});
     await secureFeature(connection, feature);
-    await connection.sql(SQL`
-      INSERT INTO submission_feature_security (submission_feature_id, security_rule_id, create_user)
-      SELECT ${feature}, security_rule_id, ${connection.systemUserId()}
-      FROM security_rule
-      WHERE security_rule_id <> 1
-      LIMIT 1;
+    const otherRule = await connection.sql<{ security_rule_id: number }>(SQL`
+      SELECT security_rule_id FROM security_rule WHERE security_rule_id <> 1 LIMIT 1;
     `);
+    await secureFeature(connection, feature, { securityRuleId: otherRule.rows[0].security_rule_id });
     await new SubmissionFeatureClosureService(connection).computeClosureForSubmission(submissionId);
+    await recomputeSecurityCoverage(connection, submissionId);
 
     const result = await repository.getSubmissionRecordBySubmissionIdWithSecurity(submissionId, null);
 
@@ -124,6 +124,7 @@ describe('Submission detail (integration)', function () {
     const feature = await createTestFeature(connection, submissionId, 'survey', {});
     await secureFeature(connection, feature);
     await new SubmissionFeatureClosureService(connection).computeClosureForSubmission(submissionId);
+    await recomputeSecurityCoverage(connection, submissionId);
     await connection.sql(SQL`
       UPDATE submission_feature SET record_end_date = now() WHERE submission_feature_id = ${feature};
     `);

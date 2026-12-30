@@ -2,6 +2,7 @@ import { IDBConnection } from '../database/db';
 import { publishComputeSubmissionFeatureClosureJob } from '../queue/publisher';
 import { SubmissionFeatureClosureRepository } from '../repositories/submission-feature-closure-repository';
 import { DBService } from './db-service';
+import { SubmissionFeatureSecurityService } from './submission-feature-security-service';
 import { SubmissionUploadService } from './upload/submission-upload-service';
 
 /**
@@ -13,6 +14,7 @@ import { SubmissionUploadService } from './upload/submission-upload-service';
  */
 export class SubmissionFeatureClosureService extends DBService {
   submissionFeatureClosureRepository: SubmissionFeatureClosureRepository;
+  submissionFeatureSecurityService: SubmissionFeatureSecurityService;
 
   /** Mutable dependency bag used by tests to stub queue publication under ESM. */
   static readonly dependencies = {
@@ -22,6 +24,7 @@ export class SubmissionFeatureClosureService extends DBService {
   constructor(connection: IDBConnection) {
     super(connection);
     this.submissionFeatureClosureRepository = new SubmissionFeatureClosureRepository(connection);
+    this.submissionFeatureSecurityService = new SubmissionFeatureSecurityService(connection);
   }
 
   /**
@@ -47,6 +50,16 @@ export class SubmissionFeatureClosureService extends DBService {
    * and idempotent under retry — a deleted-but-not-yet-reinserted state is never visible to another
    * reader, and rerunning converges on the same rows rather than accumulating duplicates.
    *
+   * This method then recomputes the submission's security coverage on the same connection, so in the caller's
+   * transaction ({@link SubmissionFeatureSecurityService.recomputeSecurityCoverageForSubmission}). The two are one
+   * step because the access check reads stored coverage: a rebuilt closure whose coverage is not recomputed
+   * gives a secured feature's new descendants their self-loop while leaving them out of coverage, and
+   * they would be shown. No caller can rebuild the closure without the recompute.
+   *
+   * The caller takes the submission's active-state lock before calling when feature-state writers can run beside
+   * it, as the closure job does. This method takes the coverage lock, exclusive, after the closure is inserted;
+   * the caller must not hold assignment rows of the submission that another transaction is waiting on.
+   *
    * The returned `insertedCount` is log context only — no caller consumes it as a value, and a count
    * of zero is a valid result for a submission whose features are all inactive.
    *
@@ -58,6 +71,16 @@ export class SubmissionFeatureClosureService extends DBService {
     await this.submissionFeatureClosureRepository.invalidateClosureForSubmission(submissionId);
 
     const insertedCount = await this.submissionFeatureClosureRepository.computeClosureForSubmission(submissionId);
+
+    // Security coverage is computed from the closure, so bring it up to date before both are committed.
+    // This waits, with no limit, for every open change to the submission's security assignments. The longest is
+    // automatic screening. In the closure job, until the job commits:
+    // - After an approval, everything published in the submission stays hidden, because its closure is missing.
+    // - Starting an upload for the submission is refused with a 409 after SUBMISSION_UPLOAD_LOCK_TIMEOUT, because it
+    //   needs the active-state lock the job holds. While it waits it holds the upload rows, so a decision on one waits too.
+    // - A review's rule change is refused with a 409 after SECURITY_COVERAGE_LOCK_TIMEOUT.
+    // The wait is accepted because without it, coverage could miss the rules those changes are adding.
+    await this.submissionFeatureSecurityService.recomputeSecurityCoverageForSubmission(submissionId);
 
     return { insertedCount };
   }

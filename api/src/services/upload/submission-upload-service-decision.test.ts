@@ -8,6 +8,8 @@ import { SubmissionFeatureRepository } from '../../repositories/submission-featu
 import { SubmissionUploadRepository } from '../../repositories/upload/submission-upload-repository';
 import { SubmissionUploadReconciliationService } from '../reconciliation/submission-upload-reconciliation-service';
 import { SubmissionFeatureClosureService } from '../submission-feature-closure-service';
+import { SubmissionFeatureSecurityService } from '../submission-feature-security-service';
+import { SubmissionService } from '../submission-service';
 import { SubmissionValidationService } from '../submission-validation-service';
 import { SubmissionUploadService } from './submission-upload-service';
 
@@ -301,7 +303,7 @@ describe('SubmissionUploadService decisions', () => {
   });
 
   describe('applySubmissionUploadApproval', () => {
-    it('activates the upload, invalidates closure, records approved and queues the closure recompute', async () => {
+    it('copies the published rules, activates the upload, invalidates closure, records approved and queues the closure recompute', async () => {
       (SubmissionUploadService.prototype.getSubmissionUploadWithLock as sinon.SinonStub).resolves(
         buildUpload({ decision: 'approving' })
       );
@@ -310,6 +312,12 @@ describe('SubmissionUploadService decisions', () => {
         job_id: 'job-1',
         status: 'completed'
       });
+      const lockFeatureStateStub = sinon
+        .stub(SubmissionService.prototype, 'lockSubmissionFeatureStateForSubmissionId')
+        .resolves();
+      const copyStub = sinon
+        .stub(SubmissionFeatureSecurityService.prototype, 'copySubmissionFeatureSecurityToSuccessors')
+        .resolves();
       const reconcileStub = sinon
         .stub(SubmissionUploadReconciliationService.prototype, 'activateSubmissionUploadReconciliation')
         .resolves({ new: 1, modified: 3, unmodified: 2 });
@@ -322,6 +330,10 @@ describe('SubmissionUploadService decisions', () => {
       const service = new SubmissionUploadService(getMockDBConnection());
       await service.applySubmissionUploadApproval(SUBMISSION_UPLOAD_ID);
 
+      // The rules of the published features are copied before approval ends those features.
+      expect(copyStub).to.have.been.calledOnceWithExactly(1, SUBMISSION_UPLOAD_ID, 'published');
+      expect(lockFeatureStateStub).to.have.been.calledBefore(copyStub);
+      expect(copyStub).to.have.been.calledBefore(reconcileStub);
       expect(reconcileStub).to.have.been.calledOnceWith(SUBMISSION_UPLOAD_ID);
       expect(invalidateStub).to.have.been.calledOnceWith(1);
       expect(reconcileStub).to.have.been.calledBefore(invalidateStub);

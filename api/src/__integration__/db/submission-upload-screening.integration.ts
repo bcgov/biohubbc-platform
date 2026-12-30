@@ -2,19 +2,25 @@ import { expect } from 'chai';
 import { randomUUID } from 'node:crypto';
 import SQL from 'sql-template-strings';
 import { defaultPoolConfig, getAPIUserDBConnection, IDBConnection, initDBPool } from '../../database/db';
+import { ApiConflictError } from '../../errors/api-error';
 import { ExpressionTree, ExpressionTreePredicate } from '../../models/expression-tree';
 import { SubmissionUploadReviewScope, SubmissionUploadReviewStatus } from '../../models/submission-upload-review';
 import { SecurityRuleRepository } from '../../repositories/security-rule-repository';
+import { SubmissionUploadSecurityRepository } from '../../repositories/submission-upload-security-repository';
+import { ExpressionTreeNormalizationService } from '../../services/expression-tree-normalization-service';
 import { ExpressionTreeService } from '../../services/expression-tree-service';
 import { SearchFeatureService } from '../../services/search-feature-service';
+import { SubmissionFeatureSecurityService } from '../../services/submission-feature-security-service';
 import { SubmissionUploadSecurityService } from '../../services/submission-upload-security-service';
 import { SubmissionUploadReviewService } from '../../services/upload/submission-upload-review-service';
+import { optimizeExpression } from '../../utils/expression-optimization';
 import {
   createAssignedFeatureProperty,
   createBlueprintFeatureTypeProperty,
   createTestUpload,
   insertSubmissionFeaturePropertyFeature
 } from '../helpers/test-feature-property-helpers';
+import { insertSecurityAssignments } from '../helpers/test-security-assignment-helpers';
 import { createTestSubmission } from '../helpers/test-submission-helpers';
 
 /**
@@ -156,17 +162,19 @@ describe('Submission upload security screening (integration)', function () {
   }
 
   /**
-   * Read every assignment on the submission's features, current or not.
+   * Read every assignment on the submission's features, current or not, from the assignment bitmaps of its uploads.
    *
-   * @returns {Promise<Record<string, unknown>[]>} Assignment rows ordered by feature and rule.
+   * @returns {Promise<Record<string, unknown>[]>} One entry per feature and bitmap row, ordered by feature and rule.
    */
   async function getAssignments() {
     const result = await connection.sql(SQL`
-      SELECT sfs.submission_feature_id, sfs.security_rule_id, sfs.submission_upload_security_id,
-        sfs.submission_upload_review_id, sfs.record_end_date IS NULL AS current
-      FROM submission_feature_security sfs JOIN submission_feature sf USING (submission_feature_id)
-      WHERE sf.submission_id = ${submissionId}
-      ORDER BY sfs.submission_feature_id, sfs.security_rule_id
+      SELECT assigned.submission_feature_id, assignment.security_rule_id, assignment.submission_upload_security_id,
+        assignment.submission_upload_review_id, assignment.record_end_date IS NULL AS current
+      FROM submission_upload su
+      JOIN submission_upload_security_assignment assignment USING (submission_upload_id)
+      CROSS JOIN LATERAL rb_iterate(assignment.assigned_feature_ids) AS assigned(submission_feature_id)
+      WHERE su.submission_id = ${submissionId}
+      ORDER BY assigned.submission_feature_id, assignment.security_rule_id
     `);
     return result.rows;
   }
@@ -359,13 +367,18 @@ describe('Submission upload security screening (integration)', function () {
       status: SubmissionUploadReviewStatus.IN_PROGRESS,
       requested_by: null
     });
-    await connection.sql(SQL`
-      INSERT INTO submission_feature_security
-        (submission_feature_id, security_rule_id, submission_upload_review_id, record_effective_date, record_end_date)
-      VALUES
-        (${reviewedId}, ${ruleId}, ${review.submission_upload_review_id}::uuid, now(), NULL),
-        (${expiredId}, ${ruleId}, ${review.submission_upload_review_id}::uuid, now() - interval '2 days', now() - interval '1 day')
-    `);
+    await insertSecurityAssignments(connection, {
+      submissionFeatureIds: [reviewedId],
+      securityRuleIds: [ruleId],
+      submissionUploadReviewId: review.submission_upload_review_id
+    });
+    // An expired assignment with no source: a row has one date pair, so it cannot share the review's active row.
+    await insertSecurityAssignments(connection, {
+      submissionFeatureIds: [expiredId],
+      securityRuleIds: [ruleId],
+      effectiveInDays: -2,
+      endInDays: -1
+    });
 
     await screen();
     await screen();
@@ -406,10 +419,7 @@ describe('Submission upload security screening (integration)', function () {
     const owlId = await insertFeature(submissionUploadId, 'species_observation', surveyId);
     await addValue(owlId, species.assignmentId, 'owl');
     const securedByRuleId = await createRule([]);
-    await connection.sql(SQL`
-      INSERT INTO submission_feature_security (submission_feature_id, security_rule_id, record_effective_date)
-      VALUES (${owlId}, ${securedByRuleId}, now())
-    `);
+    await insertSecurityAssignments(connection, { submissionFeatureIds: [owlId], securityRuleIds: [securedByRuleId] });
     const ruleId = await createRule([allOf(equals(species.featurePropertyId, 'owl'))]);
 
     await screen();
@@ -417,5 +427,70 @@ describe('Submission upload security screening (integration)', function () {
     expect(
       (await getAssignments()).filter((row) => row.security_rule_id === ruleId).map((row) => row.submission_feature_id)
     ).to.eql([surveyId, owlId]);
+  });
+
+  it('is refused and changes nothing when the assignment row of its own event has ended', async () => {
+    // An event writes its row once, so a row of the event that is not open can only come from a retry or a hand
+    // edit. The row is stored directly here, ended, holding one matching feature; a second matching feature would
+    // join it. Adding to the row must not make its dates current again: the write is refused instead.
+    const property = await createStringProperty('survey');
+    const heldId = await insertFeature(submissionUploadId, 'survey');
+    const newId = await insertFeature(submissionUploadId, 'survey');
+    for (const featureId of [heldId, newId]) {
+      await addValue(featureId, property.assignmentId, 'sensitive');
+    }
+    const ruleId = await createRule([]);
+    const review = await new SubmissionUploadReviewService(connection).insertSubmissionUploadReview(submissionId, {
+      submission_upload_id: submissionUploadId,
+      name: 'Automatic security screening',
+      description: null,
+      scope: SubmissionUploadReviewScope.SECURITY,
+      status: SubmissionUploadReviewStatus.PENDING,
+      requested_by: null
+    });
+    const event = await new SubmissionUploadSecurityRepository(connection).insertSubmissionUploadSecurity(
+      submissionUploadId,
+      null,
+      review.submission_upload_review_id
+    );
+    await insertSecurityAssignments(connection, {
+      submissionFeatureIds: [heldId],
+      securityRuleIds: [ruleId],
+      submissionUploadSecurityId: event.submission_upload_security_id,
+      effectiveInDays: -2,
+      endInDays: -1
+    });
+    const readRows = async () =>
+      (
+        await connection.sql(SQL`
+          SELECT rb_to_array(assigned_feature_ids) AS feature_ids, record_effective_date::text, record_end_date::text,
+            revision_count
+          FROM submission_upload_security_assignment
+          WHERE submission_upload_id = ${submissionUploadId}::uuid
+        `)
+      ).rows;
+    const before = await readRows();
+    expect(before.map((row) => row.feature_ids)).to.eql([[heldId]]);
+    const expression = optimizeExpression(
+      await new ExpressionTreeNormalizationService(connection).normalize(
+        allOf(equals(property.featurePropertyId, 'sensitive'))
+      )
+    );
+
+    let thrown: unknown;
+    try {
+      await new SubmissionFeatureSecurityService(connection).insertScreenedSubmissionFeatureSecurity({
+        submissionId,
+        submissionUploadId,
+        rules: [{ securityRuleId: ruleId, expression }],
+        submissionUploadSecurityId: event.submission_upload_security_id
+      });
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).to.be.instanceOf(ApiConflictError);
+    expect((thrown as ApiConflictError).errors).to.eql([{ securityRuleIds: [ruleId] }]);
+    expect(await readRows()).to.eql(before);
   });
 });

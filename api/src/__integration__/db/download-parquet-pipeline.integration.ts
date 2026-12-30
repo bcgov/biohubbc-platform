@@ -51,7 +51,7 @@ import {
   getBlueprintFeatureTypePropertyId,
   insertSubmissionFeaturePropertyFeature
 } from '../helpers/test-feature-property-helpers';
-import { secureFeature, setupFullAccess } from '../helpers/test-rbac-helpers';
+import { computeClosureAndSecurityCoverage, secureFeature, setupFullAccess } from '../helpers/test-rbac-helpers';
 import {
   createTestFeature,
   createTestSubmission,
@@ -1345,7 +1345,7 @@ describe('Download Parquet pipeline (integration)', function () {
       });
       await secureFeature(connection, securedId);
 
-      await new SubmissionFeatureClosureService(connection).computeClosureForUpload(uploadId);
+      await computeClosureAndSecurityCoverage(connection, uploadId);
 
       const { policy_id } = await policyService.createDownloadPolicy({
         name: `pq-sec-anon-${Date.now()}-${randomUUID().slice(0, 8)}`,
@@ -1382,7 +1382,7 @@ describe('Download Parquet pipeline (integration)', function () {
       });
       await secureFeature(connection, securedId);
 
-      await new SubmissionFeatureClosureService(connection).computeClosureForUpload(uploadId);
+      await computeClosureAndSecurityCoverage(connection, uploadId);
 
       // Two downloads over the same selection, each with its own policy (a policy has one download).
       const createSourceDownload = async () => {
@@ -1496,7 +1496,7 @@ describe('Download Parquet pipeline (integration)', function () {
       });
       await secureFeature(connection, securedId);
 
-      await new SubmissionFeatureClosureService(connection).computeClosureForUpload(uploadId);
+      await computeClosureAndSecurityCoverage(connection, uploadId);
 
       const userId = connection.systemUserId();
       await setupFullAccess(connection, scopeRepo, `urn:${submissionId}:*:*`, userId, 'pq-export-access-team');
@@ -1552,9 +1552,8 @@ describe('Download Parquet pipeline (integration)', function () {
       const submissionB = await createTestSubmission(connection);
       const uploadB = await createTestUpload(connection, submissionB);
       await insertFeatureRow({ submissionId: submissionB, submissionUploadId: uploadB, featureTypeName: 'survey' });
-      const closureService = new SubmissionFeatureClosureService(connection);
-      await closureService.computeClosureForUpload(uploadA);
-      await closureService.computeClosureForUpload(uploadB);
+      await computeClosureAndSecurityCoverage(connection, uploadA);
+      await computeClosureAndSecurityCoverage(connection, uploadB);
 
       return { submissionA, unsecuredA, securedA };
     }

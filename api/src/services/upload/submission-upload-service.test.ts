@@ -8,14 +8,18 @@ import { HTTP400, HTTP409 } from '../../errors/http-error';
 import { Blueprint } from '../../models/blueprint';
 import { CreateSubmissionUpload, SubmissionUpload, UpdateSubmissionUpload } from '../../models/submission-upload';
 import { SubmissionUploadProcessingStatus } from '../../models/submission-upload-processing-status';
+import { SubmissionValidationRecord } from '../../models/submission-validation';
 import { BlueprintRepository } from '../../repositories/blueprint-repository';
 import { ISubmissionModel } from '../../repositories/submission-repository';
 import { SubmissionUploadProcessingStatusRepository } from '../../repositories/upload/submission-upload-processing-status-repository';
 import { SubmissionUploadRepository } from '../../repositories/upload/submission-upload-repository';
 import { TeamService } from '../access-policy/team-service';
 import { BlueprintService } from '../blueprint-service';
+import { SubmissionUploadReconciliationService } from '../reconciliation/submission-upload-reconciliation-service';
+import { SubmissionFeatureSecurityService } from '../submission-feature-security-service';
 import { SubmissionFeatureService } from '../submission-feature-service';
 import { SubmissionService } from '../submission-service';
+import { SubmissionValidationService } from '../submission-validation-service';
 import { SubmissionUploadService } from './submission-upload-service';
 
 chai.use(sinonChai);
@@ -424,6 +428,33 @@ describe('SubmissionUploadService', () => {
 
       expect(lockUpload).to.have.been.calledOnce;
       expect(setLockTimeout).not.to.have.been.called;
+    });
+
+    it('activates nothing when the rules of the published features cannot be copied', async () => {
+      const approving: SubmissionUpload = { ...blueprintUpload, decision: 'approving' };
+      sinon.stub(SubmissionUploadRepository.prototype, 'getSubmissionUploadWithLock').resolves(approving);
+      sinon
+        .stub(SubmissionValidationService.prototype, 'getSubmissionValidationBySubmissionUploadId')
+        .resolves({ status: 'completed' } as SubmissionValidationRecord);
+      sinon.stub(SubmissionService.prototype, 'lockSubmissionFeatureStateForSubmissionId').resolves();
+      sinon
+        .stub(SubmissionFeatureSecurityService.prototype, 'copySubmissionFeatureSecurityToSuccessors')
+        .rejects(new ApiConflictError('Security rules cannot be copied'));
+      const activate = sinon.stub(
+        SubmissionUploadReconciliationService.prototype,
+        'activateSubmissionUploadReconciliation'
+      );
+      const decide = sinon.stub(SubmissionUploadRepository.prototype, 'updateSubmissionUploadDecision');
+
+      try {
+        await service.applySubmissionUploadApproval(approving.submission_upload_id);
+        expect.fail('Expected ApiConflictError');
+      } catch (error) {
+        expect(error).to.be.instanceOf(ApiConflictError);
+      }
+
+      expect(activate).not.to.have.been.called;
+      expect(decide).not.to.have.been.called;
     });
   });
 

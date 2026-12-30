@@ -12,7 +12,7 @@ import {
 import { SubmissionUpload } from '../../models/submission-upload';
 import { ApiPaginationOptions } from '../../zod-schema/pagination';
 import { BaseRepository } from '../base-repository';
-import { resolveSubmissionFeatureParentId } from '../sql-fragments';
+import { isSubmissionFeatureCurrent, resolveSubmissionFeatureParentId } from '../sql-fragments';
 
 /** Reconciles upload-owned submission_feature rows with current published state. */
 export class SubmissionFeatureReconciliationRepository extends BaseRepository {
@@ -366,6 +366,11 @@ export class SubmissionFeatureReconciliationRepository extends BaseRepository {
    * The caller must hold the submission feature-state lock and execute this method in the approval
    * transaction. Any currently published occurrence with the same source identifier is replaced.
    *
+   * Approval copies security rules to each incoming feature from the features this ends, before it ends them
+   * (`SubmissionFeatureSecurityRepository.copySubmissionFeatureSecurityToSuccessors`, `published`). That copy pairs
+   * the features by the same predicate ({@link isSubmissionFeatureCurrent}); a feature ended here that the copy does
+   * not pair is replaced without its rules.
+   *
    * @param {string} submissionUploadId Submission upload identifier.
    * @param {number} submissionId Submission identifier used to scope the lifecycle transition.
    * @returns {Promise<number>} Number of predecessor rows linked and ended.
@@ -385,10 +390,8 @@ export class SubmissionFeatureReconciliationRepository extends BaseRepository {
         AND incoming.record_end_date IS NULL
         AND predecessor.submission_id = incoming.submission_id
         AND predecessor.source_id = incoming.source_id
-        AND predecessor.record_effective_date <= now()
-        AND (predecessor.record_end_date IS NULL OR now() < predecessor.record_end_date)
-        AND predecessor.successor_submission_feature_id IS NULL;
-    `;
+        AND `.append(isSubmissionFeatureCurrent('predecessor')).append(`;
+    `);
     const response = await this.connection.sql(linkSql);
     return response.rowCount ?? 0;
   }

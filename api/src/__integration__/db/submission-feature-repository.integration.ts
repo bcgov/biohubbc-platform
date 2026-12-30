@@ -18,8 +18,12 @@ import { expect } from 'chai';
 import SQL from 'sql-template-strings';
 import { defaultPoolConfig, getAPIUserDBConnection, IDBConnection, initDBPool } from '../../database/db';
 import { SubmissionFeatureRepository } from '../../repositories/submission-feature-repository';
-import { SubmissionFeatureClosureService } from '../../services/submission-feature-closure-service';
 import { createTestUpload } from '../helpers/test-feature-property-helpers';
+import {
+  computeClosureAndSecurityCoverage,
+  removeFeatureFromSecurityAssignments,
+  secureFeature
+} from '../helpers/test-rbac-helpers';
 import { createTestSubmission } from '../helpers/test-submission-helpers';
 
 describe('SubmissionFeatureRepository (integration)', function () {
@@ -86,37 +90,30 @@ describe('SubmissionFeatureRepository (integration)', function () {
   }
 
   /**
-   * Insert one active-window security row on a feature, resolving security_rule_id by name.
-   *
-   * Unlike the shared secureFeature helper (which hardcodes rule 1), this resolves the rule by name so
-   * the security_reasons assertions read real rule names. Pass a past recordEndDate to test exclusion.
+   * Secure a feature with a rule resolved by name, through the shared secureFeature helper, so the
+   * security_reasons assertions read real rule names. Pass a past recordEndDate to test exclusion.
    */
   async function insertSecurity(
     submissionFeatureId: number,
     ruleName: string,
     options?: { recordEndDate?: string }
   ): Promise<void> {
-    const systemUserId = connection.systemUserId();
-
-    await connection.sql(SQL`
-      INSERT INTO submission_feature_security (
-        submission_feature_id,
-        security_rule_id,
-        create_user,
-        record_end_date
-      )
-      VALUES (
-        ${submissionFeatureId},
-        (SELECT security_rule_id FROM security_rule WHERE name = ${ruleName} LIMIT 1),
-        ${systemUserId},
-        ${options?.recordEndDate ?? null}
-      );
+    const rule = await connection.sql<{ security_rule_id: number }>(SQL`
+      SELECT security_rule_id FROM security_rule WHERE name = ${ruleName} LIMIT 1;
     `);
+
+    await secureFeature(connection, submissionFeatureId, {
+      securityRuleId: rule.rows[0].security_rule_id,
+      recordEndDate: options?.recordEndDate
+    });
   }
 
-  /** Build the upload-scoped closure (self-loops + ancestor edges) so the read-path fragments resolve. */
+  /**
+   * Build the upload-scoped closure (self-loops + ancestor edges) and recompute the security coverage from it, so
+   * the read-path fragments resolve.
+   */
   async function buildClosure(uploadId: string): Promise<void> {
-    await new SubmissionFeatureClosureService(connection).computeClosureForUpload(uploadId);
+    await computeClosureAndSecurityCoverage(connection, uploadId);
   }
 
   /** Create a single `dataset` feature under its own upload. */
@@ -322,10 +319,7 @@ describe('SubmissionFeatureRepository (integration)', function () {
     expect(initiallySecured.secured).to.equal(true);
     expect(initiallySecured.security_reasons).to.deep.equal(['Moose']);
 
-    await connection.sql(SQL`
-      DELETE FROM submission_feature_security
-      WHERE submission_feature_id = ${parentId};
-    `);
+    await removeFeatureFromSecurityAssignments(connection, parentId);
     const afterRemoval = await repo.getSubmissionFeatureById(historicalId);
     expect(afterRemoval.secured).to.equal(false);
     expect(afterRemoval.security_reasons).to.deep.equal([]);

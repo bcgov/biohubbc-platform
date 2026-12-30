@@ -10,20 +10,153 @@ import { IDBConnection } from '../../database/db';
 import { PolicyStatus } from '../../models/policy';
 import { PolicyEffect } from '../../models/policy-statement';
 import { SecurityScopeRepository } from '../../repositories/authorization/security-scope-repository';
+import { mergeIntoSecurityAssignmentBitmap } from '../../repositories/sql-fragments';
+import { SubmissionFeatureSecurityRepository } from '../../repositories/submission-feature-security-repository';
 import { SecurityScopeService } from '../../services/access-policy/security-scope-service';
 import { SecurityScopeUrn } from '../../services/access-policy/security-scope-service.interface';
+import { SubmissionFeatureClosureService } from '../../services/submission-feature-closure-service';
 import { computeScopeHash } from '../../utils/scope-hash';
 
 /**
- * Mark a submission feature as secured.
- * Uses security_rule_id 1 from seed data.
+ * How {@link secureFeature} secures a feature.
  */
-export async function secureFeature(connection: IDBConnection, submissionFeatureId: number): Promise<void> {
-  const systemUserId = connection.systemUserId();
-  await connection.sql(SQL`
-    INSERT INTO submission_feature_security (submission_feature_id, security_rule_id, create_user)
-    VALUES (${submissionFeatureId}, 1, ${systemUserId});
+export interface SecureFeatureOptions {
+  /** Rule to assign. Defaults to security_rule_id 1 from seed data. */
+  securityRuleId?: number;
+  /**
+   * Ignored. It once chose whether the helper also wrote a per-feature row (`submission_feature_security`). The
+   * helper stores the assignment in the bitmap only, which is all the readers read since SIMSBIOHUB-1223; the
+   * writer services still write the rows, until SIMSBIOHUB-1269. Still accepted because the ticket's acceptance
+   * tests pass `{ row: false }`.
+   */
+  row?: boolean;
+  /** Date the assignment takes effect, `YYYY-MM-DD`. Defaults to today. */
+  recordEffectiveDate?: string;
+  /** Date the assignment ends, `YYYY-MM-DD`. Defaults to none. */
+  recordEndDate?: string | null;
+}
+
+/**
+ * Mark a submission feature as secured: adds it to the assignment bitmap of its upload and the rule, with no
+ * source, then recomputes that upload's coverage.
+ *
+ * Coverage is computed from the closure as it stands. A test that builds the closure after securing calls
+ * {@link recomputeSecurityCoverage} once it has.
+ *
+ * Give each dated assignment its own rule: a bitmap row has one date pair, and adding to an existing row never
+ * changes its dates.
+ *
+ * @param {IDBConnection} connection The test's connection.
+ * @param {number} submissionFeatureId The feature to secure.
+ * @param {SecureFeatureOptions} [options] Rule and dates.
+ * @return {*}  {Promise<void>}
+ */
+export async function secureFeature(
+  connection: IDBConnection,
+  submissionFeatureId: number,
+  options?: SecureFeatureOptions
+): Promise<void> {
+  const securityRuleId = options?.securityRuleId ?? 1;
+  const recordEffectiveDate = options?.recordEffectiveDate ?? null;
+  const recordEndDate = options?.recordEndDate ?? null;
+
+  const feature = await connection.sql<{ submission_id: number; submission_upload_id: string }>(SQL`
+    SELECT submission_id, submission_upload_id
+    FROM submission_feature
+    WHERE submission_feature_id = ${submissionFeatureId};
   `);
+  const { submission_id: submissionId, submission_upload_id: submissionUploadId } = feature.rows[0];
+
+  await connection.sql(
+    SQL`
+      INSERT INTO submission_upload_security_assignment AS t (
+        submission_upload_id,
+        security_rule_id,
+        assigned_feature_ids,
+        coverage_feature_ids,
+        record_effective_date,
+        record_end_date
+      )
+      VALUES (
+        ${submissionUploadId}::uuid,
+        ${securityRuleId},
+        rb_build(ARRAY[${submissionFeatureId}::integer]),
+        -- Empty until the recompute below.
+        rb_build('{}'::integer[]),
+        COALESCE(${recordEffectiveDate}::date, now()),
+        ${recordEndDate}::date
+      )
+    `.append(mergeIntoSecurityAssignmentBitmap('t'))
+  );
+
+  await new SubmissionFeatureSecurityRepository(connection).updateSecurityCoverage(submissionId, {
+    submissionUploadId
+  });
+}
+
+/**
+ * Take a feature out of every assignment bitmap of its upload, then recompute that upload's coverage, as removing
+ * its rules in a review does. The undo of {@link secureFeature}.
+ *
+ * @param {IDBConnection} connection The test's connection.
+ * @param {number} submissionFeatureId The feature to take out.
+ * @return {*}  {Promise<void>}
+ */
+export async function removeFeatureFromSecurityAssignments(
+  connection: IDBConnection,
+  submissionFeatureId: number
+): Promise<void> {
+  const feature = await connection.sql<{ submission_id: number; submission_upload_id: string }>(SQL`
+    SELECT submission_id, submission_upload_id
+    FROM submission_feature
+    WHERE submission_feature_id = ${submissionFeatureId};
+  `);
+  const { submission_id: submissionId, submission_upload_id: submissionUploadId } = feature.rows[0];
+
+  await connection.sql(SQL`
+    UPDATE submission_upload_security_assignment
+    SET assigned_feature_ids = rb_andnot(assigned_feature_ids, rb_build(ARRAY[${submissionFeatureId}::integer]))
+    WHERE submission_upload_id = ${submissionUploadId}::uuid
+      AND rb_contains(assigned_feature_ids, ${submissionFeatureId}::integer);
+  `);
+  await new SubmissionFeatureSecurityRepository(connection).updateSecurityCoverage(submissionId, {
+    submissionUploadId
+  });
+}
+
+/**
+ * Recompute the coverage of every assignment row of a submission, as the closure job does after it rebuilds the
+ * closure. For a test that builds the closure after {@link secureFeature}.
+ *
+ * @param {IDBConnection} connection The test's connection.
+ * @param {number} submissionId The submission whose closure was built.
+ * @return {*}  {Promise<void>}
+ */
+export async function recomputeSecurityCoverage(connection: IDBConnection, submissionId: number): Promise<void> {
+  await new SubmissionFeatureSecurityRepository(connection).updateSecurityCoverage(submissionId);
+}
+
+/**
+ * Rebuild the closure of the submission that owns an upload, then recompute the submission's security coverage,
+ * as the closure job does in one transaction. For a test that secures its features before it builds the closure:
+ * the access check reads coverage, and coverage holds only what the closure held when it was computed.
+ *
+ * @param {IDBConnection} connection The test's connection.
+ * @param {string} submissionUploadId An upload of the submission whose closure is rebuilt.
+ * @return {*}  {Promise<void>}
+ */
+export async function computeClosureAndSecurityCoverage(
+  connection: IDBConnection,
+  submissionUploadId: string
+): Promise<void> {
+  await new SubmissionFeatureClosureService(connection).computeClosureForUpload(submissionUploadId);
+
+  const upload = await connection.sql<{ submission_id: number }>(SQL`
+    SELECT submission_id
+    FROM submission_upload
+    WHERE submission_upload_id = ${submissionUploadId}::uuid;
+  `);
+  await recomputeSecurityCoverage(connection, upload.rows[0].submission_id);
 }
 
 export async function createTeam(connection: IDBConnection, name: string): Promise<string> {

@@ -25,8 +25,9 @@ export interface ISubmissionUploadSecurityJobData {
  * `submission_upload.status`. The screening lifecycle is recorded as an event row in
  * `submission_upload_security` (`started` → `completed`). Each screenable rule's active expressions
  * select matching features within the upload, following its parent and feature-reference relationships
- * without published closure, and the service inserts immediately effective `submission_feature_security`
- * rows linked to the scan event.
+ * without published closure, and the service adds them, effective immediately, to the upload's assignment
+ * bitmaps (`submission_upload_security_assignment`) with the scan event as their source, and writes the matching
+ * `submission_feature_security` rows.
  *
  * **Single-flight:** A `pg_try_advisory_xact_lock` keyed on the upload id (distinct hash seed from
  * the closure job) prevents two concurrent screening jobs for the same upload from racing. An

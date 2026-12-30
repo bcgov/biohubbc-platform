@@ -6,7 +6,7 @@ import { PolicyEffect } from '../../models/policy-statement';
 import { SecurityScope, SecurityScopeBuildSubmission, SecurityScopeId } from '../../models/security-scope';
 import { SecurityScopeUrn } from '../../services/access-policy/security-scope-service.interface';
 import { BaseRepository } from '../base-repository';
-import { isEffectivelySecured, isSubmissionFeatureCurrent } from '../sql-fragments';
+import { buildActiveSecurityCoverageQuery, isEffectivelySecured, isSubmissionFeatureCurrent } from '../sql-fragments';
 
 /**
  * SQL text standing for the three components of a scope URN: positional placeholders (`'$2'`) or
@@ -24,6 +24,9 @@ interface ScopeUrnSql {
  *
  * Feature lifecycle and the closure self-loop are deliberately not checked. A candidate is pruned by
  * any URN-matching, effectively-secured proper ancestor in the closure snapshot, current or not.
+ *
+ * `isEffectivelySecured` reads the `active_security_coverage` CTE, which the statement that uses this predicate
+ * declares ({@link SecurityScopeRepository.updateSecurityScopeFeatureIdsForSubmissions}).
  *
  * The result is an AND-joined list for use inside a WHERE or ON clause's AND chain.
  *
@@ -218,6 +221,9 @@ export class SecurityScopeRepository extends BaseRepository {
    *
    * The result is NULL, not an empty bitmap, when the scope grants nothing; callers COALESCE it.
    *
+   * The anchor predicates read the `active_security_coverage` CTE, which the statement this is placed in declares.
+   * Without it the statement fails in the database, so a build never grants from coverage it did not read.
+   *
    * @param {ScopeUrnSql} urnSql SQL text for the scope URN components.
    * @param {string} submissionPredicate `AND`-prefixed predicate limiting `anchor` to some submissions.
    * Trusted text only, never user input.
@@ -312,9 +318,10 @@ export class SecurityScopeRepository extends BaseRepository {
    * current, with a closure self-loop. An anchor is a feature that satisfies
    * {@link scopeAnchorCandidatePredicate} with no proper ancestor that satisfies
    * {@link scopeAnchorAncestorPredicate}; anchors are derived in the same statement that writes the
-   * bitmap. Descendants are not tested against the URN or for security: an anchor grants its whole
-   * subtree, other feature types included. Closure is per submission, so the members are those
-   * submissions' features too.
+   * bitmap. Whether a feature is secured is read from the active security coverage, loaded once for the
+   * statement as the `active_security_coverage` CTE. Descendants are not tested against the URN or for
+   * security: an anchor grants its whole subtree, other feature types included. Closure is per submission,
+   * so the members are those submissions' features too.
    *
    * The stored bitmap is read from the row being updated; the caller locks that row first
    * ({@link lockSecurityScopeForFeatureIdsUpdate}) so writers of one scope's bitmap run one at a time.
@@ -344,7 +351,10 @@ export class SecurityScopeRepository extends BaseRepository {
     const urnSql: ScopeUrnSql = { submissionId: '$2', featureType: '$3', featureId: '$4' };
 
     await this.connection.query(
-      `UPDATE security_scope ss
+      `WITH active_security_coverage AS MATERIALIZED (
+         ${buildActiveSecurityCoverageQuery(getKnex()).toQuery()}
+       )
+       UPDATE security_scope ss
        SET feature_ids = rb_runoptimize(rb_or(rb_andnot(ss.feature_ids, part.submission_ids), part.fresh_ids))
        FROM (
          SELECT

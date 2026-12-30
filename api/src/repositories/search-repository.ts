@@ -5,7 +5,12 @@ import { SearchSummaryFeature, SearchSummarySubmission, SearchSummaryTaxon, Sear
 import { SearchParams, SearchTaxonFilters, WithCount } from '../services/search-service.interface';
 import { ApiPaginationOptions } from '../zod-schema/pagination';
 import { BaseRepository } from './base-repository';
-import { buildCallerGrantsQuery, buildSecurityFilter, isSubmissionFeatureCurrent } from './sql-fragments';
+import {
+  buildActiveSecurityCoverageQuery,
+  buildCallerGrantsQuery,
+  buildSecurityFilter,
+  isSubmissionFeatureCurrent
+} from './sql-fragments';
 
 export class SearchRepository extends BaseRepository {
   /**
@@ -121,10 +126,11 @@ export class SearchRepository extends BaseRepository {
     const securityFilter = buildSecurityFilter(knex, systemUserId, 'sf.submission_feature_id') ?? knex.raw('false');
 
     // caller_grants is declared for every caller: the anonymous filter never reads it, and PostgreSQL does not
-    // evaluate an unreferenced SELECT CTE.
+    // evaluate an unreferenced SELECT CTE. active_security_coverage is read by the filter for every caller.
     const query = knex.raw(
       `
       WITH caller_grants AS MATERIALIZED (?),
+      active_security_coverage AS MATERIALIZED (?),
       matching_ids AS (
         SELECT submission_feature_id
           FROM submission_feature_property_string
@@ -174,6 +180,7 @@ export class SearchRepository extends BaseRepository {
     `,
       [
         buildCallerGrantsQuery(knex, systemUserId),
+        buildActiveSecurityCoverageQuery(knex),
         pattern,
         pattern,
         pattern,

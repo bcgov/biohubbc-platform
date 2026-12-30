@@ -19,9 +19,14 @@ import { buildScopeFeatureBitmapUpdateSql } from '../../../../database/src/utils
 import { defaultPoolConfig, getAPIUserDBConnection, IDBConnection, initDBPool } from '../../database/db';
 import { PolicyStatus } from '../../models/policy';
 import { SecurityScopeRepository } from '../../repositories/authorization/security-scope-repository';
-import { SubmissionFeatureClosureService } from '../../services/submission-feature-closure-service';
 import { createTestUpload } from '../helpers/test-feature-property-helpers';
-import { createPolicy, createPolicyStatement, secureFeature, setupScopeChain } from '../helpers/test-rbac-helpers';
+import {
+  computeClosureAndSecurityCoverage,
+  createPolicy,
+  createPolicyStatement,
+  secureFeature,
+  setupScopeChain
+} from '../helpers/test-rbac-helpers';
 import { createTestSubmission } from '../helpers/test-submission-helpers';
 
 describe('Scope feature bitmap SQL parity (integration)', function () {
@@ -84,13 +89,14 @@ describe('Scope feature bitmap SQL parity (integration)', function () {
   }
 
   /**
-   * Build the upload-scoped closure, which both bitmap builds read for ancestry, security and availability.
+   * Build the upload-scoped closure, which both bitmap builds read for ancestry and availability, and recompute
+   * from it the security coverage they read for security, as the closure job does.
    *
    * @param {string} uploadId The upload whose closure is built.
    * @return {*}  {Promise<void>}
    */
   async function buildClosure(uploadId: string): Promise<void> {
-    await new SubmissionFeatureClosureService(connection).computeClosureForUpload(uploadId);
+    await computeClosureAndSecurityCoverage(connection, uploadId);
   }
 
   /**
@@ -199,6 +205,31 @@ describe('Scope feature bitmap SQL parity (integration)', function () {
     const bitmaps = await expectBuildsAgree([scopeId]);
 
     expect(bitmaps[scopeId]).to.deep.equal([securedSurvey, telemetryA, telemetryB]);
+  });
+
+  it('grants a covered feature and its subtree, and nothing from a feature outside coverage', async () => {
+    // Regression (SIMSBIOHUB-1223): both builds decide "secured" from the active coverage of the assignment
+    // bitmaps, so a feature no assignment covers is granted by neither.
+    const submissionId = await createTestSubmission(connection);
+    const uploadId = await createTestUpload(connection, submissionId);
+    const coveredSurvey = await insertFeature({ submissionId, uploadId, featureTypeName: 'survey' });
+    const coveredTelemetry = await insertFeature({
+      submissionId,
+      uploadId,
+      featureTypeName: 'telemetry',
+      parentFeatureId: coveredSurvey
+    });
+    const openSurvey = await insertFeature({ submissionId, uploadId, featureTypeName: 'survey' });
+    await insertFeature({ submissionId, uploadId, featureTypeName: 'telemetry', parentFeatureId: openSurvey });
+    await buildClosure(uploadId);
+
+    await secureFeature(connection, coveredSurvey);
+
+    const scopeId = await createScopeBuiltByRepository(`urn:${submissionId}:*:*`);
+
+    const bitmaps = await expectBuildsAgree([scopeId]);
+
+    expect(bitmaps[scopeId]).to.deep.equal([coveredSurvey, coveredTelemetry]);
   });
 
   it('builds an empty bitmap for a URN that matches no secured feature', async () => {

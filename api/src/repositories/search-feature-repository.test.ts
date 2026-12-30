@@ -107,11 +107,13 @@ describe('SearchFeatureRepository', () => {
       });
 
       expect(subqueryStub.calledOnce).to.equal(true);
+      // 'enclosing': the page statement declares active_security_coverage, so the subquery must not.
       expect(subqueryStub.getCall(0).args).to.deep.equal([
         'survey',
         expressionTree,
         42,
-        { sort: 'submission_feature_id', order: 'asc' }
+        { sort: 'submission_feature_id', order: 'asc' },
+        'enclosing'
       ]);
 
       const sql = knexSpy.getCall(0).args[0].toString();
@@ -171,7 +173,25 @@ describe('SearchFeatureRepository', () => {
       expect(sql).to.include('sfc.target_submission_feature_id = sf.submission_feature_id');
       expect(sql).to.include('from (select');
       expect(sql).to.include('as "authorized_features"');
-      expect(sql).to.not.include('as materialized');
+      // The statement declares coverage once, at the top: is_secured reads it out here and the access filter of the
+      // feature-ids subquery reads the same declaration. An anonymous search declares no caller_grants.
+      expect(sql).to.match(/^with "active_security_coverage" as materialized \(/);
+      expect(sql.match(/"active_security_coverage" as materialized \(/g)).to.have.length(1);
+      expect(sql.match(/rb_or_agg\(active_coverage\.coverage_feature_ids\)/g)).to.have.length(1);
+      // The access filter is still applied inside the feature-ids subquery.
+      expect(sql).to.include('NOT (');
+      expect(sql.match(/\(SELECT feature_ids FROM active_security_coverage\)/g)).to.have.length(3);
+      expect(sql).to.not.include('caller_grants');
+      // provenance reads the features named by active assignments, loaded once beside coverage: no closure walk to
+      // the security rows, and no stored bitmap probed per row.
+      expect(sql.match(/"active_security_assigned" as materialized \(/g)).to.have.length(1);
+      expect(sql).to.include('rb_or_agg(active_assignment.assigned_feature_ids)');
+      expect(sql).to.include(
+        'rb_contains((SELECT feature_ids FROM active_security_assigned), authorized_features.submission_feature_id)'
+      );
+      expect(sql).to.include("THEN 'direct'");
+      expect(sql).to.include("ELSE 'inherited'");
+      expect(sql).to.not.include('submission_feature_security');
       expect(sql).to.include('submission_feature_property_string');
       expect(sql).to.include("COALESCE(typed_properties.properties, '{}'::jsonb) as properties");
       expect(sql).to.not.include('sf.data');
@@ -179,6 +199,35 @@ describe('SearchFeatureRepository', () => {
       expect(sql).to.include('order by "authorized_features"."submission_feature_id" asc');
       expect(sql).to.include('order by "sf"."submission_feature_id" asc');
       expect(sql).to.include('limit 25');
+    });
+
+    it('loads active coverage once per page statement, for an expression search by a signed-in caller', async () => {
+      const knexSpy = Sinon.stub().resolves({ rowCount: 0, rows: [] });
+      const repository = new SearchFeatureRepository(getMockDBConnection({ knex: knexSpy }));
+      const expressionTree: NormalizedExpressionTree = {
+        type: 'expression',
+        operator: 'AND',
+        clauses: [normalizedPredicate(46, null, { type: 'string', operator: 'Equals', value: 'moose' })]
+      };
+
+      await repository.searchFeaturesByExpressionTree(
+        'survey',
+        expressionTree,
+        { limit: 25, sort: 'relevancy_score', order: 'desc' },
+        { type: 'user', systemUserId: 42 }
+      );
+
+      const sql = knexSpy.getCall(0).args[0].toString();
+      // One declaration, at the top of the statement, and one read of stored coverage.
+      expect(sql).to.match(/^with "active_security_coverage" as materialized \(/);
+      expect(sql.match(/"active_security_coverage" as materialized \(/g)).to.have.length(1);
+      expect(sql.match(/rb_or_agg\(active_coverage\.coverage_feature_ids\)/g)).to.have.length(1);
+      // The feature-ids subquery still declares the caller's grants and still applies the access filter.
+      expect(sql.match(/"caller_grants" as materialized \(/g)).to.have.length(1);
+      expect(sql).to.include('rb_contains((SELECT feature_ids FROM caller_grants), anchor_sf.submission_feature_id)');
+      expect(sql).to.include(
+        'rb_contains((SELECT feature_ids FROM active_security_coverage), anchor_sf.submission_feature_id)'
+      );
     });
 
     it('should page supported sorts before hydration', async () => {
@@ -512,10 +561,99 @@ describe('SearchFeatureRepository', () => {
       // must consider expression matches before caller access filtering.
       expect(sql).to.include('unfiltered_table');
       expect(sql).to.include('as "expression_matches"');
-      expect(sql).to.include('"expression_matches"."submission_feature_id" = "sf"."submission_feature_id"');
-      expect(sql).to.include('from "submission_feature_security" as "sfs"');
-      expect(sql).to.include('submission_feature_closure');
-      expect(sql).to.include('limit 1');
+      // The probe starts from the expression's matches and tests each against the denied bitmap, held as one row:
+      // the bitmap is never turned into rows, so the cost does not grow with the number of covered ids.
+      expect(sql).to.include(
+        'from (select "submission_feature_id" from "unfiltered_table") as "expression_matches" where rb_contains((SELECT feature_ids FROM denied), expression_matches.submission_feature_id)'
+      );
+      expect(sql).to.not.include('rb_iterate');
+      expect(sql).to.not.include('"hidden"');
+      // denied is the active coverage minus the caller's grants, each loaded once, declared in the order read
+      expect(sql).to.match(
+        /^with "caller_grants" as materialized \([\s\S]*\), "active_security_coverage" as materialized \([\s\S]*\), "denied" as materialized \(SELECT rb_andnot\(\s*\(SELECT feature_ids FROM active_security_coverage\),\s*COALESCE\(\(SELECT feature_ids FROM caller_grants\), rb_build\('\{\}'::integer\[\]\)\)\s*\) AS feature_ids\) select 1 from/
+      );
+      expect(sql.match(/"active_security_coverage" as materialized \(/g)).to.have.length(1);
+      expect(sql).to.include('caller_tm.system_user_id = 42');
+      expect(sql).to.not.include('submission_feature_security');
+      expect(sql).to.match(/limit 1$/);
+    });
+
+    it('with an expression, an anonymous caller is denied the whole active coverage and no grants are read', async () => {
+      const knexSpy = Sinon.stub().resolves({ rowCount: 1, rows: [{ '?column?': 1 }] });
+      const repository = new SearchFeatureRepository(getMockDBConnection({ knex: knexSpy }));
+      Sinon.stub(expressionEvaluation, 'buildUnfilteredExpressionTreeFeatureIdsSubquery').returns(
+        getKnex()('unfiltered_table').select('submission_feature_id')
+      );
+
+      const result = await repository.hasInaccessibleSecuredFeaturesByExpressionTree('telemetry', expressionTree, {
+        type: 'anonymous'
+      });
+
+      expect(result).to.equal(true);
+
+      const sql = knexSpy.getCall(0).args[0].toString();
+      expect(sql).to.match(
+        /^with "active_security_coverage" as materialized \([\s\S]*\), "denied" as materialized \(SELECT feature_ids FROM active_security_coverage\) select 1 from/
+      );
+      expect(sql).to.include('rb_contains((SELECT feature_ids FROM denied), expression_matches.submission_feature_id)');
+      expect(sql).to.not.include('caller_grants');
+      expect(sql).to.not.include('team_member');
+      expect(sql).to.not.include('rb_iterate');
+    });
+
+    it('with an expression, every match is a current feature of the type with its closure self-loop, and the submission filter applies to the matches', async () => {
+      // The probe does not repeat the eligibility checks; it relies on the expression subquery making them. This
+      // runs the real subquery, so a change that drops one of them from it fails here.
+      const knexSpy = Sinon.stub().resolves({ rowCount: 0, rows: [] });
+      const repository = new SearchFeatureRepository(getMockDBConnection({ knex: knexSpy }));
+
+      await repository.hasInaccessibleSecuredFeaturesByExpressionTree(
+        'telemetry',
+        expressionTree,
+        { type: 'anonymous' },
+        { submissionIds: [7] }
+      );
+
+      const sql = knexSpy.getCall(0).args[0].toString();
+      const matches = sql.slice(sql.indexOf('select 1 from ('), sql.indexOf('as "expression_matches"'));
+      // a current feature
+      expect(matches).to.include(
+        'anchor_sf.record_effective_date <= now() AND (anchor_sf.record_end_date IS NULL OR now() < anchor_sf.record_end_date) AND anchor_sf.successor_submission_feature_id IS NULL'
+      );
+      // of the searched type
+      expect(matches).to.match(
+        /"anchor_sf"\."feature_type_id" = \(select "anchor_ft"\."feature_type_id" from "feature_type" as "anchor_ft" where "anchor_ft"\."name" = 'telemetry'\)/
+      );
+      // with its closure self-loop
+      expect(matches).to.match(
+        /anchor_self\.source_submission_feature_id = anchor_sf\.submission_feature_id\s+AND anchor_self\.target_submission_feature_id = anchor_sf\.submission_feature_id/
+      );
+      // and no access filter inside the matches: the denied bitmap is tested once, outside
+      expect(matches).to.not.include('rb_contains');
+      expect(matches).to.not.include('active_security_coverage');
+      expect(sql.match(/rb_contains/g)).to.have.length(1);
+      // the submission filter narrows the matches
+      expect(sql).to.match(
+        /"expression_matches"\."submission_feature_id" in \(select "submission_feature_id" from "submission_feature" where "submission_id" in \(7\)/
+      );
+    });
+
+    it('with no expression, the submission filter applies to the hidden candidates', async () => {
+      const knexSpy = Sinon.stub().resolves({ rowCount: 0, rows: [] });
+      const repository = new SearchFeatureRepository(getMockDBConnection({ knex: knexSpy }));
+
+      await repository.hasInaccessibleSecuredFeaturesByExpressionTree(
+        'telemetry',
+        null,
+        { type: 'anonymous' },
+        { submissionIds: [7] }
+      );
+
+      const sql = knexSpy.getCall(0).args[0].toString();
+      expect(sql).to.include('from "hidden"');
+      expect(sql).to.match(
+        /"sf"\."submission_feature_id" in \(select "submission_feature_id" from "submission_feature" where "submission_id" in \(7\)/
+      );
     });
 
     it('should check effectively-secured and not-accessible (bitmap-only) for authenticated users', async () => {
@@ -531,17 +669,27 @@ describe('SearchFeatureRepository', () => {
       expect(result).to.equal(true);
 
       const sql = knexSpy.getCall(0).args[0].toString();
-      // security-first probe over secured candidates, not a broad scan of every matched feature
-      expect(sql).to.include('from "submission_feature_security" as "sfs"');
+      // security-first probe that starts from the hidden ids, not a broad scan of every matched feature
+      expect(sql).to.include('from "hidden"');
+      expect(sql).to.include('"sf"."submission_feature_id" = "hidden"."submission_feature_id"');
       expect(sql).to.include('submission_feature_closure');
-      expect(sql).to.include('submission_feature_security');
-      // authenticated accessibility probe, negated (isAccessibleToUser → team_member bound to the caller)
-      expect(sql).to.match(/NOT \(\s*-- Branch 1/);
+      expect(sql).to.not.include('submission_feature_security');
+      // the hidden ids are the active coverage minus the caller's grants (team_member bound to the caller),
+      // each loaded once and declared in the order they are read
+      expect(sql).to.match(
+        /^with "caller_grants" as materialized \([\s\S]*\), "active_security_coverage" as materialized \([\s\S]*\), "hidden" as materialized \(/
+      );
+      expect(sql).to.match(
+        /"hidden" as materialized \(SELECT rb_iterate\(denied\.feature_ids\) AS submission_feature_id FROM \(SELECT rb_andnot\(\s*\(SELECT feature_ids FROM active_security_coverage\),\s*COALESCE\(\(SELECT feature_ids FROM caller_grants\), rb_build\('\{\}'::integer\[\]\)\)\s*\) AS feature_ids\) AS denied\)/
+      );
       expect(sql).to.include('team_member');
-      expect(sql).to.include('rb_contains');
-      expect(sql).to.match(/^with "caller_grants" as materialized \(/);
-      expect(sql.match(/rb_or_agg/g)).to.have.length(1);
+      expect(sql.match(/rb_or_agg\(caller_scope\.feature_ids\)/g)).to.have.length(1);
+      // The caller's union and active coverage, and no other union in the statement.
+      expect(sql.match(/rb_or_agg/g)).to.have.length(2);
       expect(sql).to.include('caller_tm.system_user_id = 42');
+      expect(sql.match(/"active_security_coverage" as materialized \(/g)).to.have.length(1);
+      // no stored bitmap is probed per candidate
+      expect(sql).to.not.include('rb_contains');
       // "unfiltered" drops only the access/security filter, never search-result eligibility.
       expect(sql).to.include('sfc.source_submission_feature_id = sf.submission_feature_id');
       expect(sql).to.include('sfc.target_submission_feature_id = sf.submission_feature_id');
@@ -559,9 +707,18 @@ describe('SearchFeatureRepository', () => {
       expect(result).to.equal(false);
 
       const sql = knexSpy.getCall(0).args[0].toString();
-      expect(sql).to.include('submission_feature_security');
-      // anonymous: every secured match is hidden, so no team-based accessibility probe is emitted
+      // anonymous: every covered match is hidden, so the hidden ids are the coverage itself and no grants are read
+      expect(sql).to.match(/^with "active_security_coverage" as materialized \(/);
+      expect(sql).to.include(
+        '"hidden" as materialized (SELECT rb_iterate(denied.feature_ids) AS submission_feature_id FROM (SELECT feature_ids FROM active_security_coverage) AS denied)'
+      );
+      expect(sql).to.include('from "hidden"');
+      expect(sql).to.not.include('submission_feature_security');
+      expect(sql).to.not.include('caller_grants');
       expect(sql).to.not.include('team_member');
+      // "unfiltered" drops only the access/security filter, never search-result eligibility.
+      expect(sql).to.include('sfc.source_submission_feature_id = sf.submission_feature_id');
+      expect(sql).to.include('sfc.target_submission_feature_id = sf.submission_feature_id');
     });
 
     it('should return true when the EXISTS probe yields a row and false otherwise', async () => {

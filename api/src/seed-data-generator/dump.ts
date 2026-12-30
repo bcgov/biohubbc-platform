@@ -120,7 +120,7 @@ export interface SnapshotArtifact {
 }
 
 /**
- * A per-feature security row.
+ * One security rule assigned to one feature.
  *
  * The applied security rule is captured by name (resolved from security_rule), never by id: rule ids
  * are assigned by migration order and shift across environments, so the replay re-resolves the name.
@@ -503,22 +503,27 @@ async function dumpArtifact(connection: IDBConnection, submissionId: number): Pr
 }
 
 /**
- * Read the per-feature security rows, resolving the rule id to its name.
+ * Read each feature's assigned security rules from the submission's assignment bitmaps
+ * (`submission_upload_security_assignment`), resolving the rule id to its name. Rows with an end date are left
+ * out, whatever their source.
  *
  * @param {IDBConnection} connection Transaction-scoped connection.
  * @param {number} submissionId The submission scope.
- * @returns {Promise<SnapshotSecurity[]>} One row per active security application.
+ * @returns {Promise<SnapshotSecurity[]>} One row per feature and rule assigned to it.
  */
 async function dumpSecurity(connection: IDBConnection, submissionId: number): Promise<SnapshotSecurity[]> {
   const response = await connection.sql<SnapshotSecurity>(SQL`
     SELECT
       sf.uuid AS feature_uuid,
       sr.name AS security_rule_name
-    FROM submission_feature_security sfs
-    JOIN submission_feature sf ON sf.submission_feature_id = sfs.submission_feature_id
-    JOIN security_rule sr ON sr.security_rule_id = sfs.security_rule_id
-    WHERE sf.submission_id = ${submissionId}
-      AND sfs.record_end_date IS NULL;
+    FROM submission_upload su
+    JOIN submission_upload_security_assignment assignment
+      ON assignment.submission_upload_id = su.submission_upload_id
+    CROSS JOIN LATERAL rb_iterate(assignment.assigned_feature_ids) AS assigned(submission_feature_id)
+    JOIN submission_feature sf ON sf.submission_feature_id = assigned.submission_feature_id
+    JOIN security_rule sr ON sr.security_rule_id = assignment.security_rule_id
+    WHERE su.submission_id = ${submissionId}
+      AND assignment.record_end_date IS NULL;
   `);
 
   return response.rows;

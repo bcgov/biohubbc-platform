@@ -144,63 +144,106 @@ export function buildSubmissionFeatureTerminalSubquery(submissionFeatureId: stri
 }
 
 /**
- * Closure-based "effectively secured" check used on every security-resolving path —
- * the hot read paths (search / download) and the scope feature bitmap build write
- * path: a feature is effectively secured when it or an ancestor in the materialized closure
- * snapshot has a currently enforcing security assignment.
+ * Body of the `active_security_coverage` CTE: every feature covered by a security assignment that is active now, as
+ * a single row with one `feature_ids` column.
  *
- * Instead of a per-row recursive parent walk, this reads the precomputed
- * `submission_feature_closure` ancestry subset — `is_ancestor = true`, which is the
- * pure parent-ancestry reach including the feature's own self-loop `(F, F)` — joined
- * to the security tables. The ancestry lookup is served by the closure primary key on
- * `source_submission_feature_id`; the security joins are index-served on
- * `target_submission_feature_id`. This matters because it runs on every search
- * and download request.
+ * A query that applies {@link isEffectivelySecured} (directly, or through {@link isAccessibleToUser} or
+ * {@link buildSecurityFilter}) must declare this as `active_security_coverage AS MATERIALIZED (...)`, for every kind
+ * of caller, anonymous included. The CTE is visible to every subquery nested in the query that declares it, so the
+ * coverage is loaded once per query that declares it, however many candidates and however many places test it. A
+ * query that applies the check without declaring the CTE fails with "relation active_security_coverage does not
+ * exist"; it never reads a feature as unsecured.
  *
- * IMPORTANT: closure targets are intentionally NOT filtered through
- * `isSubmissionFeatureCurrent`. A closure is a materialized graph snapshot, so every target in
- * that snapshot remains an ancestor for authorization purposes even if the corresponding
- * `submission_feature` becomes historical before the next closure rebuild.
+ * The body reads `submission_upload_security_assignment.coverage_feature_ids`, which is NOT NULL: `rb_or_agg` skips
+ * a NULL, so a row without coverage would secure nothing.
  *
- * This is essential during successor publication. For example, the current closure may contain
- * `child -> parent_v1` while approval atomically ends `parent_v1` and makes `parent_v2` current.
- * Until the asynchronous closure worker rewrites that edge to `child -> parent_v2`, requiring
- * `parent_v1` to remain current would combine the old graph snapshot with the new feature lifecycle.
- * Its enforcing security would appear to disappear from the child even though the closure still
- * identifies it as the child's parent. Because the child's `(child, child)` self-loop still exists,
- * the missing-closure fail-closed guard below would not detect this mixed-state gap.
+ * `feature_ids` is the union of `coverage_feature_ids` over the assignment rows whose dates are active at the
+ * query's `now()`, so an assignment starts and stops securing its features on its dates with no write. It is NULL
+ * when no assignment row is active.
  *
- * Therefore ancestor feature lifecycle is deliberately ignored here. The lifecycle of the
- * `submission_feature_security` assignment is NOT ignored: it must still be active, effective,
- * and non-ended. Callers remain responsible for applying `isSubmissionFeatureCurrent` to the
- * candidate feature being searched, downloaded, or returned; this exception applies only to
- * ancestor targets reached through the closure snapshot.
+ * @param knex - Knex instance
+ * @returns Raw `SELECT` returning one row (`feature_ids`: a `roaringbitmap`, or NULL), with no bindings.
+ */
+export function buildActiveSecurityCoverageQuery(knex: Knex): Knex.Raw {
+  return knex.raw(
+    `SELECT rb_or_agg(active_coverage.coverage_feature_ids) AS feature_ids
+    FROM submission_upload_security_assignment active_coverage
+    WHERE ${isSecurityAssignmentActive('active_coverage')}`
+  );
+}
+
+/**
+ * Whether a row of `submission_upload_security_assignment` is active at the query's `now()`: its effective date has
+ * arrived and its end date, if it has one, has not.
  *
- * Fails closed on missing closure rows. The closure is rebuilt asynchronously after feature
- * publication, in a separate transaction. A recompute that has not yet run, or that failed, does
- * not make the feature non-current. So a current, searchable, secured feature can transiently — or, on a
- * failed recompute, indefinitely — have no closure rows. Rather than read "no rows" as "unsecured"
- * (which would leak the feature), this check treats the absence of any closure ancestry row
- * as secured: if we cannot prove a feature is unsecured, we hide it. Under normal operation
- * every current feature carries at least its self-loop `(F, F)`, so the fail-closed branch is
- * inert on the happy path.
+ * One definition for every reader of the assignment table, so an assignment starts and stops applying on its dates
+ * in all of them alike, with no write.
  *
- * Returns an `EXISTS (...)` SQL expression (returns boolean) with zero `?` placeholders.
+ * Returns a parenthesised boolean SQL expression with zero `?` placeholders.
  *
- * @param featureIdExpr SQL expression for the starting submission_feature_id
+ * @param alias SQL alias of the `submission_upload_security_assignment` row (e.g. 'assignment')
+ * @param clock SQL expression for the moment the dates are judged at. `now()`, the default, is the start of the
+ *   transaction, the same in every statement of it. A statement that reads rows another transaction committed while
+ *   this one waited for a lock passes `statement_timestamp()`: the dates are days, so a transaction that began
+ *   before midnight would otherwise read an assignment made after midnight as not yet in effect.
+ */
+export function isSecurityAssignmentActive(alias: string, clock: 'now()' | 'statement_timestamp()' = 'now()'): string {
+  return `(${alias}.record_effective_date <= ${clock} AND (${alias}.record_end_date IS NULL OR ${clock} < ${alias}.record_end_date))`;
+}
+
+/**
+ * Whether a row of `submission_upload_security_assignment` is open: in effect at the query's `now()` and with no end
+ * date. Narrower than {@link isSecurityAssignmentActive}, which also holds for a row that ends in the future.
+ *
+ * An add may merge new feature ids into an existing row only when that row is open, because the ids take the row's
+ * dates ({@link mergeIntoSecurityAssignmentBitmap}): in an open row they are assigned from now with no end, which is
+ * what the add asked for.
+ *
+ * Returns a parenthesised boolean SQL expression with zero `?` placeholders.
+ *
+ * @param alias SQL alias of the `submission_upload_security_assignment` row (e.g. 'target')
+ */
+export function isSecurityAssignmentOpen(alias: string): string {
+  return `(${alias}.record_effective_date <= now() AND ${alias}.record_end_date IS NULL)`;
+}
+
+/**
+ * "Effectively secured" check used on every security-resolving path — the read paths (search, downloads, map feature
+ * sets, feature and submission pages) and the scope feature bitmap build: a feature is effectively secured when an
+ * active security assignment covers it, or when it has no closure self-loop.
+ *
+ * Coverage is the `active_security_coverage` CTE ({@link buildActiveSecurityCoverageQuery}), which the query this is
+ * placed in (or a query that one is nested in) must declare. It holds each feature an active assignment names and
+ * every closure descendant of one, so a feature secured through an ancestor is in it. The check is one in-memory
+ * bitmap test per candidate: no closure ancestry walk and no assignment lookup.
+ *
+ * Coverage is stored per assignment row (`submission_upload_security_assignment.coverage_feature_ids`) and
+ * recomputed from the closure in the transaction of whatever changes either: the closure job after it rebuilds a
+ * submission's closure, and each assignment writer after its write
+ * (`SubmissionFeatureSecurityRepository.updateSecurityCoverage`). Stored coverage and the closure therefore describe
+ * the same graph snapshot. The lifecycle of an ancestor is not checked here, as it never was: a feature stays covered
+ * by an ancestor the snapshot still links it to, even after that ancestor has been superseded, until the closure job
+ * rewrites both together. Approval deletes the submission's closure in its own transaction, so between approval and
+ * that job every feature of the submission is hidden by the self-loop check below. The dates of an assignment are
+ * not stored in coverage: the `active_security_coverage` CTE unions only the rows active now. Callers remain responsible for limiting the
+ * candidate to current features (`isSubmissionFeatureCurrent`).
+ *
+ * Fails closed on a missing closure. Coverage holds only features the closure held when it was computed, and the
+ * closure is rebuilt asynchronously after publication, in a separate transaction. A current, secured feature can
+ * therefore transiently — or, on a failed rebuild, indefinitely — have no closure rows and be in no coverage. Rather
+ * than read that as "unsecured" (which would leak the feature), the absence of the feature's own self-loop is
+ * treated as secured: if we cannot prove a feature is unsecured, we hide it. Under normal operation every current
+ * feature carries its self-loop `(F, F)`, so this branch is inert on the happy path.
+ *
+ * Returns a parenthesised boolean SQL expression with zero `?` placeholders.
+ *
+ * @param featureIdExpr SQL expression for the candidate submission_feature_id
  *   (e.g. 'wf.submission_feature_id', 'expression_results.submission_feature_id')
  */
 export function isEffectivelySecured(featureIdExpr: string): string {
   return `(
-    EXISTS (
-      SELECT 1
-      FROM submission_feature_closure c
-      JOIN submission_feature_security sfs ON sfs.submission_feature_id = c.target_submission_feature_id
-      WHERE c.source_submission_feature_id = ${featureIdExpr}
-        AND c.is_ancestor = true
-        AND sfs.record_effective_date <= now()
-        AND (sfs.record_end_date IS NULL OR now() < sfs.record_end_date)
-    )
+    -- NULL coverage is no active assignment anywhere, so nothing is covered.
+    COALESCE(rb_contains((SELECT feature_ids FROM active_security_coverage), ${featureIdExpr}), false)
     -- Fail closed: the reflexive self-loop (F, F) is written for every current feature when the
     -- submission closure is built, so its absence means the closure is not built (recompute not yet run, or failed).
     -- We then cannot prove the feature is unsecured — treat it as secured rather than leak it. This is a
@@ -259,12 +302,13 @@ export function buildCallerGrantsQuery(knex: Knex, systemUserId: number | null):
  * Combined security + scope-grant check for authenticated users on the read paths.
  * A feature is accessible when either:
  *
- * 1. The feature is NOT effectively secured (no enforcing security assignment in its closure ancestry), OR
+ * 1. The feature is NOT effectively secured (no active security assignment covers it, and its closure is built), OR
  * 2. The feature's id is in the caller's bitmap union (the `caller_grants` CTE, {@link buildCallerGrantsQuery}) AND
  *    the feature has its closure self-loop.
  *
- * Returns a parenthesised boolean SQL expression with zero `?` placeholders. It reads `caller_grants`, which the
- * query it is placed in (or a query that one is nested in) must declare.
+ * Returns a parenthesised boolean SQL expression with zero `?` placeholders. It reads `caller_grants` and, through
+ * {@link isEffectivelySecured}, `active_security_coverage` ({@link buildActiveSecurityCoverageQuery}); the query it
+ * is placed in (or a query that one is nested in) must declare both.
  *
  * - The union is built once per query that declares `caller_grants`, not once per place this fragment appears and
  *   not once per candidate.
@@ -279,11 +323,6 @@ export function buildCallerGrantsQuery(knex: Knex, systemUserId: number | null):
  * re-points a child to its parent's successor leaves the child's id in the bitmap until
  * `SecurityScopeService.refreshScopeFeatureBitmapForSubmission` runs. Losing a team membership, a team or a
  * team's scope takes effect on the next query, because those are read live to build the union.
- *
- * Note: a caller that has already established the feature is effectively secured (e.g. the
- * hidden-secured probe) still passes the whole expression here — Branch 1 then re-evaluates
- * `isEffectivelySecured` (a couple of indexed PK probes) and falls through to Branch 2. The cost
- * is small, and using the canonical check keeps the probe consistent with the visible-results filter.
  *
  * @param featureIdExpr SQL expression for the candidate submission_feature_id
  *   (e.g. 'wf.submission_feature_id', 'aggregated_results.submission_feature_id')
@@ -307,7 +346,7 @@ export function isAccessibleToUser(featureIdExpr: string): string {
 
 /**
  * Builds a single security filter, applied per candidate feature, that checks:
- *   1. Unsecured — no ancestor has an active submission_feature_security row → visible
+ *   1. Unsecured — no active security assignment covers the feature, and its closure is built → visible
  *   2. Secured + granted — the feature's id is in the bitmap union of the scopes the user's active teams hold,
  *      and the feature has its closure self-loop → visible
  *   3. Secured + denied — secured and not in the union (or the union is NULL) → filtered out
@@ -315,14 +354,19 @@ export function isAccessibleToUser(featureIdExpr: string): string {
  * For anonymous users (systemUserId is null), only unsecured features pass.
  *
  * Composes the read-path fragments above:
- * - `isEffectivelySecured` — a feature is "effectively secured" when it or an ancestor in the
- *   closure snapshot has a currently enforcing security assignment.
+ * - `isEffectivelySecured` — a feature is "effectively secured" when an active security assignment covers it (it or
+ *   an ancestor is assigned a rule), or when its closure is not built.
  * - `isAccessibleToUser` — tests the candidate's id against the caller's bitmap union.
  *
- * For a signed-in caller the filter reads the `caller_grants` CTE, which the query that owns the filter must declare
- * from {@link buildCallerGrantsQuery}. The union is built once per query that declares `caller_grants`; each
- * candidate then costs a couple of primary-key closure probes and one in-memory bitmap test — cost is
- * O(candidates), not O(features in scope) and not O(scopes the caller holds).
+ * For every caller the filter reads the `active_security_coverage` CTE, which the query that owns the filter must
+ * declare from {@link buildActiveSecurityCoverageQuery}. For a signed-in caller it also reads the `caller_grants`
+ * CTE, declared from {@link buildCallerGrantsQuery}. Each is built once per query that declares it, and that build is
+ * not free: the coverage is the union of every active assignment row's coverage in the system, and the grants the
+ * union of every scope the caller holds, so each declaration costs O(active assignment rows) or O(scopes the caller
+ * holds) once per query, whatever the query reads. After that each candidate costs a couple of primary-key closure
+ * probes and two in-memory bitmap tests: per candidate the cost does not depend on the features in scope, the
+ * assignments or the caller's scopes. A query that owns the filter and omits either CTE fails in the database; it
+ * never returns a secured feature.
  *
  * A bitmap is a computed cache the filter trusts; see `isAccessibleToUser` for what a stale id grants and until when.
  *
@@ -458,28 +502,62 @@ export function activeTicketTagsJson(ticketIdExpr: string): string {
  * `ON CONFLICT` clause that merges an upserted `submission_upload_security_assignment` row into the row that
  * already exists for its upload, rule and source.
  *
- * The existing row gains the new feature ids. Its dates only widen: the earlier effective date, and an end date only
- * when both rows have one (then the later), so a bitmap row is never in effect for less time than one of its
- * members. The write is skipped when it would change nothing.
+ * The existing row gains the new feature ids and nothing else: its dates are never changed. A row has one date pair
+ * for every feature it holds, so a merge that moved the dates would also change when the features already in the row
+ * are secured, and a feature whose assignment had ended would be secured again by an add that never named it. Such a
+ * feature could then anchor a scope grant nobody made.
+ *
+ * The new ids therefore take the existing row's dates, whatever dates the `INSERT` proposed. Every statement that
+ * uses this clause reports, instead of writing, when its row would merge into a row whose dates differ from the ones
+ * it proposes (`refused` in each writer of `SubmissionFeatureSecurityRepository`), and the service refuses the write.
+ *
+ * The write is skipped when the existing row already holds every new id.
  *
  * @param alias SQL alias the `INSERT` gives `submission_upload_security_assignment`.
  * @returns SQL clause with zero placeholders, to follow the `INSERT ... SELECT`.
  */
 export function mergeIntoSecurityAssignmentBitmap(alias: string): string {
-  const mergedEffectiveDate = `LEAST(${alias}.record_effective_date, EXCLUDED.record_effective_date)`;
-  const mergedEndDate = `CASE
-        WHEN ${alias}.record_end_date IS NULL OR EXCLUDED.record_end_date IS NULL THEN NULL
-        ELSE GREATEST(${alias}.record_end_date, EXCLUDED.record_end_date)
-      END`;
-
   return `
     ON CONFLICT (submission_upload_id, security_rule_id, submission_upload_review_id, submission_upload_security_id)
     DO UPDATE SET
-      assigned_feature_ids = rb_runoptimize(rb_or(${alias}.assigned_feature_ids, EXCLUDED.assigned_feature_ids)),
-      record_effective_date = ${mergedEffectiveDate},
-      record_end_date = ${mergedEndDate}
+      assigned_feature_ids = rb_runoptimize(rb_or(${alias}.assigned_feature_ids, EXCLUDED.assigned_feature_ids))
     WHERE NOT rb_contains(${alias}.assigned_feature_ids, EXCLUDED.assigned_feature_ids)
-      OR ${alias}.record_effective_date IS DISTINCT FROM ${mergedEffectiveDate}
-      OR ${alias}.record_end_date IS DISTINCT FROM ${mergedEndDate}
+  `;
+}
+
+/**
+ * `ON CONFLICT` clause for an insert into `submission_feature_security` that a writer makes beside its write of the
+ * assignment bitmaps (`submission_upload_security_assignment`), for each feature a bitmap row gains.
+ *
+ * A feature has one row per rule, whatever its source (`submission_feature_security_uk1`), while the bitmaps are
+ * kept per source. So the row that already exists takes the source and dates the `INSERT` proposes, which are those
+ * of the bitmap row the feature is in after the statement. A conflict is a reactivation (the feature leaves an ended
+ * or not yet effective bitmap row of another source for the writer's), or a row no bitmap of the upload names for the
+ * rule. Either way the bitmaps decide, because they are what the readers read.
+ *
+ * A row that already has the proposed source and dates is not rewritten: the audit trigger stamps every row that is.
+ *
+ * @param alias SQL alias the `INSERT` gives `submission_feature_security`.
+ * @returns SQL clause with zero placeholders, to follow the `INSERT ... SELECT`.
+ */
+export function mergeIntoSubmissionFeatureSecurityRow(alias: string): string {
+  return `
+    ON CONFLICT (submission_feature_id, security_rule_id)
+    DO UPDATE SET
+      submission_upload_review_id = EXCLUDED.submission_upload_review_id,
+      submission_upload_security_id = EXCLUDED.submission_upload_security_id,
+      record_effective_date = EXCLUDED.record_effective_date,
+      record_end_date = EXCLUDED.record_end_date
+    WHERE (
+        ${alias}.submission_upload_review_id,
+        ${alias}.submission_upload_security_id,
+        ${alias}.record_effective_date,
+        ${alias}.record_end_date
+      ) IS DISTINCT FROM (
+        EXCLUDED.submission_upload_review_id,
+        EXCLUDED.submission_upload_security_id,
+        EXCLUDED.record_effective_date,
+        EXCLUDED.record_end_date
+      )
   `;
 }

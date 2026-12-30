@@ -204,9 +204,11 @@ export async function seed(knex: Knex): Promise<void> {
    *
    * This seed intentionally creates only the global policy/team/scope
    * config. It never secures a dataset/submission root or writes
-   * submission_feature_security or scope bitmaps for real data —
-   * those are owned by the committed snapshot seed (10_snapshot_features.ts),
-   * which builds these scopes' bitmaps from their URNs. Securing a submission
+   * submission_feature_security, security assignment bitmaps
+   * (submission_upload_security_assignment) or scope bitmaps for real
+   * data — those are owned by the committed snapshot seed
+   * (10_snapshot_features.ts), which builds these scopes' bitmaps from
+   * their URNs. Securing a submission
    * root here would cascade through the reachability closure and lock every
    * feature in the submission, defeating the partial-secure demo.
    * ------------------------------------------------------------------ */

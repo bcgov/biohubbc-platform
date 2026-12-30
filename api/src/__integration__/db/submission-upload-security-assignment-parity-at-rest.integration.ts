@@ -4,8 +4,10 @@ import { getSecurityAssignmentParityMismatches } from '../helpers/test-security-
 
 /**
  * Parity of the assignment bitmaps with `submission_feature_security` over every upload, on the database as it
- * stands: whatever the migration backfilled, the snapshot seed built and earlier writers left. It does not run the
+ * stands: whatever the migration backfilled, the snapshot seed wrote and earlier writers left. It does not run the
  * backfill statement, and it passes on a database with no security rows. Nothing is written.
+ *
+ * The readers use the bitmaps; the rows are kept in step until the table is dropped (SIMSBIOHUB-1269).
  */
 describe('submission upload security assignment parity at rest (integration)', function () {
   this.timeout(15000);

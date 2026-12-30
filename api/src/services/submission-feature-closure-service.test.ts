@@ -5,6 +5,7 @@ import { getMockDBConnection } from '../__mocks__/db';
 import { SubmissionUpload } from '../models/submission-upload';
 import { SubmissionFeatureClosureRepository } from '../repositories/submission-feature-closure-repository';
 import { SubmissionFeatureClosureService } from './submission-feature-closure-service';
+import { SubmissionFeatureSecurityService } from './submission-feature-security-service';
 import { SubmissionUploadService } from './upload/submission-upload-service';
 
 chai.use(sinonChai);
@@ -22,6 +23,7 @@ describe('SubmissionFeatureClosureService', () => {
       const computeStub = sinon
         .stub(SubmissionFeatureClosureRepository.prototype, 'computeClosureForSubmission')
         .resolves(5);
+      sinon.stub(SubmissionFeatureSecurityService.prototype, 'recomputeSecurityCoverageForSubmission').resolves();
 
       const service = new SubmissionFeatureClosureService(getMockDBConnection());
 
@@ -31,6 +33,61 @@ describe('SubmissionFeatureClosureService', () => {
       expect(computeStub).to.have.been.calledOnceWith(42);
       expect(deleteStub).to.have.been.calledBefore(computeStub);
       expect(result).to.eql({ insertedCount: 5 });
+    });
+
+    it('should recompute security coverage after the rebuild, on the same connection', async () => {
+      // Verifies: no caller can rebuild the closure without the coverage the access check reads
+      const deleteStub = sinon
+        .stub(SubmissionFeatureClosureRepository.prototype, 'invalidateClosureForSubmission')
+        .resolves();
+      const computeStub = sinon
+        .stub(SubmissionFeatureClosureRepository.prototype, 'computeClosureForSubmission')
+        .resolves(5);
+      const recomputeCoverage = sinon
+        .stub(SubmissionFeatureSecurityService.prototype, 'recomputeSecurityCoverageForSubmission')
+        .resolves();
+      const connection = getMockDBConnection();
+
+      await new SubmissionFeatureClosureService(connection).computeClosureForSubmission(42);
+
+      sinon.assert.callOrder(deleteStub, computeStub, recomputeCoverage);
+      sinon.assert.calledOnceWithExactly(recomputeCoverage, 42);
+      expect(recomputeCoverage.firstCall.thisValue.connection).to.equal(connection);
+    });
+
+    it('should not recompute coverage when the rebuild fails', async () => {
+      sinon.stub(SubmissionFeatureClosureRepository.prototype, 'invalidateClosureForSubmission').resolves();
+      const failure = new Error('Closure insert failed');
+      sinon.stub(SubmissionFeatureClosureRepository.prototype, 'computeClosureForSubmission').rejects(failure);
+      const recomputeCoverage = sinon
+        .stub(SubmissionFeatureSecurityService.prototype, 'recomputeSecurityCoverageForSubmission')
+        .resolves();
+
+      let thrown: unknown;
+      try {
+        await new SubmissionFeatureClosureService(getMockDBConnection()).computeClosureForSubmission(42);
+      } catch (error) {
+        thrown = error;
+      }
+
+      expect(thrown).to.equal(failure);
+      sinon.assert.notCalled(recomputeCoverage);
+    });
+
+    it('should reject when the coverage recompute fails', async () => {
+      sinon.stub(SubmissionFeatureClosureRepository.prototype, 'invalidateClosureForSubmission').resolves();
+      sinon.stub(SubmissionFeatureClosureRepository.prototype, 'computeClosureForSubmission').resolves(5);
+      const failure = new Error('Coverage recompute failed');
+      sinon.stub(SubmissionFeatureSecurityService.prototype, 'recomputeSecurityCoverageForSubmission').rejects(failure);
+
+      let thrown: unknown;
+      try {
+        await new SubmissionFeatureClosureService(getMockDBConnection()).computeClosureForSubmission(42);
+      } catch (error) {
+        thrown = error;
+      }
+
+      expect(thrown).to.equal(failure);
     });
   });
 
@@ -79,6 +136,9 @@ describe('SubmissionFeatureClosureService', () => {
       const computeStub = sinon
         .stub(SubmissionFeatureClosureRepository.prototype, 'computeClosureForSubmission')
         .resolves(5);
+      const recomputeCoverage = sinon
+        .stub(SubmissionFeatureSecurityService.prototype, 'recomputeSecurityCoverageForSubmission')
+        .resolves();
 
       const service = new SubmissionFeatureClosureService(getMockDBConnection());
 
@@ -87,6 +147,7 @@ describe('SubmissionFeatureClosureService', () => {
       expect(getUploadStub).to.have.been.calledOnceWith('cb7d9e3a-4f12-4c1b-9d4a-1e2f3a4b5c6d');
       expect(deleteStub).to.have.been.calledOnceWith(42);
       expect(computeStub).to.have.been.calledOnceWith(42);
+      sinon.assert.calledOnceWithExactly(recomputeCoverage, 42);
       expect(result).to.eql({ insertedCount: 5 });
     });
   });

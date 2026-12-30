@@ -619,8 +619,7 @@ describe('SubmissionRepository', () => {
     it('should succeed with valid data', async () => {
       const mockResponse = {
         feature_type_name: 'name',
-        last_approved_upload_date: '2026-02-03T12:00:00.000Z',
-        submission_feature_security_ids: [1]
+        last_approved_upload_date: '2026-02-03T12:00:00.000Z'
       };
 
       const mockQueryResponse = { rowCount: 1, rows: [mockResponse] } as any as Promise<QueryResult<any>>;
@@ -646,6 +645,15 @@ describe('SubmissionRepository', () => {
       // caller_grants is declared for every caller, but the anonymous filter never reads it.
       expect(sql.match(/caller_grants/g)).to.have.length(1);
       expect(sql).to.not.include('FROM caller_grants');
+      // Coverage is declared once and read by the tab filter and by the secured feature count.
+      expect(sql.match(/active_security_coverage AS MATERIALIZED \(/g)).to.have.length(1);
+      expect(sql).to.include(
+        '(SELECT feature_ids FROM active_security_coverage), tab_submission_feature.submission_feature_id)'
+      );
+      expect(sql).to.include(
+        '(SELECT feature_ids FROM active_security_coverage), current_submission_feature.submission_feature_id)'
+      );
+      expect(sql).to.not.include('submission_feature_security');
       expect(sql).to.include('current_submission_feature.successor_submission_feature_id IS NULL');
       expect(bindings[bindings.length - 1]).to.equal(1);
     });
@@ -658,8 +666,11 @@ describe('SubmissionRepository', () => {
 
       const { sql, bindings } = sqlSpy.firstCall.args[0].toSQL();
       expect(sql).to.include('WITH caller_grants AS MATERIALIZED (');
-      expect(sql.match(/rb_or_agg/g)).to.have.length(1);
+      expect(sql.match(/rb_or_agg\(caller_scope\.feature_ids\)/g)).to.have.length(1);
+      // The caller's union and active coverage, and no other union in the statement.
+      expect(sql.match(/rb_or_agg/g)).to.have.length(2);
       expect(sql).to.include('(SELECT feature_ids FROM caller_grants), tab_submission_feature.submission_feature_id)');
+      expect(sql.match(/active_security_coverage AS MATERIALIZED \(/g)).to.have.length(1);
       expect(sql).to.include('tm.system_user_id = ?');
       expect(bindings[0]).to.equal(42);
     });
@@ -842,10 +853,16 @@ describe('SubmissionRepository', () => {
         expect(sql).to.include('inner join "team" as "t"');
         expect(sql).to.include('inner join "submission" as "s"');
         expect(sql).to.include('"s"."team_id" = "tm"."team_id"');
-        expect(sql).to.not.include('submission_upload');
+        // Membership is never reached through an upload; uploads are read only for the security status, to find the
+        // submission's assignment bitmaps, which are united once per submission.
+        expect(sql).to.not.match(/join "submission_upload/);
         expect(sql).to.not.include('submission_team');
-        expect(sql).to.include('left join "submission_feature" as "sf"');
-        expect(sql).to.include('"sf"."submission_id" = "s"."submission_id"');
+        expect(sql).to.not.include('submission_feature_security');
+        expect(sql).to.include('left join lateral');
+        expect(sql).to.include('from submission_feature sf');
+        expect(sql).to.include('sf.submission_id = s.submission_id');
+        expect(sql.match(/rb_or_agg\(assignment\.assigned_feature_ids\)/g) || []).to.have.lengthOf(1);
+        expect(sql).to.include('su.submission_id = s.submission_id');
         expect(sql).to.include('record_effective_date <= now()');
         expect(sql).to.include('record_end_date is null');
         expect(sql).to.not.include('parent_submission_feature_id');

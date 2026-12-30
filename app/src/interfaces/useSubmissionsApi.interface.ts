@@ -147,7 +147,6 @@ export type SubmissionFeatureRecordWithTypeAndSecurity = {
   update_user: number | null;
   revision_count: number;
   feature_type_name: string;
-  submission_feature_security_ids: number[];
 };
 
 export interface IGetSubmissionGroupedFeatureResponse {

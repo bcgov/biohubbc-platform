@@ -3,23 +3,6 @@ import { ApiPaginationResults } from '../zod-schema/pagination';
 import { ExpressionTree } from './expression-tree';
 import { NormalizedExpressionTree } from './expression-tree-internal';
 
-export const SubmissionFeatureSecurityRecord = z.object({
-  submission_feature_security_id: z.number(),
-  submission_feature_id: z.number(),
-  security_rule_id: z.number(),
-  submission_upload_review_id: z.guid().nullable(),
-  submission_upload_security_id: z.number().nullable(),
-  record_effective_date: z.string(),
-  record_end_date: z.string().nullable(),
-  create_date: z.string(),
-  create_user: z.number(),
-  update_date: z.string().nullable(),
-  update_user: z.number().nullable(),
-  revision_count: z.number()
-});
-
-export type SubmissionFeatureSecurityRecord = z.infer<typeof SubmissionFeatureSecurityRecord>;
-
 export const SubmissionFeatureSecurityRule = z.object({
   security_rule_id: z.number(),
   security_category_id: z.number(),
@@ -127,6 +110,37 @@ export const SubmissionFeatureSecurityScreeningResult = z.object({
 });
 
 export type SubmissionFeatureSecurityScreeningResult = z.infer<typeof SubmissionFeatureSecurityScreeningResult>;
+
+/**
+ * What the screening write statement returns: the counts, and the rules whose assignment row for the screening event
+ * exists and is not open. When a rule is refused the statement wrote nothing.
+ */
+export const SubmissionFeatureSecurityScreeningWrite = SubmissionFeatureSecurityScreeningResult.extend({
+  refused_rule_ids: z.array(z.number())
+});
+
+export type SubmissionFeatureSecurityScreeningWrite = z.infer<typeof SubmissionFeatureSecurityScreeningWrite>;
+
+/**
+ * Which feature a pending occurrence takes its rules from in a successor copy: the baseline stored by reconciliation,
+ * or the published feature it replaces when its upload is approved.
+ */
+export type SubmissionFeatureSecurityCopyFrom = 'baseline' | 'published';
+
+/** What a review add on an upload would skip without saying so, because a newer upload replaced it. */
+export const SubmissionFeatureSecurityReplacedState = z.object({
+  upload_ended: z.boolean(),
+  selection_replaced: z.boolean()
+});
+
+export type SubmissionFeatureSecurityReplacedState = z.infer<typeof SubmissionFeatureSecurityReplacedState>;
+
+/** One upload whose assignment lock a successor copy takes. */
+export const SubmissionFeatureSecurityCopyLockUpload = z.object({
+  submission_upload_id: z.string()
+});
+
+export type SubmissionFeatureSecurityCopyLockUpload = z.infer<typeof SubmissionFeatureSecurityCopyLockUpload>;
 
 /** Inputs for removing only the requested rules within an upload feature scope. */
 export interface DeleteSubmissionFeatureSecurityRules {

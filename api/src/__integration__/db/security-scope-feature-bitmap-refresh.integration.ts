@@ -35,6 +35,7 @@ import {
   createPolicyStatement,
   createTeam,
   createTeamPolicy,
+  recomputeSecurityCoverage,
   secureFeature
 } from '../helpers/test-rbac-helpers';
 import { createTestSubmission } from '../helpers/test-submission-helpers';
@@ -238,8 +239,9 @@ describe('Security scope feature bitmap refresh (integration)', function () {
       ...lifecycle
     });
 
-    await secureFeature(db, featureId);
+    // The closure row first: securing computes coverage from the closure as it stands.
     await insertClosureRow(db, featureId, featureId);
+    await secureFeature(db, featureId);
 
     return featureId;
   }
@@ -275,14 +277,15 @@ describe('Security scope feature bitmap refresh (integration)', function () {
     const childId = await insertFeatureRow(db, { ...base, parentFeatureId: parentId });
     const secondParentId = await insertFeatureRow(db, base);
 
-    await secureFeature(db, parentId);
-    await secureFeature(db, secondParentId);
-
     for (const featureId of [parentId, childId, secondParentId]) {
       await insertClosureRow(db, featureId, featureId);
     }
 
     await insertClosureRow(db, childId, parentId);
+
+    // After the closure rows: securing computes coverage from the closure as it stands.
+    await secureFeature(db, parentId);
+    await secureFeature(db, secondParentId);
 
     return {
       submissionId,
@@ -473,14 +476,17 @@ describe('Security scope feature bitmap refresh (integration)', function () {
   }
 
   /**
-   * The security rule assignments on the given features, as `<feature id>:<rule id>`, ascending.
+   * The security rule assignments on the given features, as `<feature id>:<rule id>`, ascending. Read from the
+   * assignment bitmaps, whatever the rows' dates.
    */
   async function getRuleAssignments(db: IDBConnection, submissionFeatureIds: number[]): Promise<string[]> {
     const result = await db.sql(SQL`
-      SELECT submission_feature_id, security_rule_id
-      FROM submission_feature_security
-      WHERE submission_feature_id = ANY(${submissionFeatureIds}::integer[])
-      ORDER BY submission_feature_id, security_rule_id;
+      SELECT DISTINCT assigned.submission_feature_id, assignment.security_rule_id
+      FROM submission_upload_security_assignment assignment
+      CROSS JOIN LATERAL rb_iterate(
+        rb_and(assignment.assigned_feature_ids, rb_build(${submissionFeatureIds}::integer[]))
+      ) AS assigned(submission_feature_id)
+      ORDER BY assigned.submission_feature_id, assignment.security_rule_id;
     `);
 
     return result.rows.map((row) => `${row.submission_feature_id}:${row.security_rule_id}`);
@@ -593,6 +599,8 @@ describe('Security scope feature bitmap refresh (integration)', function () {
     });
     await insertClosureRow(db, secondChildId, secondChildId);
     await insertClosureRow(db, secondChildId, seeded.secondParentId);
+    // The closure gained rows under a secured feature, so coverage is recomputed, as the closure job does.
+    await recomputeSecurityCoverage(db, seeded.submissionId);
 
     const submission: SeededSubmission = {
       ...seeded,
@@ -979,6 +987,12 @@ describe('Security scope feature bitmap refresh (integration)', function () {
         await db.sql(SQL`DELETE FROM policy WHERE policy_id = ${scope.policyId};`);
         await db.sql(SQL`DELETE FROM security_scope WHERE security_scope_id = ${scope.securityScopeId};`);
 
+        await db.sql(SQL`
+          DELETE FROM submission_upload_security_assignment
+          WHERE submission_upload_id IN (
+            SELECT submission_upload_id FROM submission_upload WHERE submission_id = ANY(${submissionIds}::integer[])
+          );
+        `);
         await db.sql(SQL`
           DELETE FROM submission_feature_security
           WHERE submission_feature_id IN (

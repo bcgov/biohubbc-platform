@@ -93,10 +93,9 @@ describe('Seed snapshot access (integration)', function () {
   /**
    * Resolve one effectively-secured telemetry feature within the snapshot submission.
    *
-   * Effective security mirrors the read path's isEffectivelySecured fragment: a feature is
-   * secured when its closure ancestry (source = self, is_ancestor = true) reaches a target
-   * with an active submission_feature_security row. Resolved dynamically because the
-   * snapshot's feature ids are regenerated on every replay.
+   * Effective security is read where the read path's isEffectivelySecured fragment reads it: a
+   * feature is secured when the active coverage of the security assignment bitmaps holds it.
+   * Resolved dynamically because the snapshot's feature ids are regenerated on every replay.
    */
   async function resolveSecuredTelemetryId(submissionId: number): Promise<number> {
     const result = await connection.sql(SQL`
@@ -106,14 +105,15 @@ describe('Seed snapshot access (integration)', function () {
       WHERE ft.name = 'telemetry'
         AND sf.submission_id = ${submissionId}
         AND sf.record_end_date IS NULL
-        AND EXISTS (
-          SELECT 1
-          FROM submission_feature_closure c
-          JOIN submission_feature_security sfs
-            ON sfs.submission_feature_id = c.target_submission_feature_id
-            AND sfs.record_end_date IS NULL
-          WHERE c.source_submission_feature_id = sf.submission_feature_id
-            AND c.is_ancestor = true
+        AND COALESCE(
+          rb_contains(
+            (SELECT rb_or_agg(assignment.coverage_feature_ids)
+             FROM submission_upload_security_assignment assignment
+             WHERE assignment.record_effective_date <= now()
+               AND (assignment.record_end_date IS NULL OR now() < assignment.record_end_date)),
+            sf.submission_feature_id
+          ),
+          false
         )
       LIMIT 1;
     `);
@@ -123,8 +123,8 @@ describe('Seed snapshot access (integration)', function () {
   /**
    * Resolve one effectively-unsecured telemetry feature within the snapshot submission.
    *
-   * The inverse of resolveSecuredTelemetryId — no closure ancestor carries an active
-   * security row. Resolved dynamically for the same reason: snapshot ids drift on replay.
+   * The inverse of resolveSecuredTelemetryId — the active coverage does not hold it.
+   * Resolved dynamically for the same reason: snapshot ids drift on replay.
    */
   async function resolveUnsecuredTelemetryId(submissionId: number): Promise<number> {
     const result = await connection.sql(SQL`
@@ -134,14 +134,15 @@ describe('Seed snapshot access (integration)', function () {
       WHERE ft.name = 'telemetry'
         AND sf.submission_id = ${submissionId}
         AND sf.record_end_date IS NULL
-        AND NOT EXISTS (
-          SELECT 1
-          FROM submission_feature_closure c
-          JOIN submission_feature_security sfs
-            ON sfs.submission_feature_id = c.target_submission_feature_id
-            AND sfs.record_end_date IS NULL
-          WHERE c.source_submission_feature_id = sf.submission_feature_id
-            AND c.is_ancestor = true
+        AND NOT COALESCE(
+          rb_contains(
+            (SELECT rb_or_agg(assignment.coverage_feature_ids)
+             FROM submission_upload_security_assignment assignment
+             WHERE assignment.record_effective_date <= now()
+               AND (assignment.record_end_date IS NULL OR now() < assignment.record_end_date)),
+            sf.submission_feature_id
+          ),
+          false
         )
       LIMIT 1;
     `);

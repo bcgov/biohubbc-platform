@@ -8,9 +8,11 @@ import {
 } from '../../models/team-authorization';
 import { BaseRepository } from '../base-repository';
 import {
+  buildActiveSecurityCoverageQuery,
   buildCallerGrantsQuery,
   buildSecurityFilter,
   buildSubmissionFeatureTerminalSubquery,
+  isSecurityAssignmentActive,
   isSubmissionFeatureCurrent,
   isSubmissionFeaturePublished
 } from '../sql-fragments';
@@ -210,12 +212,15 @@ export class TeamAuthorizationRepository extends BaseRepository {
     // Every feature, current or superseded, must pass the terminal current feature's ordinary
     // closure-backed authorization. Supersession alone therefore does not revoke direct-ID access,
     // but a current security change can. Pass null (not undefined) for anonymous callers.
+    // The filter reads caller_grants for a signed-in caller and active_security_coverage for every caller.
     const currentSecurityFilter = buildSecurityFilter(knex, systemUserId, terminalFeatureId);
-    if (currentSecurityFilter) {
-      query.whereRaw(currentSecurityFilter);
-    }
     if (systemUserId) {
       query.withMaterialized('caller_grants', buildCallerGrantsQuery(knex, systemUserId));
+    }
+    if (currentSecurityFilter) {
+      query
+        .withMaterialized('active_security_coverage', buildActiveSecurityCoverageQuery(knex))
+        .whereRaw(currentSecurityFilter);
     }
 
     query.where((lifecycle) => {
@@ -238,8 +243,10 @@ export class TeamAuthorizationRepository extends BaseRepository {
    *
    * The only historical input is the immutable parent chain. Security assignments, scope entitlement,
    * team state, and membership are all evaluated as they exist now. This deliberately avoids the current-graph
-   * closure and scope feature bitmap caches: the small parent chain is reconstructed directly, then matched against
-   * the URNs of reusable security_scope and team_security_scope rows. Parent traversal is same-submission and
+   * closure, the active coverage and the scope feature bitmap caches, none of which holds a superseded feature: the
+   * small parent chain is reconstructed directly, each feature on it is looked up in the active assignment rows of
+   * its own upload (`assigned_feature_ids`, a few stored bitmaps on this point read), and the chain is matched
+   * against the URNs of reusable security_scope and team_security_scope rows. Parent traversal is same-submission and
    * cycle-safe and never projects ancestors through successors.
    *
    * @param knex Knex instance used to bind the current system user id.
@@ -251,6 +258,7 @@ export class TeamAuthorizationRepository extends BaseRepository {
       SELECT
         historical.submission_feature_id,
         historical.submission_id,
+        historical.submission_upload_id,
         historical.feature_type_id,
         historical.parent_submission_feature_id,
         0 AS depth,
@@ -264,6 +272,7 @@ export class TeamAuthorizationRepository extends BaseRepository {
       SELECT
         parent.submission_feature_id,
         parent.submission_id,
+        parent.submission_upload_id,
         parent.feature_type_id,
         parent.parent_submission_feature_id,
         child.depth + 1,
@@ -275,15 +284,30 @@ export class TeamAuthorizationRepository extends BaseRepository {
       WHERE NOT parent.submission_feature_id = ANY(child.path)
     )`;
 
-    const enforcingSecurity = `( sfs.record_effective_date <= now()
-      AND (sfs.record_end_date IS NULL OR now() < sfs.record_end_date))`;
+    // Whether a feature on the walk is secured: an active assignment row of the feature's own upload names it in
+    // `assigned_feature_ids`. Coverage cannot answer this (it holds current features only); the assigned bitmap keeps
+    // a feature after it is superseded. The rows of the feature's own upload are all that can name it, because a
+    // feature is only ever in a bitmap of its own upload: every assignment writer selects within one upload, and
+    // migration 20261215120000 built each bitmap from the per-feature rows of that upload's own features. Each
+    // walked feature is looked up in its own upload, since a historical parent can sit in
+    // another upload of the submission.
+    //
+    // The test cannot be NULL: `submission_feature.submission_upload_id`, the assignment's `submission_upload_id`
+    // and `assigned_feature_ids` are all NOT NULL. No default is given for NULL on purpose: this one predicate
+    // both refuses (a secured feature on the walk) and admits (a scope on a secured ancestor), so no default is
+    // closed in both uses.
+    const securedBy = (featureAlias: string): string => `EXISTS (
+      SELECT 1
+      FROM submission_upload_security_assignment assignment
+      WHERE assignment.submission_upload_id = ${featureAlias}.submission_upload_id
+        AND ${isSecurityAssignmentActive('assignment')}
+        AND rb_contains(assignment.assigned_feature_ids, ${featureAlias}.submission_feature_id)
+    )`;
 
     const historicallyUnsecured = `NOT EXISTS (
       SELECT 1
       FROM historical_ancestry secured_feature
-      JOIN submission_feature_security sfs
-        ON sfs.submission_feature_id = secured_feature.submission_feature_id
-      WHERE ${enforcingSecurity}
+      WHERE ${securedBy('secured_feature')}
     )`;
 
     if (!systemUserId) {
@@ -312,10 +336,8 @@ export class TeamAuthorizationRepository extends BaseRepository {
              WHERE EXISTS (
                SELECT 1
                FROM historical_ancestry secured_ancestor
-               JOIN submission_feature_security sfs
-                 ON sfs.submission_feature_id = secured_ancestor.submission_feature_id
                WHERE secured_ancestor.depth >= candidate.depth
-                 AND ${enforcingSecurity}
+                 AND ${securedBy('secured_ancestor')}
              )
            )
       )`,
