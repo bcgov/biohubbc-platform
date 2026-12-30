@@ -3,7 +3,9 @@ import { ApiConflictError, ApiValidationError } from '../errors/api-error';
 import {
   CreateSecurityRule,
   SecurityRule,
+  SecurityRuleDetail,
   SecurityRuleFilters,
+  SecurityRulePayload,
   SecurityRuleWithExpression,
   SecurityRuleWithFeatureCount,
   UpdateSecurityRule
@@ -13,6 +15,7 @@ import { SecurityRuleRepository } from '../repositories/security-rule-repository
 import { getUnique } from '../utils/unique';
 import { ApiPaginationOptions } from '../zod-schema/pagination';
 import { DBService } from './db-service';
+import { ExpressionTreeService } from './expression-tree-service';
 
 /**
  * Service for `security_rule` CRUD operations.
@@ -24,11 +27,13 @@ import { DBService } from './db-service';
 export class SecurityRuleService extends DBService {
   securityRuleRepository: SecurityRuleRepository;
   securityCategoryRepository: SecurityCategoryRepository;
+  expressionTreeService: ExpressionTreeService;
 
   constructor(connection: IDBConnection) {
     super(connection);
     this.securityRuleRepository = new SecurityRuleRepository(connection);
     this.securityCategoryRepository = new SecurityCategoryRepository(connection);
+    this.expressionTreeService = new ExpressionTreeService(connection);
   }
 
   /**
@@ -96,44 +101,64 @@ export class SecurityRuleService extends DBService {
   }
 
   /**
-   * Create a new security rule record. Validates that the referenced category exists first.
+   * Create a new security rule record with its expression, if it has one. Validates that the referenced category
+   * exists first.
    *
    * @param {CreateSecurityRule} data
-   * @return {Promise<SecurityRule>}
-   * @throws {ApiNotFoundError} If the referenced security category does not exist.
+   * @return {Promise<SecurityRuleDetail>}
+   * @throws {ApiNotFoundError} If the referenced security category, or a property in the expression, does not exist.
+   * @throws {HTTP400} If the expression is invalid.
    * @memberof SecurityRuleService
    */
-  async createSecurityRule(data: CreateSecurityRule): Promise<SecurityRule> {
+  async createSecurityRule(data: CreateSecurityRule): Promise<SecurityRuleDetail> {
     await this.securityCategoryRepository.getSecurityCategory(data.security_category_id);
-    return this.securityRuleRepository.insertSecurityRule(data);
+
+    const payload = await this.getSecurityRulePayload(data);
+    const created = await this.securityRuleRepository.insertSecurityRule(payload);
+
+    return this.getSecurityRule(created.security_rule_id);
   }
 
   /**
-   * Get a single active security rule by ID.
+   * Get a single active security rule by ID with its expression, for editing.
    *
    * @param {number} securityRuleId
-   * @return {Promise<SecurityRule>}
+   * @return {Promise<SecurityRuleDetail>} The rule; `expression` is null when it has no active expression.
    * @throws {ApiNotFoundError} If no active rule exists for the ID.
    * @memberof SecurityRuleService
    */
-  async getSecurityRule(securityRuleId: number): Promise<SecurityRule> {
-    return this.securityRuleRepository.getSecurityRule(securityRuleId);
+  async getSecurityRule(securityRuleId: number): Promise<SecurityRuleDetail> {
+    const securityRule = await this.securityRuleRepository.getSecurityRule(securityRuleId);
+    const expression = securityRule.expression_id
+      ? await this.expressionTreeService.readExpressionTree(securityRule.expression_id)
+      : null;
+
+    return { ...securityRule, expression };
   }
 
   /**
    * Update a security rule record by ID and return the updated record.
-   * Validates that the referenced category exists before updating.
+   * Validates that the referenced category exists before updating. A null expression removes the rule's expression.
    *
    * @param {number} securityRuleId
    * @param {UpdateSecurityRule} data
-   * @return {Promise<SecurityRule>}
-   * @throws {ApiNotFoundError} If the referenced category or rule does not exist.
+   * @return {Promise<SecurityRuleDetail>}
+   * @throws {ApiNotFoundError} If the rule, the referenced category, or a property in the expression, does not exist.
+   * @throws {ApiConflictError} If the rule has changed since the given `revision_count`.
+   * @throws {HTTP400} If the expression is invalid.
    * @memberof SecurityRuleService
    */
-  async updateSecurityRule(securityRuleId: number, data: UpdateSecurityRule): Promise<SecurityRule> {
+  async updateSecurityRule(securityRuleId: number, data: UpdateSecurityRule): Promise<SecurityRuleDetail> {
     await this.securityCategoryRepository.getSecurityCategory(data.security_category_id);
-    await this.securityRuleRepository.updateSecurityRule(securityRuleId, data);
-    return this.securityRuleRepository.getSecurityRule(securityRuleId);
+
+    const current = await this.securityRuleRepository.getSecurityRule(securityRuleId);
+    const payload = await this.getSecurityRulePayload(data, current);
+    await this.securityRuleRepository.updateSecurityRule(securityRuleId, {
+      ...payload,
+      revision_count: data.revision_count
+    });
+
+    return this.getSecurityRule(securityRuleId);
   }
 
   /**
@@ -167,5 +192,35 @@ export class SecurityRuleService extends DBService {
   async deleteSecurityRule(securityRuleId: number): Promise<void> {
     await this.assertSecurityRuleIsUnused(securityRuleId);
     await this.securityRuleRepository.deleteSecurityRule(securityRuleId);
+  }
+
+  /**
+   * Build the columns to write from a security rule request.
+   *
+   * @private
+   * @param {CreateSecurityRule | UpdateSecurityRule} data Security rule request.
+   * @param {SecurityRule} [current] The rule being updated. Its expression is kept, without being checked again, when the
+   * request does not change it. Switching the rule on does check it, because one failing rule stops all screening.
+   * @return {Promise<SecurityRulePayload>} Columns to write.
+   * @memberof SecurityRuleService
+   */
+  private async getSecurityRulePayload(
+    data: CreateSecurityRule | UpdateSecurityRule,
+    current?: SecurityRule
+  ): Promise<SecurityRulePayload> {
+    const { name, description, security_category_id, is_active, expression } = data;
+    const fields = { name, description, security_category_id, is_active };
+
+    if (!expression) {
+      return { ...fields, expression_id: null };
+    }
+
+    const isSwitchedOn = is_active && !current?.is_active;
+    const { expression_id } =
+      current?.expression_id && !isSwitchedOn
+        ? await this.expressionTreeService.updateExpressionTree(current.expression_id, expression)
+        : await this.expressionTreeService.writeExpressionTree(expression);
+
+    return { ...fields, expression_id };
   }
 }

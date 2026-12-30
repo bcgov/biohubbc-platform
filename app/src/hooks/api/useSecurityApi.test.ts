@@ -164,7 +164,13 @@ describe('useSecurityApi', () => {
 
   describe('createSecurityRule', () => {
     it('posts a new security rule', async () => {
-      const body = { name: 'New Rule', description: 'Description', security_category_id: 2, is_active: true };
+      const body = {
+        name: 'New Rule',
+        description: 'Description',
+        security_category_id: 2,
+        is_active: true,
+        expression: null
+      };
       const response = { security_rule_id: 1, ...body };
 
       mock.onPost('/api/administrative/security/reasons').reply(201, response);
@@ -174,9 +180,31 @@ describe('useSecurityApi', () => {
     });
   });
 
+  describe('getSecurityRule', () => {
+    it('gets a security rule with its expression', async () => {
+      // Verifies: the rule is read from its own endpoint
+
+      // Step 1: Mock the endpoint
+      const response = { security_rule_id: 1, name: 'Rule', expression: null, revision_count: 3 };
+
+      mock.onGet('/api/administrative/security/reasons/1').reply(200, response);
+
+      // Step 2: Get the rule and assert it is returned as sent
+      const actualResult = await useSecurityApi(axios).getSecurityRule(1);
+      expect(actualResult).toEqual(response);
+    });
+  });
+
   describe('updateSecurityRule', () => {
     it('puts an updated security rule', async () => {
-      const body = { name: 'Updated', description: 'Updated desc', security_category_id: 2, is_active: false };
+      const body = {
+        name: 'Updated',
+        description: 'Updated desc',
+        security_category_id: 2,
+        is_active: false,
+        expression: null,
+        revision_count: 3
+      };
       const response = { security_rule_id: 1, ...body };
 
       mock.onPut('/api/administrative/security/reasons/1').reply(200, response);

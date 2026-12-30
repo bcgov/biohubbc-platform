@@ -3,13 +3,12 @@ import { getKnex } from '../database/db';
 import { ApiExecuteSQLError, ApiNotFoundError } from '../errors/api-error';
 import { CountResult } from '../models/count';
 import {
-  CreateSecurityRule,
   SecurityRule,
   SecurityRuleAndCategory,
   SecurityRuleFilters,
+  SecurityRulePayload,
   SecurityRuleWithExpression,
-  SecurityRuleWithFeatureCount,
-  UpdateSecurityRule
+  SecurityRuleWithFeatureCount
 } from '../models/security-rule';
 import { ApiPaginationOptions } from '../zod-schema/pagination';
 import { BaseRepository } from './base-repository';
@@ -173,25 +172,34 @@ export class SecurityRuleRepository extends BaseRepository {
   /**
    * Insert a new security rule record.
    *
-   * @param {CreateSecurityRule} data
+   * @param {SecurityRulePayload} data
    * @return {Promise<SecurityRule>}
    * @throws {ApiExecuteSQLError} If the insert does not affect exactly one row.
    * @memberof SecurityRuleRepository
    */
-  async insertSecurityRule(data: CreateSecurityRule): Promise<SecurityRule> {
+  async insertSecurityRule(data: SecurityRulePayload): Promise<SecurityRule> {
     const knex = getKnex();
     const insertData = {
       security_category_id: data.security_category_id,
       name: data.name,
       description: data.description,
       is_active: data.is_active,
+      expression_id: data.expression_id,
       policy_id: null
     };
 
     const query = knex
       .table('security_rule')
       .insert(insertData)
-      .returning(['security_rule_id', 'security_category_id', 'name', 'description', 'is_active']);
+      .returning([
+        'security_rule_id',
+        'security_category_id',
+        'name',
+        'description',
+        'is_active',
+        'expression_id',
+        'revision_count'
+      ]);
 
     const response = await this.connection.knex(query, SecurityRule);
 
@@ -206,7 +214,8 @@ export class SecurityRuleRepository extends BaseRepository {
   }
 
   /**
-   * Get a single active security rule by ID.
+   * Get a single active security rule by ID. `expression_id` is null for a rule with no expression, or whose
+   * expression is soft-deleted, which is how screening reads it.
    *
    * @param {number} securityRuleId - The ID of the rule to retrieve.
    * @return {Promise<SecurityRule>}
@@ -217,10 +226,21 @@ export class SecurityRuleRepository extends BaseRepository {
   async getSecurityRule(securityRuleId: number): Promise<SecurityRule> {
     const knex = getKnex();
     const query = knex
-      .from('security_rule')
-      .select(['security_rule_id', 'security_category_id', 'name', 'description', 'is_active'])
-      .whereNull('record_end_date')
-      .where('security_rule_id', securityRuleId);
+      .from('security_rule as sr')
+      .leftJoin('expression as e', function () {
+        this.on('e.expression_id', '=', 'sr.expression_id').andOnNull('e.record_end_date');
+      })
+      .select([
+        'sr.security_rule_id',
+        'sr.security_category_id',
+        'sr.name',
+        'sr.description',
+        'sr.is_active',
+        'e.expression_id',
+        'sr.revision_count'
+      ])
+      .whereNull('sr.record_end_date')
+      .where('sr.security_rule_id', securityRuleId);
 
     const response = await this.connection.knex(query, SecurityRule);
 
@@ -244,13 +264,20 @@ export class SecurityRuleRepository extends BaseRepository {
   /**
    * Update an active security rule record.
    *
+   * `revision_count` is the one the caller loaded. The audit trigger compares it with the stored one, refuses the
+   * update when they differ, and otherwise raises it by one.
+   *
    * @param {number} securityRuleId
-   * @param {UpdateSecurityRule} data
+   * @param {SecurityRulePayload & { revision_count: number }} data
    * @return {Promise<void>}
+   * @throws {ApiConflictError} If the rule has changed since the given `revision_count`.
    * @throws {ApiExecuteSQLError} If the update does not affect exactly one row.
    * @memberof SecurityRuleRepository
    */
-  async updateSecurityRule(securityRuleId: number, data: UpdateSecurityRule): Promise<void> {
+  async updateSecurityRule(
+    securityRuleId: number,
+    data: SecurityRulePayload & { revision_count: number }
+  ): Promise<void> {
     const knex = getKnex();
     const query = knex
       .table('security_rule')
@@ -258,7 +285,9 @@ export class SecurityRuleRepository extends BaseRepository {
         security_category_id: data.security_category_id,
         name: data.name,
         description: data.description,
-        is_active: data.is_active
+        is_active: data.is_active,
+        expression_id: data.expression_id,
+        revision_count: data.revision_count
       })
       .whereNull('record_end_date')
       .where('security_rule_id', securityRuleId);

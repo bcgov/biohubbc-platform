@@ -1289,6 +1289,306 @@ describe('ExpressionBuilder', () => {
     });
   });
 
+  describe('reopening a stored expression', () => {
+    const storedPoint = { type: 'Point', coordinates: [-123, 49] };
+    const storedExpression = (predicate: {
+      feature_property_id: number;
+      operator: 'Exists' | 'Contains';
+      value?: unknown;
+    }) => ({
+      type: 'expression' as const,
+      operator: 'AND' as const,
+      clauses: [{ type: 'predicate' as const, blueprint_feature_type_property_id: null, ...predicate }]
+    });
+
+    beforeEach(() => {
+      searchPropertiesMock.mockResolvedValue({
+        ...defaultSearchPropertyResponse,
+        properties: {
+          ...defaultSearchPropertyResponse.properties,
+          spatial: [
+            {
+              feature_property_id: 3,
+              property_name: 'geometry',
+              property_display_name: 'Geometry',
+              feature_property_type: 'spatial',
+              operators: ['Contains', 'Exists'],
+              relevancy_score: 3
+            }
+          ]
+        }
+      });
+    });
+
+    it('sends a number after a stored exists condition on a number is changed to greater than', async () => {
+      // Verifies: the condition takes its type from the property, not from a guess made before the property loaded
+
+      // Step 1: Open a stored exists condition, and wait for its property
+      const onChange = vi.fn();
+      const expression = storedExpression({ feature_property_id: 2, operator: 'Exists' });
+      render(<BaseExpressionBuilder value={expression} onChange={onChange} />);
+      await waitFor(() => expect(screen.getByRole('combobox', { name: 'Property' })).toHaveValue('Elevation'));
+
+      // Step 2: Change it to greater than 5
+      await selectOption(screen.getByRole('combobox', { name: 'Operator' }), 'is greater than');
+      fireEvent.change(screen.getByLabelText('Value'), { target: { value: '5' } });
+
+      // Step 3: Assert the value sent is a number
+      await waitFor(() =>
+        expect(onChange.mock.lastCall?.[0].clauses[0]).toMatchObject({ operator: 'GreaterThan', value: 5 })
+      );
+    });
+
+    it('sends a number for an edited condition after a later property lookup fails', async () => {
+      // Verifies: a property found once keeps giving its type, instead of the guess made before it loaded
+
+      // Step 1: Open two stored conditions, and wait for the properties
+      const onChange = vi.fn();
+      const condition = { type: 'predicate' as const, blueprint_feature_type_property_id: null };
+      render(
+        <BaseExpressionBuilder
+          value={{
+            type: 'expression',
+            operator: 'AND',
+            clauses: [
+              { ...condition, feature_property_id: 1, operator: 'Equals', value: 'Moose' },
+              { ...condition, feature_property_id: 2, operator: 'Exists' }
+            ]
+          }}
+          onChange={onChange}
+        />
+      );
+      await waitFor(() => expect(screen.getAllByRole('combobox', { name: 'Property' })[1]).toHaveValue('Elevation'));
+
+      // Step 2: Remove one condition, and fail the lookup that follows
+      searchPropertiesMock.mockRejectedValue(new Error('Network down'));
+      fireEvent.click(screen.getAllByRole('button', { name: 'Remove filter' })[0]);
+      await waitFor(() =>
+        expect(setSnackbarMock).toHaveBeenCalledWith({
+          open: true,
+          snackbarMessage: 'Failed to load properties: Network down'
+        })
+      );
+
+      // Step 3: Change the other to greater than 5, and assert the value sent is a number
+      await selectOption(screen.getByRole('combobox', { name: 'Operator' }), 'is greater than');
+      fireEvent.change(screen.getByLabelText('Value'), { target: { value: '5' } });
+      await waitFor(() =>
+        expect(onChange.mock.lastCall?.[0].clauses[0]).toMatchObject({ operator: 'GreaterThan', value: 5 })
+      );
+    });
+
+    it('shows a condition whose property cannot be found, and keeps it', async () => {
+      // Verifies: an admin sees a condition that is still stored, instead of deleting one that never loads
+
+      // Step 1: Open a stored condition on a property the search does not return
+      let resolveSearch: (response: SearchPropertyResponse) => void = () => undefined;
+      searchPropertiesMock.mockReturnValue(new Promise((resolve) => (resolveSearch = resolve)));
+      const onChange = vi.fn();
+      const expression = storedExpression({ feature_property_id: 99, operator: 'Contains', value: 'nest' });
+      render(<BaseExpressionBuilder value={expression} onChange={onChange} />);
+
+      // Step 2: Assert it is shown as loading only until the search answers
+      expect(screen.queryByText(/can't be edited here/)).toBeNull();
+      await act(async () => resolveSearch(emptySearchPropertyResponse));
+      await waitFor(() => expect(screen.getByText(/can't be edited here/)).toBeVisible());
+
+      // Step 3: Assert its operator and value are shown, locked, and the condition is unchanged
+      expect(screen.getByPlaceholderText('Property #99')).toBeDisabled();
+      expect(screen.getByRole('combobox', { name: 'Operator' })).toHaveValue('contains');
+      expect(screen.getByLabelText('Value')).toHaveValue('nest');
+      expect(screen.getByLabelText('Value')).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Remove filter' })).toBeEnabled();
+      expect(onChange.mock.lastCall?.[0]).toEqual(expression);
+    });
+
+    it('finds the property of a stored condition while another row is searched by keyword', async () => {
+      // Verifies: a condition that is fine is never shown as one that can't be edited
+
+      // Step 1: Load the properties a stored condition uses, with a default search that answers late
+      let resolveDefault: (response: SearchPropertyResponse) => void = () => undefined;
+      searchPropertiesMock.mockImplementation(({ keyword }: { keyword?: string }) =>
+        keyword ? Promise.resolve(emptySearchPropertyResponse) : new Promise((resolve) => (resolveDefault = resolve))
+      );
+      const usedKeys = new Set(['2:']);
+      const { result } = renderHook(() => useExpressionBuilderProperties(undefined, usedKeys));
+
+      // Step 2: Search by keyword first, and assert the stored condition still counts as loading
+      act(() => result.current.refreshPropertyOptions('nothing'));
+      await waitFor(() =>
+        expect(searchPropertiesMock).toHaveBeenCalledWith({ keyword: 'nothing' }, expect.anything(), expectSignal)
+      );
+      await flushAsyncUpdates();
+      expect(result.current.isLoadingStoredProperties).toBe(true);
+
+      // Step 3: Let the default search answer, and assert the property is found although the options lack it
+      await act(async () => resolveDefault(defaultSearchPropertyResponse));
+      await waitFor(() => expect(result.current.isLoadingStoredProperties).toBe(false));
+      expect(result.current.propertyOptions).toEqual([]);
+      expect(result.current.selectedProperties).toMatchObject([{ feature_property_id: 2, label: 'Elevation' }]);
+    });
+
+    it('finds the property of a stored condition when only the recommendations hold it', async () => {
+      // Verifies: a condition that is fine is never shown as one that can't be edited
+
+      // Step 1: Recommend the property a stored condition uses, and leave it out of the default search
+      searchPropertiesMock.mockImplementation(({ keyword }: { keyword?: string }) =>
+        Promise.resolve(keyword ? defaultSearchPropertyResponse : emptySearchPropertyResponse)
+      );
+      const usedKeys = new Set(['2:']);
+
+      // Step 2: Load the properties, and assert the condition's one is found
+      const { result } = renderHook(() => useExpressionBuilderProperties('elevation', usedKeys));
+      await waitFor(() =>
+        expect(result.current.selectedProperties).toMatchObject([{ feature_property_id: 2, label: 'Elevation' }])
+      );
+    });
+
+    it('keeps a picked property after the options move on to another search', async () => {
+      // Verifies: a condition that is fine is never shown as one that can't be edited
+
+      // Step 1: Pick a property that only a keyword search returns
+      searchPropertiesMock.mockImplementation(({ keyword }: { keyword?: string }) =>
+        Promise.resolve(keyword === 'elevation' ? defaultSearchPropertyResponse : emptySearchPropertyResponse)
+      );
+      const { result, rerender } = renderHook(({ usedKeys }) => useExpressionBuilderProperties(undefined, usedKeys), {
+        initialProps: { usedKeys: new Set<string>() }
+      });
+      act(() => result.current.refreshPropertyOptions('elevation'));
+      await waitFor(() => expect(result.current.propertyOptions).toHaveLength(2));
+      act(() => result.current.handlePropertySelected(result.current.propertyOptions[1]));
+      rerender({ usedKeys: new Set(['2:']) });
+
+      // Step 2: Search for something else, and assert the condition still has its property
+      act(() => result.current.refreshPropertyOptions('nothing'));
+      await waitFor(() => expect(result.current.propertyOptions).toEqual([]));
+      expect(result.current.selectedProperties).toMatchObject([{ feature_property_id: 2, label: 'Elevation' }]);
+    });
+
+    it('counts a condition as loading while a changed set of properties is looked up', async () => {
+      // Verifies: a condition is not shown as one that can't be edited before its property has been looked for
+
+      // Step 1: Load one property, then hold back the lookup that follows
+      let resolveNext: (response: SearchPropertyResponse) => void = () => undefined;
+      searchPropertiesMock
+        .mockResolvedValueOnce(emptySearchPropertyResponse)
+        .mockReturnValueOnce(new Promise((resolve) => (resolveNext = resolve)));
+      const { result, rerender } = renderHook(({ usedKeys }) => useExpressionBuilderProperties(undefined, usedKeys), {
+        initialProps: { usedKeys: new Set(['1:']) }
+      });
+      await waitFor(() => expect(result.current.isLoadingStoredProperties).toBe(false));
+
+      // Step 2: Use another property, and assert it counts as loading until the lookup answers
+      rerender({ usedKeys: new Set(['1:', '2:']) });
+      expect(result.current.isLoadingStoredProperties).toBe(true);
+      await act(async () => resolveNext(defaultSearchPropertyResponse));
+      await waitFor(() => expect(result.current.isLoadingStoredProperties).toBe(false));
+      expect(result.current.selectedProperties).toHaveLength(2);
+    });
+
+    it('reports a failed lookup of stored conditions while another row is searched by keyword', async () => {
+      // Verifies: an admin is told why conditions can't be edited, whatever the property picker is showing
+
+      // Step 1: Search by keyword in one row, with a default search that fails late
+      let rejectDefault: (error: Error) => void = () => undefined;
+      searchPropertiesMock.mockImplementation(({ keyword }: { keyword?: string }) =>
+        keyword ? Promise.resolve(defaultSearchPropertyResponse) : new Promise((_, reject) => (rejectDefault = reject))
+      );
+      const usedKeys = new Set(['99:']);
+      const { result } = renderHook(() => useExpressionBuilderProperties(undefined, usedKeys));
+      act(() => result.current.refreshPropertyOptions('elevation'));
+      await waitFor(() => expect(result.current.propertyOptions).toHaveLength(2));
+
+      // Step 2: Fail the default search, and assert the failure is shown
+      await act(async () => rejectDefault(new Error('Network down')));
+      await waitFor(() =>
+        expect(setSnackbarMock).toHaveBeenCalledWith({
+          open: true,
+          snackbarMessage: 'Failed to load properties: Network down'
+        })
+      );
+    });
+
+    it('does not repeat an earlier search failure after a later search succeeds', async () => {
+      // Verifies: a message is shown for the search that failed, once
+
+      // Step 1: Fail the default search and one keyword search
+      searchPropertiesMock.mockImplementation(({ keyword }: { keyword?: string }) =>
+        keyword === 'works'
+          ? Promise.resolve(emptySearchPropertyResponse)
+          : Promise.reject(new Error(keyword ?? 'first'))
+      );
+      const usedKeys = new Set(['2:']);
+      const { result } = renderHook(() => useExpressionBuilderProperties(undefined, usedKeys));
+      const expectMessage = (message: string) =>
+        waitFor(() =>
+          expect(setSnackbarMock).toHaveBeenLastCalledWith({
+            open: true,
+            snackbarMessage: `Failed to load properties: ${message}`
+          })
+        );
+      await expectMessage('first');
+      act(() => result.current.refreshPropertyOptions('fails'));
+      await expectMessage('fails');
+      setSnackbarMock.mockClear();
+
+      // Step 2: Search for something that succeeds, and assert no message is shown again
+      act(() => result.current.refreshPropertyOptions('works'));
+      await waitFor(() =>
+        expect(searchPropertiesMock).toHaveBeenCalledWith({ keyword: 'works' }, expect.anything(), expectSignal)
+      );
+      await flushAsyncUpdates();
+      expect(setSnackbarMock).not.toHaveBeenCalled();
+    });
+
+    it('shows a true or false value and a date readably when the property cannot be found', async () => {
+      // Verifies: an admin can tell what a locked condition does
+
+      // Step 1: Open a true or false condition and a date condition on properties the search does not return
+      searchPropertiesMock.mockResolvedValue(emptySearchPropertyResponse);
+      const condition = { type: 'predicate' as const, blueprint_feature_type_property_id: null };
+      render(
+        <BaseExpressionBuilder
+          value={{
+            type: 'expression',
+            operator: 'AND',
+            clauses: [
+              { ...condition, feature_property_id: 98, operator: 'Equals', value: false },
+              { ...condition, feature_property_id: 99, operator: 'After', value: '2024-01-02' }
+            ]
+          }}
+          onChange={vi.fn()}
+        />
+      );
+      await waitFor(() => expect(screen.getAllByText(/can't be edited here/)).toHaveLength(2));
+
+      // Step 2: Assert each value is shown as it would be when editing
+      expect(screen.getByDisplayValue(/^false$/i)).toBeDisabled();
+      expect(screen.getByDisplayValue('2024-01-02')).toBeDisabled();
+    });
+
+    it('sends an edited shape as GeoJSON, and refuses a half-typed one', async () => {
+      // Verifies: a stored contains condition on a shape is edited as a shape, not as text
+
+      // Step 1: Open a stored contains condition, and wait for its property
+      const onChange = vi.fn();
+      const onValidationChange = vi.fn();
+      const expression = storedExpression({ feature_property_id: 3, operator: 'Contains', value: storedPoint });
+      render(<BaseExpressionBuilder value={expression} onChange={onChange} onValidationChange={onValidationChange} />);
+      await waitFor(() => expect(screen.getByRole('combobox', { name: 'Property' })).toHaveValue('Geometry'));
+
+      // Step 2: Type part of a shape, and assert it is refused
+      fireEvent.change(screen.getByLabelText('Value'), { target: { value: '{"type":"Point",' } });
+      await waitFor(() => expect(onValidationChange).toHaveBeenLastCalledWith(expect.any(String)));
+
+      // Step 3: Finish it, and assert it is sent as an object
+      const movedPoint = { type: 'Point', coordinates: [-124, 50] };
+      fireEvent.change(screen.getByLabelText('Value'), { target: { value: JSON.stringify(movedPoint) } });
+      await waitFor(() => expect(onChange.mock.lastCall?.[0].clauses[0].value).toEqual(movedPoint));
+      expect(onValidationChange).toHaveBeenLastCalledWith(null);
+    });
+  });
+
   it('keeps complete filters editable with dropdown controls', async () => {
     render(<ExpressionBuilder onApply={vi.fn()} />);
 

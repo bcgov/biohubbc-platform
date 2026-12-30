@@ -21,6 +21,8 @@ import { useRecommendedFilters } from './useRecommendedFilters';
 
 interface UseExpressionBuilderPropertiesResult {
   propertyOptions: ExpressionBuilderProperty[];
+  /** True until the search for the properties the draft uses has answered, whatever keyword is being searched. */
+  isLoadingStoredProperties: boolean;
   selectedProperties: ExpressionBuilderProperty[];
   knownProperties: ExpressionBuilderProperty[];
   suggestedProperties: ExpressionBuilderProperty[];
@@ -36,10 +38,16 @@ interface UseExpressionBuilderPropertiesResult {
  *
  * The builder needs property definitions from several places: the current
  * property autocomplete results, properties already selected into the draft
- * expression, and recommended properties returned for the debounced top-level
- * search text. This hook merges those sources into `knownProperties` so child
- * controls can keep rendering labels/operators for predicates even after the
- * autocomplete list changes.
+ * expression, properties the draft's stored conditions use, and recommended
+ * properties returned for the debounced top-level search text. This hook merges
+ * those sources into `knownProperties` so child controls can keep rendering
+ * labels/operators for predicates even after the autocomplete list changes.
+ *
+ * A stored condition holds only its property's id, so the hook looks up those
+ * definitions itself, apart from the picker's keyword search: a keyword typed
+ * in one row cannot leave another row without its property. Until that lookup
+ * answers, `isLoadingStoredProperties` is true; a property still missing after
+ * it could not be found.
  *
  * The hook also owns property-option loading for picker inputs, the recommended
  * filters for the builder popper, and the cached `taxon_id` lookup used when a
@@ -63,17 +71,19 @@ export const useExpressionBuilderProperties = (
   const [selectedPropertiesByKey, setSelectedPropertiesByKey] = useState<Map<string, ExpressionBuilderProperty>>(
     () => new Map()
   );
+  // Properties found by a lookup or a recommendation, kept so that a later one that fails or leaves them out cannot take
+  // away the type of a condition already on screen.
+  const [foundPropertiesByKey, setFoundPropertiesByKey] = useState<Map<string, ExpressionBuilderProperty>>(
+    () => new Map()
+  );
   // The trimmed keyword the property pickers show options for; empty loads the default options.
   const [propertyKeyword, setPropertyKeyword] = useState('');
   const { recommended } = useRecommendedFilters(recommendedSearchTerm?.trim() ?? '', enabled);
 
-  // With no keyword, the options are paged until they include every property the draft uses whose definition is
-  // not already held from a selection or a recommendation. The options themselves are not counted: they are what
-  // this search produces.
+  // The properties the draft uses whose definition is not already held from a selection or a recommendation. The search
+  // without a keyword is paged until it includes them. The options themselves are not counted: they are what this search
+  // produces.
   const hydratedPropertyKeys = useMemo(() => {
-    if (propertyKeyword) {
-      return [];
-    }
     const heldPropertyKeys = new Set([
       ...selectedPropertiesByKey.keys(),
       ...recommended.properties.map(getExpressionBuilderPropertyKeyFromProperty)
@@ -81,17 +91,17 @@ export const useExpressionBuilderProperties = (
     return Array.from(usedPropertyKeys)
       .filter((key) => !heldPropertyKeys.has(key))
       .sort((a, b) => a.localeCompare(b));
-  }, [propertyKeyword, recommended.properties, selectedPropertiesByKey, usedPropertyKeys]);
+  }, [recommended.properties, selectedPropertiesByKey, usedPropertyKeys]);
 
-  const propertyOptionsQuery = useQuery({
-    queryKey: searchQueryKeys.propertyOptions(propertyKeyword, hydratedPropertyKeys),
-    queryFn: async ({ signal }) => {
+  const getPropertyOptionsQuery = (keyword: string, requiredPropertyKeys: string[]) => ({
+    queryKey: searchQueryKeys.propertyOptions(keyword, requiredPropertyKeys),
+    queryFn: async ({ signal }: { signal: AbortSignal }) => {
       const collectedPropertiesByKey = new Map<string, ExpressionBuilderProperty>();
 
       // Pages are read one after another because whether the next is needed depends on what this one held.
       const collectFromPage = async (page: number): Promise<void> => {
         const response = await api.search.searchProperties(
-          propertyKeyword ? { keyword: propertyKeyword } : {},
+          keyword ? { keyword } : {},
           { page, limit: EXPRESSION_BUILDER_PROPERTY_SEARCH_LIMIT },
           { signal }
         );
@@ -105,7 +115,7 @@ export const useExpressionBuilderProperties = (
 
         const nextPage = page + 1;
         if (
-          hydratedPropertyKeys.some((key) => !collectedPropertiesByKey.has(key)) &&
+          requiredPropertyKeys.some((key) => !collectedPropertiesByKey.has(key)) &&
           nextPage <= response.pagination.last_page &&
           nextPage <= EXPRESSION_BUILDER_PROPERTY_HYDRATION_MAX_PAGES
         ) {
@@ -120,7 +130,22 @@ export const useExpressionBuilderProperties = (
     enabled,
     placeholderData: keepPreviousData
   });
+
+  // The draft's own properties are found apart from the picker's options, so a keyword typed in one row cannot leave
+  // another row without its property. With no keyword both are the same query, and one request serves them.
+  const storedPropertiesQuery = useQuery(getPropertyOptionsQuery('', hydratedPropertyKeys));
+  const propertyOptionsQuery = useQuery(
+    getPropertyOptionsQuery(propertyKeyword, propertyKeyword ? [] : hydratedPropertyKeys)
+  );
+  const isLoadingStoredProperties = storedPropertiesQuery.isPending || storedPropertiesQuery.isPlaceholderData;
   const propertyOptions = useMemo(() => propertyOptionsQuery.data ?? [], [propertyOptionsQuery.data]);
+
+  const { error: storedPropertiesError } = storedPropertiesQuery;
+  useEffect(() => {
+    if (storedPropertiesError) {
+      setSnackbar({ open: true, snackbarMessage: `Failed to load properties: ${storedPropertiesError.message}` });
+    }
+  }, [setSnackbar, storedPropertiesError]);
 
   const { error: propertyOptionsError } = propertyOptionsQuery;
   useEffect(() => {
@@ -166,7 +191,36 @@ export const useExpressionBuilderProperties = (
     });
   }, []);
 
-  const selectedProperties = useMemo(() => Array.from(selectedPropertiesByKey.values()), [selectedPropertiesByKey]);
+  const foundProperties = useMemo(
+    () => [...recommended.properties, ...(storedPropertiesQuery.data ?? [])],
+    [recommended.properties, storedPropertiesQuery.data]
+  );
+  useEffect(() => {
+    if (foundProperties.length) {
+      setFoundPropertiesByKey(
+        (current) =>
+          new Map([
+            ...current,
+            ...foundProperties.map(
+              (property) => [getExpressionBuilderPropertyKeyFromProperty(property), property] as const
+            )
+          ])
+      );
+    }
+  }, [foundProperties]);
+
+  const selectedProperties = useMemo(
+    () =>
+      Array.from(
+        new Map([
+          ...[...foundPropertiesByKey.values(), ...foundProperties]
+            .map((property) => [getExpressionBuilderPropertyKeyFromProperty(property), property] as const)
+            .filter(([key]) => usedPropertyKeys.has(key)),
+          ...selectedPropertiesByKey
+        ]).values()
+      ),
+    [foundProperties, foundPropertiesByKey, selectedPropertiesByKey, usedPropertyKeys]
+  );
   const knownProperties = useMemo(
     () =>
       Array.from(
@@ -282,6 +336,7 @@ export const useExpressionBuilderProperties = (
 
   return {
     propertyOptions,
+    isLoadingStoredProperties,
     selectedProperties,
     knownProperties,
     suggestedProperties,

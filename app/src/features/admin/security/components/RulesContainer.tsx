@@ -6,6 +6,7 @@ import Stack from '@mui/material/Stack';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
 import { GridColDef } from '@mui/x-data-grid';
+import { skipToken, useQuery } from '@tanstack/react-query';
 import { ServerPaginatedDataGrid } from 'components/data-grid/ServerPaginatedDataGrid';
 import { PageSection } from 'components/section/PageSection';
 import { CustomMenuIconButton } from 'components/toolbar/ActionToolbars';
@@ -13,9 +14,10 @@ import { ISnackbarProps } from 'contexts/dialogContext';
 import { APIError } from 'hooks/api/useAxios';
 import { useApi } from 'hooks/useApi';
 import { useDialogContext } from 'hooks/useContext';
-import { ISecurityRuleWithFeatureCount } from 'interfaces/useSecurityApi.interface';
+import { ISecurityRuleDetail, ISecurityRuleWithFeatureCount } from 'interfaces/useSecurityApi.interface';
 import { IServerPaginationProps } from 'types/pagination';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { securityQueryKeys } from 'utils/query-keys/security-query-keys';
 import { IAddRuleFormValues } from './AddRuleForm';
 import { AddRuleFormInitialValues, RuleDialog } from './RuleDialog';
 
@@ -38,7 +40,7 @@ export interface IRulesContainerProps extends IServerPaginationProps {
  * Provides functionality to:
  * - View rules in a searchable, paginated table
  * - Create new rules via RuleDialog (EditDialog + Formik)
- * - Edit existing rules via RuleDialog
+ * - Edit existing rules via RuleDialog, loading the rule with its expression first
  * - Delete rules with confirmation
  *
  * @param {IRulesContainerProps} props
@@ -67,9 +69,19 @@ export const RulesContainer = (props: IRulesContainerProps) => {
   };
 
   const [openAddRuleDialog, setOpenAddRuleDialog] = useState(false);
-  const [openEditRuleDialog, setOpenEditRuleDialog] = useState(false);
-  const [editingRule, setEditingRule] = useState<ISecurityRuleWithFeatureCount | null>(null);
+  const [editingRuleId, setEditingRuleId] = useState<number | undefined>();
   const [isLoading, setIsLoading] = useState(false);
+
+  // The edit dialog opens once this has loaded, because the expression builder reads its value only when it mounts. The
+  // rule is loaded again each time the dialog opens, and never while it is open, even when the page refreshes its
+  // queries, so the expression shown and the revision sent on save always belong together.
+  const editingRuleQuery = useQuery({
+    queryKey: securityQueryKeys.rule(editingRuleId ?? 0),
+    queryFn: editingRuleId ? ({ signal }) => biohubApi.security.getSecurityRule(editingRuleId, { signal }) : skipToken,
+    gcTime: 0,
+    staleTime: 'static'
+  });
+  const editingRule = editingRuleQuery.data;
 
   const showSnackBar = (textDialogProps?: Partial<ISnackbarProps>) => {
     dialogContext.setSnackbar({ ...textDialogProps, open: true });
@@ -98,12 +110,22 @@ export const RulesContainer = (props: IRulesContainerProps) => {
     [setErrorDialog]
   );
 
+  const { error: editingRuleError } = editingRuleQuery;
+  useEffect(() => {
+    if (editingRuleError) {
+      showApiErrorDialog('Failed to Load Rule', 'An error occurred while loading the rule.', editingRuleError);
+      // Forget the rule, so choosing Edit on it again loads it again.
+      setEditingRuleId(undefined);
+    }
+  }, [editingRuleError, showApiErrorDialog]);
+
   /**
    * Open confirmation dialog to delete a security rule.
    *
    * @param {ISecurityRuleWithFeatureCount} rule
    */
   const handleDeleteRuleClick = (rule: ISecurityRuleWithFeatureCount) => {
+    setEditingRuleId(undefined);
     dialogContext.setYesNoDialog({
       dialogTitle: 'Delete rule?',
       dialogContent: (
@@ -141,13 +163,11 @@ export const RulesContainer = (props: IRulesContainerProps) => {
   };
 
   /**
-   * Open the edit dialog for a security rule.
-   *
-   * @param {ISecurityRuleWithFeatureCount} rule
+   * Open the add dialog, dropping any rule still loading for the edit dialog.
    */
-  const handleEditRuleClick = (rule: ISecurityRuleWithFeatureCount) => {
-    setEditingRule(rule);
-    setOpenEditRuleDialog(true);
+  const handleAddRuleClick = () => {
+    setEditingRuleId(undefined);
+    setOpenAddRuleDialog(true);
   };
 
   /**
@@ -168,7 +188,8 @@ export const RulesContainer = (props: IRulesContainerProps) => {
         name: values.name,
         description: values.description,
         security_category_id: values.security_category_id,
-        is_active: values.is_active
+        is_active: values.is_active,
+        expression: values.expression
       });
 
       setOpenAddRuleDialog(false);
@@ -199,11 +220,12 @@ export const RulesContainer = (props: IRulesContainerProps) => {
         name: values.name,
         description: values.description,
         security_category_id: values.security_category_id,
-        is_active: values.is_active
+        is_active: values.is_active,
+        expression: values.expression,
+        revision_count: editingRule.revision_count
       });
 
-      setOpenEditRuleDialog(false);
-      setEditingRule(null);
+      setEditingRuleId(undefined);
       refresh();
       showSnackBar({ snackbarMessage: 'Updated rule' });
     } catch (error) {
@@ -216,20 +238,16 @@ export const RulesContainer = (props: IRulesContainerProps) => {
   /**
    * Get initial form values for the edit dialog.
    *
+   * @param {ISecurityRuleDetail} rule
    * @returns {IAddRuleFormValues}
    */
-  const getEditRuleInitialValues = (): IAddRuleFormValues => {
-    if (!editingRule) {
-      return AddRuleFormInitialValues;
-    }
-
-    return {
-      name: editingRule.name,
-      description: editingRule.description || '',
-      security_category_id: editingRule.security_category_id,
-      is_active: editingRule.is_active
-    };
-  };
+  const getEditRuleInitialValues = (rule: ISecurityRuleDetail): IAddRuleFormValues => ({
+    name: rule.name,
+    description: rule.description || '',
+    security_category_id: rule.security_category_id,
+    is_active: rule.is_active,
+    expression: rule.expression
+  });
 
   const allColumns: GridColDef<ISecurityRuleWithFeatureCount>[] = [
     {
@@ -287,7 +305,7 @@ export const RulesContainer = (props: IRulesContainerProps) => {
             {
               menuIcon: <Icon path={mdiPencilOutline} size={0.875} />,
               menuLabel: 'Edit rule',
-              menuOnClick: () => handleEditRuleClick(params.row)
+              menuOnClick: () => setEditingRuleId(params.row.security_rule_id)
             },
             {
               menuIcon: <Icon path={mdiTrashCanOutline} size={0.875} />,
@@ -314,7 +332,7 @@ export const RulesContainer = (props: IRulesContainerProps) => {
             </Typography>
           </>
         }
-        onAdd={() => setOpenAddRuleDialog(true)}
+        onAdd={handleAddRuleClick}
         headerContent={
           <Stack gap={1} direction="row" alignItems="center">
             <TextField
@@ -360,19 +378,18 @@ export const RulesContainer = (props: IRulesContainerProps) => {
         onSave={handleAddRuleSave}
       />
 
-      <RuleDialog
-        open={openEditRuleDialog}
-        isLoading={isLoading}
-        dialogTitle="Edit Rule"
-        dialogSaveButtonLabel="Save"
-        initialValues={getEditRuleInitialValues()}
-        onLoadError={showApiErrorDialog}
-        onCancel={() => {
-          setOpenEditRuleDialog(false);
-          setEditingRule(null);
-        }}
-        onSave={handleEditRuleSave}
-      />
+      {editingRule && (
+        <RuleDialog
+          open
+          isLoading={isLoading}
+          dialogTitle="Edit Rule"
+          dialogSaveButtonLabel="Save"
+          initialValues={getEditRuleInitialValues(editingRule)}
+          onLoadError={showApiErrorDialog}
+          onCancel={() => setEditingRuleId(undefined)}
+          onSave={handleEditRuleSave}
+        />
+      )}
     </>
   );
 };

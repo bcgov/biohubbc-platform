@@ -183,7 +183,7 @@ export class PredicateRepository extends BaseRepository {
         jsonb_build_object(
           'operator', pg.operator::text
         ) || CASE
-          WHEN pg.operator::text <> 'Exists' THEN jsonb_build_object('value', ST_AsGeoJSON(pg.value)::jsonb)
+          WHEN pg.operator::text <> 'Exists' THEN jsonb_build_object('value', ST_AsGeoJSON(pg.value, 30)::jsonb)
           ELSE '{}'::jsonb
         END
       WHEN pc.predicate_id IS NOT NULL THEN
@@ -213,6 +213,8 @@ export class PredicateRepository extends BaseRepository {
    * This keeps payload-count logic computed once and avoids sparse-row mapper
    * branches in TypeScript.
    * Taxon values are projected back to ITIS TSNs, matching public write inputs.
+   * Geometry keeps 30 decimals, enough to return every coordinate exactly. The default of 9 rounds, and a rule on a
+   * rounded point no longer intersects a feature at that point.
    * The taxon join stays optional because `Exists` has no taxon reference.
    *
    * @param {string[]} predicateIds - Predicate identifiers to fetch.

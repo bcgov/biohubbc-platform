@@ -2,7 +2,7 @@ import chai, { expect } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import { getMockDBConnection } from '../__mocks__/db';
-import { ApiConflictError, ApiNotFoundError } from '../errors/api-error';
+import { ApiConflictError, ApiNotFoundError, ApiValidationError } from '../errors/api-error';
 import { TagRule, TagRuleRequest } from '../models/tag-rule';
 import { TagRuleRepository } from '../repositories/tag-rule-repository';
 import { ExpressionTreeService } from './expression-tree-service';
@@ -98,6 +98,31 @@ describe('TagRuleService', () => {
       expect(updateStub).to.not.have.been.called;
       expect(enabledStub).to.not.have.been.called;
       expect(deleteStub).to.not.have.been.called;
+    });
+  });
+
+  describe('updateTagRule', () => {
+    it('renames a rule without checking its unchanged expression again', async () => {
+      // Verifies: a tag rule stays editable after its expression stops being valid
+
+      // Step 1: Stub a rule whose expression would be refused if it were written
+      sinon.stub(TagRuleRepository.prototype, 'getTagRuleById').resolves(tagRule);
+      sinon.stub(TagRuleRepository.prototype, 'findTagRuleByName').resolves(undefined);
+      const writeStub = sinon
+        .stub(ExpressionTreeService.prototype, 'writeExpressionTree')
+        .rejects(new ApiValidationError('Refused'));
+      const updateStub = sinon.stub(TagRuleRepository.prototype, 'updateTagRule').resolves();
+
+      // Step 2: Rename it, sending its expression back as it was read
+      await service.updateTagRule(tagId, tagRuleId, { ...request, name: 'Bats' });
+
+      // Step 3: Assert the rule kept its stored expression
+      expect(writeStub).not.to.have.been.called;
+      expect(updateStub).to.have.been.calledOnceWith(tagId, tagRuleId, {
+        name: 'Bats',
+        description: null,
+        expression_id: 'expr'
+      });
     });
   });
 

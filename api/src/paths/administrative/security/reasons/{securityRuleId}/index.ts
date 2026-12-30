@@ -8,6 +8,7 @@ import { SecurityReasonSchema, UpdateSecurityReasonRequestSchema } from '../../.
 import { authorizeRequestHandler } from '../../../../../request-handlers/security/authorization';
 import { SecurityRuleService } from '../../../../../services/security-rule-service';
 import { getLogger } from '../../../../../utils/logger';
+import { validateNullableExpressionTree } from '../../../../../utils/search-feature-validation';
 
 const defaultLog = getLogger('paths/administrative/security/reasons/{securityRuleId}');
 
@@ -114,13 +115,21 @@ export function updateSecurityReason(): RequestHandler {
   return async (req, res) => {
     const connection = getDBConnection(req.keycloak_token);
     const securityRuleId = Number(req.params.securityRuleId);
-    const payload = req.body as UpdateSecurityRule;
+    const { name, description, security_category_id, is_active, revision_count } = req.body as UpdateSecurityRule;
 
     try {
       await connection.open();
 
+      const expression = validateNullableExpressionTree(req.body.expression);
       const securityRuleService = new SecurityRuleService(connection);
-      const result = await securityRuleService.updateSecurityRule(securityRuleId, payload);
+      const result = await securityRuleService.updateSecurityRule(securityRuleId, {
+        name,
+        description,
+        security_category_id,
+        is_active,
+        expression,
+        revision_count
+      });
 
       await connection.commit();
 

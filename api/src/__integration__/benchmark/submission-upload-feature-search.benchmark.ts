@@ -149,7 +149,8 @@ async function createScreeningRules(connection: IDBConnection, fixture: Benchmar
       name: `Benchmark ${randomUUID()}`,
       description: 'Benchmark rule',
       security_category_id: category.rows[0].security_category_id,
-      is_active: true
+      is_active: true,
+      expression_id: null
     });
     const { expression_id } = await new ExpressionTreeService(connection).writeExpressionTree(expression);
     await connection.sql(SQL`

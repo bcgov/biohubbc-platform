@@ -2,9 +2,10 @@ import { expect } from 'chai';
 import { describe } from 'mocha';
 import sinon from 'sinon';
 import { getMockDBConnection } from '../__mocks__/db';
-import { ApiGeneralError } from '../errors/api-error';
+import { ApiGeneralError, ApiValidationError } from '../errors/api-error';
 import { Expression, ResolvedExpressionAnchor } from '../models/expression';
 import { ExpressionClause } from '../models/expression-clause';
+import { InternalTypedPredicate } from '../models/expression-predicate';
 import { ExpressionTree, ExpressionTreeClause, ExpressionTreePredicate } from '../models/expression-tree';
 import {
   NormalizedExpressionTree,
@@ -326,7 +327,10 @@ describe('ExpressionTreeService', () => {
       });
     });
 
-    it('normalizes ILike values for case-insensitive dedupe', async () => {
+    it('keeps ILike conditions apart when their text differs only by case', async () => {
+      // Verifies: a rule is never given another rule's text, because JavaScript and PostgreSQL fold some letters differently
+
+      // Step 1: Stub storage with nothing to reuse
       const service = new ExpressionTreeService(getMockDBConnection());
 
       const insertPredicateStub = sinon
@@ -361,6 +365,7 @@ describe('ExpressionTreeService', () => {
       } as ResolvedExpressionAnchor);
       sinon.stub(ExpressionClauseRepository.prototype, 'insertExpressionClauses').resolves([] as ExpressionClause[]);
 
+      // Step 2: Write two conditions whose text differs only by case
       await service.writeExpressionTree({
         type: 'expression',
         operator: 'AND',
@@ -382,7 +387,8 @@ describe('ExpressionTreeService', () => {
         ]
       });
 
-      expect(insertPredicateStub.callCount).to.equal(1);
+      // Step 3: Assert each has its own stored condition
+      expect(insertPredicateStub.callCount).to.equal(2);
     });
 
     it('reuses repeated child expression subtrees by hash within the same write', async () => {
@@ -625,6 +631,229 @@ describe('ExpressionTreeService', () => {
 
       expect(original.expression_id).to.equal('expr-1');
       expect(changed.expression_id).to.equal('expr-2');
+    });
+  });
+
+  describe('writeExpressionTree with a value the database cannot evaluate', () => {
+    const openRing = [
+      [0, 0],
+      [0, 1],
+      [1, 1],
+      [1, 0]
+    ];
+    const closedRing = [...openRing, [0, 0]];
+
+    /**
+     * Write a one-predicate expression whose normalized predicate is given, without touching storage.
+     *
+     * @param {InternalTypedPredicate} internalPredicate Normalized predicate to write.
+     * @returns {Promise<{ expression_id: string }>} The stubbed write result.
+     */
+    const writePredicate = async (internalPredicate: InternalTypedPredicate) => {
+      const service = new ExpressionTreeService(getMockDBConnection());
+      const tree: ExpressionTree = {
+        type: 'expression',
+        operator: 'AND',
+        clauses: [
+          {
+            type: 'expression',
+            operator: 'OR',
+            clauses: [
+              {
+                type: 'predicate',
+                feature_property_id: 1,
+                blueprint_feature_type_property_id: null,
+                operator: internalPredicate.operator
+              }
+            ]
+          }
+        ]
+      };
+      (ExpressionTreeNormalizationService.prototype.normalize as sinon.SinonStub).resolves({
+        ...tree,
+        clauses: [
+          {
+            type: 'expression',
+            operator: 'OR',
+            clauses: [
+              {
+                type: 'predicate',
+                feature_property_id: 1,
+                blueprint_feature_type_property_id: null,
+                operator: internalPredicate.operator,
+                feature_property_type_id: 1,
+                feature_property_type_name: FEATURE_PROPERTY_TYPE.STRING,
+                internal_predicate: internalPredicate
+              }
+            ]
+          }
+        ]
+      });
+      sinon.stub(service, 'writeNormalizedExpressionTree').resolves({ expression_id: 'written' });
+      return service.writeExpressionTree(tree);
+    };
+
+    const refused: { description: string; predicate: InternalTypedPredicate }[] = [
+      {
+        description: 'a polygon with an unclosed ring',
+        predicate: { type: 'geometry', operator: 'Within', value: { type: 'Polygon', coordinates: [openRing] } }
+      },
+      {
+        description: 'a multipolygon with one unclosed ring',
+        predicate: {
+          type: 'geometry',
+          operator: 'Intersects',
+          value: { type: 'MultiPolygon', coordinates: [[closedRing], [closedRing, openRing]] }
+        }
+      },
+      {
+        description: 'a geometry collection holding an unclosed polygon',
+        predicate: {
+          type: 'geometry',
+          operator: 'Intersects',
+          value: { type: 'GeometryCollection', geometries: [{ type: 'Polygon', coordinates: [openRing] }] }
+        }
+      },
+      {
+        description: 'EndsWith text ending in a backslash',
+        predicate: { type: 'string', operator: 'EndsWith', value: 'nest\\' }
+      },
+      {
+        description: 'Contains text ending in a backslash',
+        predicate: { type: 'string', operator: 'Contains', value: 'nest\\' }
+      },
+      {
+        description: 'StartsWith text ending in a backslash',
+        predicate: { type: 'string', operator: 'StartsWith', value: 'nest\\' }
+      },
+      {
+        description: 'ILike text ending in a backslash',
+        predicate: { type: 'paragraph', operator: 'ILike', value: 'nest\\' }
+      },
+      {
+        description: 'a Like pattern ending in an unpaired backslash',
+        predicate: { type: 'paragraph', operator: 'Like', value: 'nest\\\\\\' }
+      },
+      {
+        description: 'Contains text with a single backslash inside it',
+        predicate: { type: 'string', operator: 'Contains', value: 'C:\\nest' }
+      }
+    ];
+
+    for (const { description, predicate } of refused) {
+      it(`refuses ${description}`, async () => {
+        // Verifies: a value that would fail or match the wrong text whenever it is evaluated is refused, not stored
+
+        // Step 1: Write the nested predicate and keep what is thrown
+        let thrown: unknown;
+        try {
+          await writePredicate(predicate);
+        } catch (error) {
+          thrown = error;
+        }
+
+        // Step 2: Assert the write was refused as invalid
+        expect(thrown).to.be.instanceOf(ApiValidationError);
+      });
+    }
+
+    const accepted: { description: string; predicate: InternalTypedPredicate }[] = [
+      {
+        description: 'a closed polygon',
+        predicate: { type: 'geometry', operator: 'Within', value: { type: 'Polygon', coordinates: [closedRing] } }
+      },
+      {
+        description: 'a ring whose ends differ only in height',
+        predicate: {
+          type: 'geometry',
+          operator: 'Within',
+          value: {
+            type: 'Polygon',
+            coordinates: [
+              [
+                [0, 0, 5],
+                [0, 1, 5],
+                [1, 1, 5],
+                [0, 0, 9]
+              ]
+            ]
+          }
+        }
+      },
+      { description: 'a geometry predicate with no value', predicate: { type: 'geometry', operator: 'Exists' } },
+      {
+        description: 'EndsWith text ending in an escaped backslash',
+        predicate: { type: 'string', operator: 'EndsWith', value: 'nest\\\\' }
+      },
+      {
+        description: 'Contains text whose backslashes are paired or escape a wildcard',
+        predicate: { type: 'string', operator: 'Contains', value: 'C:\\\\nest 5\\% a\\_b' }
+      },
+      {
+        description: 'Equals text ending in a backslash',
+        predicate: { type: 'string', operator: 'Equals', value: 'nest\\' }
+      }
+    ];
+
+    for (const { description, predicate } of accepted) {
+      it(`writes ${description}`, async () => {
+        // Verifies: the check refuses only what the database cannot evaluate
+
+        // Step 1: Write the nested predicate
+        const result = await writePredicate(predicate);
+
+        // Step 2: Assert it reached the write
+        expect(result).to.eql({ expression_id: 'written' });
+      });
+    }
+  });
+
+  describe('updateExpressionTree', () => {
+    const stored: ExpressionTree = {
+      type: 'expression',
+      operator: 'AND',
+      clauses: [
+        {
+          type: 'predicate',
+          feature_property_id: 1,
+          blueprint_feature_type_property_id: null,
+          operator: 'Contains',
+          value: 'nest\\'
+        }
+      ]
+    };
+
+    it('keeps an unchanged expression without checking it', async () => {
+      // Verifies: what holds an expression stays editable after the expression stops being valid
+
+      // Step 1: Stub a stored expression that would be refused if it were written
+      const service = new ExpressionTreeService(getMockDBConnection());
+      sinon.stub(service, 'readExpressionTree').resolves(stored);
+      const writeStub = sinon.stub(service, 'writeExpressionTree').rejects(new ApiValidationError('Refused'));
+
+      // Step 2: Send it back as it was read
+      const result = await service.updateExpressionTree('stored', JSON.parse(JSON.stringify(stored)));
+
+      // Step 3: Assert the stored expression was kept
+      expect(result).to.eql({ expression_id: 'stored' });
+      expect(writeStub).not.to.have.been.called;
+    });
+
+    it('writes a changed expression', async () => {
+      // Verifies: an edited expression goes through the save checks
+
+      // Step 1: Stub a stored expression
+      const service = new ExpressionTreeService(getMockDBConnection());
+      const changed: ExpressionTree = { ...stored, operator: 'OR' };
+      sinon.stub(service, 'readExpressionTree').resolves(stored);
+      const writeStub = sinon.stub(service, 'writeExpressionTree').resolves({ expression_id: 'written' });
+
+      // Step 2: Send a different one
+      const result = await service.updateExpressionTree('stored', changed);
+
+      // Step 3: Assert it was written
+      expect(result).to.eql({ expression_id: 'written' });
+      expect(writeStub).to.have.been.calledOnceWith(changed);
     });
   });
 

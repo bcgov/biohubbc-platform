@@ -3,7 +3,7 @@ import { describe } from 'mocha';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import { getMockDBConnection } from '../../__mocks__/db';
-import { ApiConflictError, ApiNotFoundError } from '../../errors/api-error';
+import { ApiConflictError, ApiNotFoundError, ApiValidationError } from '../../errors/api-error';
 import { ExpressionTree } from '../../models/expression-tree';
 import { CreatePolicy, Policy, PolicyListRecord, UpdatePolicy } from '../../models/policy';
 import { PolicyEffect, PolicyStatement } from '../../models/policy-statement';
@@ -1027,6 +1027,14 @@ describe('PolicyService', () => {
         status: 'requested',
         data_request_id: null
       });
+      sinon.stub(PolicyExpressionService.prototype, 'getPolicyExpressionById').resolves({
+        policy_expression_id: 'pe-current',
+        policy_id: 'policy-1',
+        expression_id: 'expr-current',
+        name: 'Expression',
+        description: null
+      });
+      sinon.stub(ExpressionTreeService.prototype, 'readExpressionTree').resolves({ ...expression, operator: 'OR' });
       sinon.stub(ExpressionTreeService.prototype, 'writeExpressionTree').resolves({ expression_id: 'expr-existing' });
       sinon.stub(PolicyExpressionService.prototype, 'getPolicyExpressionByPolicyAndExpressionId').resolves({
         policy_expression_id: 'pe-other',
@@ -1055,7 +1063,7 @@ describe('PolicyService', () => {
       expect(updatePolicyExpressionStub).to.not.have.been.called;
     });
 
-    it('allows updating metadata when the resolved expression id belongs to the same policy expression', async () => {
+    it('updates metadata without checking an unchanged expression again', async () => {
       const expression: ExpressionTree = {
         type: 'expression',
         operator: 'AND',
@@ -1084,7 +1092,10 @@ describe('PolicyService', () => {
         status: 'requested',
         data_request_id: null
       });
-      sinon.stub(ExpressionTreeService.prototype, 'writeExpressionTree').resolves({ expression_id: 'expr-existing' });
+      sinon.stub(PolicyExpressionService.prototype, 'getPolicyExpressionById').resolves(policyExpression);
+      const writeStub = sinon
+        .stub(ExpressionTreeService.prototype, 'writeExpressionTree')
+        .rejects(new ApiValidationError('Refused'));
       sinon.stub(ExpressionTreeService.prototype, 'readExpressionTree').resolves(expression);
       sinon.stub(PolicyExpressionService.prototype, 'getPolicyExpressionByPolicyAndExpressionId').resolves({
         ...policyExpression,
@@ -1105,6 +1116,7 @@ describe('PolicyService', () => {
         name: 'Renamed',
         description: null
       });
+      expect(writeStub).not.to.have.been.called;
       expect(result).to.eql({ ...policyExpression, expression });
     });
   });

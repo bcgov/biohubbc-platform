@@ -140,7 +140,8 @@ describe('Submission upload security screening (integration)', function () {
       name: `Screening test ${randomUUID()}`,
       description: 'Screening test rule',
       security_category_id: securityCategoryId,
-      is_active: isActive
+      is_active: isActive,
+      expression_id: null
     });
     if (expression) {
       const { expression_id } = await new ExpressionTreeService(connection).writeExpressionTree(expression);

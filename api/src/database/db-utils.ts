@@ -53,8 +53,8 @@ const parseError = (error: any) => {
 
   if (error.message === 'CONCURRENCY_EXCEPTION') {
     // error thrown by DB trigger based on revision_count
-    // will be thrown if two updates to the same record are made concurrently
-    throw new ApiExecuteSQLError('Failed to update stale data', [error]);
+    // will be thrown if an update sends a revision_count that another update has since raised
+    throw new ApiConflictError('This record has changed since it was loaded. Reload it and try again.', [error]);
   }
 
   if (LOCK_CONTENTION_ERROR_CODES.has(error.code)) {

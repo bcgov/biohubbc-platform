@@ -99,10 +99,10 @@ export class TagRuleService extends DBService {
    * @memberof TagRuleService
    */
   async updateTagRule(tagId: string, tagRuleId: string, tagRule: TagRuleRequest): Promise<TagRuleDetail> {
-    await this.tagRuleRepository.getTagRuleById(tagId, tagRuleId);
+    const current = await this.tagRuleRepository.getTagRuleById(tagId, tagRuleId);
     await this.assertTagRuleNameAvailable(tagRule.name, tagRuleId);
 
-    const payload = await this.getTagRulePayload(tagRule);
+    const payload = await this.getTagRulePayload(tagRule, current);
     await this.tagRuleRepository.updateTagRule(tagId, tagRuleId, payload);
 
     return this.getTagRule(tagId, tagRuleId);
@@ -150,11 +150,14 @@ export class TagRuleService extends DBService {
    *
    * @private
    * @param {TagRuleRequest} tagRule - Tag rule request.
+   * @param {TagRule} [current] - Rule being updated, whose expression is kept when the request does not change it.
    * @returns {Promise<TagRulePayload>} Columns to write.
    * @memberof TagRuleService
    */
-  private async getTagRulePayload(tagRule: TagRuleRequest): Promise<TagRulePayload> {
-    const expression = await this.expressionTreeService.writeExpressionTree(tagRule.expression);
+  private async getTagRulePayload(tagRule: TagRuleRequest, current?: TagRule): Promise<TagRulePayload> {
+    const expression = current
+      ? await this.expressionTreeService.updateExpressionTree(current.expression_id, tagRule.expression)
+      : await this.expressionTreeService.writeExpressionTree(tagRule.expression);
 
     return {
       name: tagRule.name,

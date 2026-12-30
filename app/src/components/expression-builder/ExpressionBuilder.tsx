@@ -107,6 +107,7 @@ export const ExpressionBuilder = ({
   const usedPropertyKeys = useMemo(() => getUsedExpressionBuilderPropertyKeys(rootNode), [rootNode]);
   const {
     propertyOptions,
+    isLoadingStoredProperties,
     selectedProperties,
     knownProperties,
     suggestedProperties,
@@ -201,10 +202,17 @@ export const ExpressionBuilder = ({
     []
   );
 
+  // A stored condition is opened before its property has loaded, with a type guessed from its operator and value, so an
+  // edit takes the type from the property once that is known.
+  const getPredicateType = useCallback(
+    (predicate: BuilderPredicateNode): ExpressionPropertyType =>
+      getPredicateProperty(predicate)?.predicate_type ?? predicate.predicate?.type ?? 'string',
+    [getPredicateProperty]
+  );
+
   const updatePredicateOperator = useCallback(
     (predicate: BuilderPredicateNode, operator: ExpressionPredicateOperator | null): BuilderPredicateNode => {
-      const property = getPredicateProperty(predicate);
-      const predicateType = property?.predicate_type ?? predicate.predicate?.type ?? 'string';
+      const predicateType = getPredicateType(predicate);
 
       if (!predicate.predicate) {
         return {
@@ -220,13 +228,13 @@ export const ExpressionBuilder = ({
       return {
         ...predicate,
         predicate: {
-          ...predicate.predicate,
+          type: predicateType,
           operator,
-          value: getValueForOperator(operator, predicate.predicate.type, predicate.predicate.value)
+          value: getValueForOperator(operator, predicateType, predicate.predicate.value)
         }
       };
     },
-    [getPredicateProperty, getValueForOperator]
+    [getPredicateType, getValueForOperator]
   );
 
   useEffect(() => {
@@ -514,30 +522,21 @@ export const ExpressionBuilder = ({
 
   // Value changes only update the selected predicate draft. Validation and
   // datetime conversion happen later during apply/serialization.
-  const handleValueChange = useCallback((predicateId: string, value: unknown) => {
-    setRootNode((current) =>
-      updatePredicateNode(current, predicateId, (predicate) => {
-        if (!predicate.predicate) {
-          return {
-            ...predicate,
-            predicate: {
-              type: 'string',
-              operator: 'Equals',
-              value
-            }
-          };
-        }
-
-        return {
+  const handleValueChange = useCallback(
+    (predicateId: string, value: unknown) => {
+      setRootNode((current) =>
+        updatePredicateNode(current, predicateId, (predicate) => ({
           ...predicate,
           predicate: {
-            ...predicate.predicate,
+            type: getPredicateType(predicate),
+            operator: predicate.predicate ? predicate.predicate.operator : 'Equals',
             value
           }
-        };
-      })
-    );
-  }, []);
+        }))
+      );
+    },
+    [getPredicateType]
+  );
 
   // Predicate drag-over clears group/root highlighting so the token itself can
   // show the active predicate drop state.
@@ -567,6 +566,7 @@ export const ExpressionBuilder = ({
             key={clause.ui_id}
             node={clause}
             properties={propertyOptions}
+            isLoadingProperties={isLoadingStoredProperties}
             selectedProperties={selectedProperties}
             onRemoveClause={handleRemoveClause}
             onPropertySearchInputChange={refreshPropertyOptions}
@@ -594,6 +594,7 @@ export const ExpressionBuilder = ({
           key={clause.ui_id}
           node={clause}
           properties={propertyOptions}
+          isLoadingProperties={isLoadingStoredProperties}
           selectedProperties={selectedProperties}
           onPropertySearchInputChange={refreshPropertyOptions}
           onPropertyChange={handlePropertyChange}
@@ -610,6 +611,7 @@ export const ExpressionBuilder = ({
     },
     [
       activeDropGroupId,
+      isLoadingStoredProperties,
       propertyOptions,
       selectedProperties,
       draggedGroupId,

@@ -7,7 +7,7 @@ import {
   ISecurityCategoriesResponse,
   ISecurityCategory,
   ISecurityCategoryDetails,
-  ISecurityRule,
+  ISecurityRuleDetail,
   ISecurityRulesResponse,
   ISecurityRulesSearchParams,
   IUpdateSecurityCategoryRequest,
@@ -158,12 +158,28 @@ const useSecurityApi = (axios: AxiosInstance) => {
   };
 
   /**
+   * Gets a security rule by ID, with its expression.
+   *
+   * @param {number} securityRuleId
+   * @param {Pick<AxiosRequestConfig, 'signal'>} [options] Request cancellation.
+   * @return {Promise<ISecurityRuleDetail>}
+   */
+  const getSecurityRule = async (
+    securityRuleId: number,
+    options?: Pick<AxiosRequestConfig, 'signal'>
+  ): Promise<ISecurityRuleDetail> => {
+    const { data } = await axios.get(`/api/administrative/security/reasons/${securityRuleId}`, options);
+
+    return data;
+  };
+
+  /**
    * Create a new security rule.
    *
    * @param {ICreateSecurityRuleRequest} body
-   * @return {Promise<ISecurityRule>}
+   * @return {Promise<ISecurityRuleDetail>}
    */
-  const createSecurityRule = async (body: ICreateSecurityRuleRequest): Promise<ISecurityRule> => {
+  const createSecurityRule = async (body: ICreateSecurityRuleRequest): Promise<ISecurityRuleDetail> => {
     const { data } = await axios.post('/api/administrative/security/reasons', body);
     return data;
   };
@@ -173,12 +189,12 @@ const useSecurityApi = (axios: AxiosInstance) => {
    *
    * @param {number} securityRuleId
    * @param {IUpdateSecurityRuleRequest} body
-   * @return {Promise<ISecurityRule>}
+   * @return {Promise<ISecurityRuleDetail>}
    */
   const updateSecurityRule = async (
     securityRuleId: number,
     body: IUpdateSecurityRuleRequest
-  ): Promise<ISecurityRule> => {
+  ): Promise<ISecurityRuleDetail> => {
     const { data } = await axios.put(`/api/administrative/security/reasons/${securityRuleId}`, body);
     return data;
   };
@@ -200,6 +216,7 @@ const useSecurityApi = (axios: AxiosInstance) => {
     getSecurityCategories,
     getSecurityCategory,
     getSecurityRules,
+    getSecurityRule,
     createSecurityCategory,
     updateSecurityCategory,
     deleteSecurityCategory,

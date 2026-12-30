@@ -1,6 +1,7 @@
+import lodash from 'lodash';
 import { createHash } from 'node:crypto';
 import { IDBConnection } from '../database/db';
-import { ApiGeneralError } from '../errors/api-error';
+import { ApiGeneralError, ApiValidationError } from '../errors/api-error';
 import type { Expression } from '../models/expression';
 import type { CreateExpressionClause, ExpressionClause } from '../models/expression-clause';
 import type { InternalTypedPredicate } from '../models/expression-predicate';
@@ -11,6 +12,9 @@ import type { ReadPredicateNodeRow } from '../models/predicate';
 import { ExpressionClauseRepository } from '../repositories/expression-clause-repository';
 import { ExpressionRepository } from '../repositories/expression-repository';
 import { PredicateRepository } from '../repositories/predicate-repository';
+import { getUnique } from '../utils/unique';
+import type { GeoJSONGeometry } from '../zod-schema/geoJsonZodSchema';
+import { ContributorCodesetCodeService } from './contributor-codeset-code-service';
 import { DBService } from './db-service';
 import { ExpressionTreeNormalizationService } from './expression-tree-normalization-service';
 import type {
@@ -40,8 +44,7 @@ import type {
  * Important design detail:
  * Hashes are semantic, not positional row IDs. Two separately submitted trees
  * that mean the same thing should resolve to the same stored anchors. This is
- * why hashing is deliberately type-aware: case-insensitive string predicates,
- * split timestamp parts, object key order, and expression clause order are all
+ * why hashing is deliberately type-aware: split timestamp parts, object key order, and expression clause order are all
  * normalized before hashing.
  */
 export class ExpressionTreeService extends DBService {
@@ -49,6 +52,7 @@ export class ExpressionTreeService extends DBService {
   expressionClauseRepository: ExpressionClauseRepository;
   predicateRepository: PredicateRepository;
   expressionTreeNormalizationService: ExpressionTreeNormalizationService;
+  contributorCodesetCodeService: ContributorCodesetCodeService;
 
   /**
    * Build an expression-tree lifecycle service.
@@ -61,6 +65,7 @@ export class ExpressionTreeService extends DBService {
     this.expressionClauseRepository = new ExpressionClauseRepository(connection);
     this.predicateRepository = new PredicateRepository(connection);
     this.expressionTreeNormalizationService = new ExpressionTreeNormalizationService(connection);
+    this.contributorCodesetCodeService = new ContributorCodesetCodeService(connection);
   }
 
   /**
@@ -70,16 +75,169 @@ export class ExpressionTreeService extends DBService {
    * the normalization service canonicalize its structure, resolve property
    * metadata, and build typed internal predicates before persistence.
    *
+   * Values the database would store but could not evaluate are refused here, not during normalization, because
+   * screening and search also normalize expressions that are already stored.
+   *
    * Validation and the write are separate steps, so a caller holding an already-normalized tree can
    * enter at `writeNormalizedExpressionTree` instead and validate only once.
    *
    * @param {ExpressionTree} tree - Root expression tree payload to persist.
    * @return {Promise<{ expression_id: string }>} Resolved root expression id.
+   * @throws {ApiValidationError} When a predicate holds a value the database cannot evaluate, or a code that does not exist.
    * @memberof ExpressionTreeService
    */
   async writeExpressionTree(tree: ExpressionTree): Promise<{ expression_id: string }> {
     const normalizedExpression = await this.expressionTreeNormalizationService.normalize(tree);
+    this.assertExpressionCanBeEvaluated(normalizedExpression);
+    await this.assertContributorCodesExist(normalizedExpression);
     return this.writeNormalizedExpressionTree(normalizedExpression);
+  }
+
+  /**
+   * Resolve the expression id for an edit of something that already has an expression.
+   *
+   * An unchanged expression keeps its id and is not checked again. A rule or policy must stay editable after its
+   * expression stops being valid, such as when a taxon it names ends.
+   *
+   * @param {string} currentExpressionId - Root expression id held now.
+   * @param {ExpressionTree} tree - Submitted expression tree.
+   * @return {Promise<{ expression_id: string }>} The current id when unchanged, otherwise the written expression's id.
+   * @throws {ApiValidationError} When a changed expression is refused by `writeExpressionTree`.
+   * @memberof ExpressionTreeService
+   */
+  async updateExpressionTree(currentExpressionId: string, tree: ExpressionTree): Promise<{ expression_id: string }> {
+    const currentTree = await this.readExpressionTree(currentExpressionId);
+
+    if (lodash.isEqual(tree, currentTree)) {
+      return { expression_id: currentExpressionId };
+    }
+
+    return this.writeExpressionTree(tree);
+  }
+
+  /**
+   * Refuse an expression holding a value that PostgreSQL stores but, when evaluating, raises an error on or matches
+   * against the wrong text.
+   *
+   * Upload screening evaluates every security rule in one statement, so one error would stop all rules from being applied
+   * to an upload.
+   *
+   * @private
+   * @param {NormalizedExpressionTree} expression - Normalized expression to check.
+   * @return {void}
+   * @throws {ApiValidationError} When a predicate holds a value the database cannot evaluate.
+   * @memberof ExpressionTreeService
+   */
+  private assertExpressionCanBeEvaluated(expression: NormalizedExpressionTree): void {
+    for (const clause of expression.clauses) {
+      if (clause.type === 'expression') {
+        this.assertExpressionCanBeEvaluated(clause);
+        continue;
+      }
+
+      const { type, operator, value } = clause.internal_predicate;
+
+      // Normalization has already checked the value against the GeoJSON schema.
+      if (type === 'geometry' && value && !this.hasClosedRings(value as GeoJSONGeometry)) {
+        throw new ApiValidationError('Polygon must end at the point where it starts', [
+          'ExpressionTreeService->assertExpressionCanBeEvaluated',
+          { feature_property_id: clause.feature_property_id }
+        ]);
+      }
+
+      // Every other text operator puts the value in a LIKE pattern, where an unpaired backslash drops out of the text
+      // to match, or is an error at its end.
+      if (
+        (type === 'string' || type === 'paragraph') &&
+        operator !== 'Equals' &&
+        operator !== 'NotEquals' &&
+        value &&
+        this.hasUnpairedBackslash(value)
+      ) {
+        throw new ApiValidationError('Text to match cannot contain a single backslash. Use two to match one', [
+          'ExpressionTreeService->assertExpressionCanBeEvaluated',
+          { feature_property_id: clause.feature_property_id }
+        ]);
+      }
+    }
+  }
+
+  /**
+   * Check for a backslash that escapes neither another backslash nor a wildcard.
+   *
+   * @private
+   * @param {string} text - Text to check.
+   * @return {boolean} True when the text has an unpaired backslash.
+   * @memberof ExpressionTreeService
+   */
+  private hasUnpairedBackslash(text: string): boolean {
+    return text.replace(/\\[\\%_]/g, '').includes('\\');
+  }
+
+  /**
+   * Refuse an expression naming a contributor code that does not exist or has ended.
+   *
+   * @private
+   * @param {NormalizedExpressionTree} expression - Normalized expression to check.
+   * @return {Promise<void>}
+   * @throws {ApiValidationError} When a code does not exist or has ended.
+   * @memberof ExpressionTreeService
+   */
+  private async assertContributorCodesExist(expression: NormalizedExpressionTree): Promise<void> {
+    const codeIds = getUnique(this.getContributorCodeIds(expression));
+    const codes = await this.contributorCodesetCodeService.getContributorCodesetCodesByIds(codeIds);
+
+    if (codes.length !== codeIds.length) {
+      throw new ApiValidationError('Contributor code not found', [
+        'ExpressionTreeService->assertContributorCodesExist',
+        { codeIds }
+      ]);
+    }
+  }
+
+  /**
+   * Collect the contributor codes an expression compares with.
+   *
+   * @private
+   * @param {NormalizedExpressionTree} expression - Normalized expression to read.
+   * @return {number[]} Contributor code ids, repeated when several predicates name the same one.
+   * @memberof ExpressionTreeService
+   */
+  private getContributorCodeIds(expression: NormalizedExpressionTree): number[] {
+    return expression.clauses.flatMap((clause) => {
+      if (clause.type === 'expression') {
+        return this.getContributorCodeIds(clause);
+      }
+
+      const { type, value } = clause.internal_predicate;
+      return type === 'code' && value !== undefined ? [value] : [];
+    });
+  }
+
+  /**
+   * Check that every polygon ring in a geometry ends where it starts. Height is ignored, as it is when evaluating.
+   *
+   * @private
+   * @param {GeoJSONGeometry} geometry - Geometry to check.
+   * @return {boolean} True when the geometry has no unclosed ring.
+   * @memberof ExpressionTreeService
+   */
+  private hasClosedRings(geometry: GeoJSONGeometry): boolean {
+    const isClosed = (ring: number[][]) => {
+      const [start, end] = [ring[0], ring[ring.length - 1]];
+      return start[0] === end[0] && start[1] === end[1];
+    };
+
+    switch (geometry.type) {
+      case 'Polygon':
+        return geometry.coordinates.every(isClosed);
+      case 'MultiPolygon':
+        return geometry.coordinates.every((polygon) => polygon.every(isClosed));
+      case 'GeometryCollection':
+        return geometry.geometries.every((child) => this.hasClosedRings(child));
+      default:
+        return true;
+    }
   }
 
   /**
@@ -390,41 +548,13 @@ export class ExpressionTreeService extends DBService {
   }
 
   /**
-   * Normalize case-insensitive text before hashing.
+   * Build the identity field of a string or paragraph predicate value for semantic hashing.
    *
-   * Uses NFKC normalization and lower-casing so equivalent Unicode forms and
-   * case variants collapse to the same semantic identity for operators whose
-   * comparison semantics are case-insensitive.
+   * The text is kept exactly, even for operators that ignore case, because a stored predicate is reused for every value
+   * with the same identity and JavaScript does not fold every letter as PostgreSQL does.
    *
-   * @private
-   * @param {string} value - Source string.
-   * @return {string} Normalized string.
-   * @memberof ExpressionTreeService
-   */
-  private normalizeCaseInsensitiveText(value: string): string {
-    return value.normalize('NFKC').toLowerCase();
-  }
-
-  /**
-   * Check whether a string operator should hash case-insensitively.
-   *
-   * This mirrors query semantics. `ILike` should dedupe values that differ only
-   * by case, while `Like`, `Equals`, and the prefix/suffix operators preserve
-   * case in their identity.
-   *
-   * @private
-   * @param {Extract<InternalTypedPredicate, { type: 'string' | 'paragraph' }>['operator']} operator - String or paragraph operator.
-   * @return {boolean} True when values should be normalized to case-insensitive form.
-   * @memberof ExpressionTreeService
-   */
-  private isCaseInsensitiveStringOperator(
-    operator: Extract<InternalTypedPredicate, { type: 'string' | 'paragraph' }>['operator']
-  ): boolean {
-    return operator === 'ILike';
-  }
-
-  /**
-   * Normalize a string or paragraph predicate value for semantic hashing.
+   * The field is named `text`. Identities stored earlier name it `value` and hold a Unicode-normalized text that several
+   * different texts could share, so a predicate stored under one is never reused for a text.
    *
    * The semantic validator guarantees a non-Exists string or paragraph predicate has a
    * string value. The `undefined` branch is kept for Exists predicates, which
@@ -432,21 +562,17 @@ export class ExpressionTreeService extends DBService {
    *
    * @private
    * @param {Extract<InternalTypedPredicate, { type: 'string' | 'paragraph' }>} predicate - String or paragraph predicate payload.
-   * @return {string} Normalized value, or empty string when value is absent.
+   * @return {Record<string, string>} Identity field, holding an empty string when value is absent.
    * @memberof ExpressionTreeService
    */
-  private normalizeStringPredicateValue(
+  private buildStringPredicateIdentityField(
     predicate: Extract<InternalTypedPredicate, { type: 'string' | 'paragraph' }>
-  ): string {
+  ): Record<string, string> {
     if (predicate.value === undefined) {
-      return '';
+      return { value: '' };
     }
 
-    if (this.isCaseInsensitiveStringOperator(predicate.operator)) {
-      return this.normalizeCaseInsensitiveText(predicate.value);
-    }
-
-    return predicate.value.normalize('NFKC');
+    return { text: predicate.value };
   }
 
   /**
@@ -522,7 +648,7 @@ export class ExpressionTreeService extends DBService {
    * comparison semantics.
    *
    * Canonicalization is type-aware:
-   * - string: supports case-insensitive normalization for ILike.
+   * - string: kept exactly, for every operator.
    * - number: normalized through JS number stringify.
    * - boolean: normalized to explicit `true`/`false` text.
    * - timestamp: parsed into date/time parts to match DB storage/search.
@@ -551,9 +677,7 @@ export class ExpressionTreeService extends DBService {
           blueprint_feature_type_property_id,
           feature_property_type_id,
           predicate.operator,
-          {
-            value: this.normalizeStringPredicateValue(predicate)
-          }
+          this.buildStringPredicateIdentityField(predicate)
         );
       case 'number':
         return this.buildPredicateIdentity(

@@ -1,5 +1,6 @@
 import { OpenAPIV3 } from 'openapi-types';
 import { paginationResponseSchema } from './pagination';
+import { featureSearchExpressionTreeSchema } from './search/search-feature';
 
 /**
  * Schema for a security category with rule count.
@@ -205,7 +206,16 @@ export const SecurityRuleWithFeatureCountSchema: OpenAPIV3.SchemaObject = {
 export const SecurityReasonSchema: OpenAPIV3.SchemaObject = {
   title: 'SecurityReason',
   type: 'object',
-  required: ['security_rule_id', 'security_category_id', 'name', 'description', 'is_active'],
+  required: [
+    'security_rule_id',
+    'security_category_id',
+    'name',
+    'description',
+    'is_active',
+    'expression_id',
+    'expression',
+    'revision_count'
+  ],
   properties: {
     security_rule_id: {
       type: 'integer',
@@ -229,6 +239,23 @@ export const SecurityReasonSchema: OpenAPIV3.SchemaObject = {
     is_active: {
       type: 'boolean',
       description: 'Whether the rule is enabled for automatic security screening'
+    },
+    expression_id: {
+      type: 'string',
+      format: 'uuid',
+      nullable: true,
+      description: 'ID of the active expression that selects the features this rule secures, or null when it has none'
+    },
+    expression: {
+      ...featureSearchExpressionTreeSchema,
+      nullable: true,
+      description:
+        'Expression that selects the features this rule secures, or null when it has none and is skipped by automatic security screening'
+    },
+    revision_count: {
+      type: 'integer',
+      minimum: 0,
+      description: 'Revision of the rule, sent back on update to detect a change made since it was loaded'
     }
   }
 };
@@ -240,6 +267,7 @@ export const CreateSecurityReasonRequestSchema: OpenAPIV3.SchemaObject = {
   title: 'CreateSecurityReasonRequest',
   type: 'object',
   required: ['name', 'description', 'security_category_id'],
+  additionalProperties: false,
   properties: {
     name: {
       type: 'string',
@@ -259,6 +287,12 @@ export const CreateSecurityReasonRequestSchema: OpenAPIV3.SchemaObject = {
     is_active: {
       type: 'boolean',
       description: 'Whether the rule is enabled for automatic security screening (defaults to true)'
+    },
+    expression: {
+      ...featureSearchExpressionTreeSchema,
+      nullable: true,
+      description:
+        'Expression that selects the features this rule secures. Omitted or null creates a rule that automatic security screening skips'
     }
   }
 };
@@ -269,7 +303,8 @@ export const CreateSecurityReasonRequestSchema: OpenAPIV3.SchemaObject = {
 export const UpdateSecurityReasonRequestSchema: OpenAPIV3.SchemaObject = {
   title: 'UpdateSecurityReasonRequest',
   type: 'object',
-  required: ['name', 'description', 'security_category_id', 'is_active'],
+  required: ['name', 'description', 'security_category_id', 'is_active', 'expression', 'revision_count'],
+  additionalProperties: false,
   properties: {
     name: {
       type: 'string',
@@ -289,6 +324,17 @@ export const UpdateSecurityReasonRequestSchema: OpenAPIV3.SchemaObject = {
     is_active: {
       type: 'boolean',
       description: 'Whether the rule is enabled for automatic security screening'
+    },
+    expression: {
+      ...featureSearchExpressionTreeSchema,
+      nullable: true,
+      description:
+        'Expression that selects the features this rule secures. Null removes the expression, and automatic security screening then skips the rule'
+    },
+    revision_count: {
+      type: 'integer',
+      minimum: 0,
+      description: 'Revision the rule was loaded with. The update is refused with a 409 when the rule has changed since'
     }
   }
 };

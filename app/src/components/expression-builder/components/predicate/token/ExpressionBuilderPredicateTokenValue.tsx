@@ -35,15 +35,15 @@ export const ExpressionBuilderPredicateTokenValue = ({
   readOnly = false,
   onChange
 }: ExpressionBuilderPredicateTokenValueProps) => {
-  const shouldRenderFallbackText = !property || !predicate?.operator || predicate.operator === 'Exists';
+  const shouldRenderFallbackText = !predicate?.operator || predicate.operator === 'Exists';
+  // Without its property, a stored value is shown by the type read from the value itself. A taxon stays text, because its
+  // editor looks the name up.
+  const valueType = property?.predicate_type ?? (predicate?.type === 'taxon' ? 'string' : predicate?.type);
   const switchValue: PredicateTokenValueSwitch =
-    !shouldRenderFallbackText &&
-    (property.predicate_type === 'boolean' ||
-      property.predicate_type === 'datetime' ||
-      property.predicate_type === 'taxon')
-      ? property.predicate_type
+    !shouldRenderFallbackText && (valueType === 'boolean' || valueType === 'datetime' || valueType === 'taxon')
+      ? valueType
       : 'text';
-  const textError = shouldRenderFallbackText ? undefined : missingValue;
+  const textError = !property || shouldRenderFallbackText ? undefined : missingValue;
 
   return (
     <ComponentSwitch<PredicateTokenValueSwitch>

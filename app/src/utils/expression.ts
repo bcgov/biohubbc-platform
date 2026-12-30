@@ -309,7 +309,12 @@ const inferPredicateTypeFromHydratedClause = (clause: ExpressionTreePredicate): 
   ) {
     return 'datetime';
   }
-  if (clause.operator === 'Within' || clause.operator === 'Intersects') {
+  // `Contains` applies to text and shapes alike; only a shape's value is an object.
+  if (
+    clause.operator === 'Within' ||
+    clause.operator === 'Intersects' ||
+    (typeof clause.value === 'object' && clause.value !== null)
+  ) {
     return 'spatial';
   }
   if (
