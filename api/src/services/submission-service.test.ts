@@ -465,6 +465,38 @@ describe('SubmissionService', () => {
       expect(owned).to.have.callCount(0);
       expect(update).to.have.callCount(0);
     });
+
+    it('removes a submission that is still in the series the caller last saw it in', async () => {
+      find.resolves({ submission_id: 7, contributor_id: 3, series_id: 9 });
+
+      await submissionService.updateSubmissionSeries(7, null, 9);
+
+      expect(update).to.have.callCount(1);
+      expect(update.firstCall.args).to.deep.equal([7, null]);
+    });
+
+    for (const seriesId of [null, 9]) {
+      it(`leaves a submission that has been moved to another series, for a seriesId of ${seriesId}`, async () => {
+        find.resolves({ submission_id: 7, contributor_id: 3, series_id: 4 });
+
+        try {
+          await submissionService.updateSubmissionSeries(7, seriesId, 9);
+          expect.fail('Expected ApiConflictError');
+        } catch (error) {
+          expect(error).to.be.instanceOf(ApiConflictError);
+          expect((error as ApiConflictError).message).to.equal('Submission has been moved to another series');
+        }
+
+        expect(owned).to.have.callCount(0);
+        expect(update).to.have.callCount(0);
+      });
+    }
+
+    it('writes nothing for a removal named with a series when the submission is already in no series', async () => {
+      await submissionService.updateSubmissionSeries(7, null, 9);
+
+      expect(update).to.have.callCount(0);
+    });
   });
 
   describe('insertSubmissionRecordWithPotentialConflict', () => {

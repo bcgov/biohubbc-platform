@@ -220,6 +220,13 @@ export const UpdateSubmissionSeriesRequestSchema: OpenAPIV3.SchemaObject = {
       maximum: MAX_INTEGER_ID,
       nullable: true,
       description: 'The series the submission is filed in; null removes it from its series.'
+    },
+    fromSeriesId: {
+      type: 'integer',
+      minimum: 1,
+      maximum: MAX_INTEGER_ID,
+      description:
+        'Optional series the caller last saw the submission in. The request is refused when the submission is now in another series.'
     }
   }
 };

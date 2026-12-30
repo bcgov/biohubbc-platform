@@ -1,6 +1,12 @@
 import axios from 'axios';
 import MockAdapter from 'axios-mock-adapter';
-import { ICreateAdminSeries, ISeriesDetailResponse, ISeriesListResponse } from 'interfaces/useSeriesApi.interface';
+import {
+  IAssignableSubmissionsResponse,
+  ICreateAdminSeries,
+  ISeriesDetailResponse,
+  ISeriesListResponse,
+  ISeriesSubmissionListResponse
+} from 'interfaces/useSeriesApi.interface';
 import { useSeriesApi } from './useSeriesApi';
 
 describe('useSeriesApi', () => {
@@ -62,5 +68,107 @@ describe('useSeriesApi', () => {
     mock.onPost('/api/administrative/series', series).reply(201, response);
 
     expect(await useSeriesApi(axios).createAdminSeries(series)).toEqual(response);
+  });
+
+  it('getAdminSeries reads one series', async () => {
+    const response: ISeriesDetailResponse = {
+      series: {
+        series_id: 3,
+        parent_series_id: 2,
+        contributor_id: 4,
+        contributor_name: 'SIMS',
+        name: '2025',
+        description: null,
+        depth: 2,
+        can_have_subseries: true,
+        path: [
+          { series_id: 2, name: 'Moose' },
+          { series_id: 3, name: '2025' }
+        ]
+      }
+    };
+    mock.onGet('/api/administrative/series/3').reply(200, response);
+
+    expect(await useSeriesApi(axios).getAdminSeries(3)).toEqual(response);
+  });
+
+  it("getAdminSubseriesList reads one page of a series' subseries with the name search", async () => {
+    const params = { keyword: 'cal', page: 2, limit: 25, sort: 'name', order: 'asc' } as const;
+    const response: ISeriesListResponse = {
+      series: [
+        {
+          series_id: 9,
+          name: 'Calving',
+          description: null,
+          contributor_id: 4,
+          contributor_name: 'SIMS',
+          subseries_count: 0,
+          submission_count: 1
+        }
+      ],
+      pagination: { total: 26, current_page: 2, last_page: 2, per_page: 25 }
+    };
+    mock.onGet('/api/administrative/series/3/subseries', { params }).reply(200, response);
+
+    expect(await useSeriesApi(axios).getAdminSubseriesList(3, params)).toEqual(response);
+  });
+
+  it("getAdminSeriesSubmissions reads one page of a series' submissions", async () => {
+    const params = { page: 1, limit: 10, sort: 'submitted_timestamp', order: 'desc' } as const;
+    const response: ISeriesSubmissionListResponse = {
+      submissions: [
+        { submission_id: 12, name: 'Moose 2025', submitted_timestamp: '2026-10-01T00:00:00.000Z', upload_count: 2 }
+      ],
+      pagination: { total: 1, current_page: 1, last_page: 1, per_page: 10 }
+    };
+    mock.onGet('/api/administrative/series/3/submission', { params }).reply(200, response);
+
+    expect(await useSeriesApi(axios).getAdminSeriesSubmissions(3, params)).toEqual(response);
+  });
+
+  it('searchAssignableSubmissions posts the keyword', async () => {
+    const response: IAssignableSubmissionsResponse = {
+      submissions: [
+        { submission_id: 12, name: 'Moose 2025', series_id: 8, series_path: [{ series_id: 8, name: 'Wolf Survey' }] }
+      ]
+    };
+    mock.onPost('/api/administrative/series/3/submission/search', { keyword: 'moose' }).reply(200, response);
+
+    expect(await useSeriesApi(axios).searchAssignableSubmissions(3, 'moose')).toEqual(response);
+  });
+
+  it('passes the cancellation signal to each read of one series', async () => {
+    const { signal } = new AbortController();
+    const page = { page: 1, limit: 10 };
+    mock.onAny().reply(200, {});
+    const api = useSeriesApi(axios);
+
+    await api.getAdminSeries(3, { signal });
+    await api.getAdminSubseriesList(3, page, { signal });
+    await api.getAdminSeriesSubmissions(3, page, { signal });
+    await api.searchAssignableSubmissions(3, '', { signal });
+
+    const requests = [...mock.history.get, ...mock.history.post];
+    expect(requests).toHaveLength(4);
+    expect(requests.every((request) => request.signal === signal)).toBe(true);
+  });
+
+  it.each([
+    ['the series to file the submission in', 3],
+    ['null to take the submission out of its series', null]
+  ])('updateSubmissionSeries puts %s', async (_description, seriesId) => {
+    mock.onPut('/api/administrative/submission/12/series').reply(204);
+
+    expect(await useSeriesApi(axios).updateSubmissionSeries(12, seriesId)).toBeUndefined();
+
+    expect(mock.history.put.map((request) => JSON.parse(request.data))).toEqual([{ seriesId }]);
+  });
+
+  it('updateSubmissionSeries names the series the submission was last seen in when one is given', async () => {
+    mock.onPut('/api/administrative/submission/12/series').reply(204);
+
+    expect(await useSeriesApi(axios).updateSubmissionSeries(12, null, 3)).toBeUndefined();
+
+    expect(mock.history.put.map((request) => JSON.parse(request.data))).toEqual([{ seriesId: null, fromSeriesId: 3 }]);
   });
 });

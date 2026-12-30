@@ -53,6 +53,11 @@ describe('parseRouteId', () => {
     expect(parseRouteId('1.5')).toBeNull();
     expect(parseRouteId('12abc')).toBeNull();
   });
+
+  it('accepts ids up to the largest integer key the database can hold', () => {
+    expect(parseRouteId('2147483647')).toBe(2147483647);
+    expect(parseRouteId('2147483648')).toBeNull();
+  });
 });
 
 describe('buildSubmissionCodePath', () => {

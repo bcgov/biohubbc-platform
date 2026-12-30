@@ -1,3 +1,4 @@
+import { MAX_INTEGER_ID } from 'constants/database';
 import { FEATURE_TYPE_CONFIG, PRIORITY_FEATURE_TYPE } from 'constants/feature-type';
 import { URL_PARAMS } from 'constants/query-params';
 import { type SubmissionPropertyValuePathResolvers } from './routes.interface';
@@ -109,8 +110,8 @@ export const getSearchFeatureTypeRouteConfig = (
  * Parses a route parameter that identifies a record into its numeric id.
  *
  * Route parameters arrive as strings and may be absent or malformed, so a page resolves them here before handing
- * them to child components: anything that is not a positive integer yields `null`, which the page treats as a
- * missing record rather than passing a falsy value down the tree.
+ * them to child components: anything that is not a positive integer up to the largest id a record can have yields
+ * `null`, which the page treats as a missing record rather than passing a falsy value down the tree.
  *
  * @param {string | undefined} value - Raw route parameter value.
  * @returns {number | null} The parsed id, or `null` when the parameter does not identify a record.
@@ -122,7 +123,7 @@ export const parseRouteId = (value: string | undefined): number | null => {
 
   const id = Number(value);
 
-  return id > 0 ? id : null;
+  return id > 0 && id <= MAX_INTEGER_ID ? id : null;
 };
 
 /**

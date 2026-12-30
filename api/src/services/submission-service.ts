@@ -234,16 +234,23 @@ export class SubmissionService extends DBService {
    *
    * @param {number} submissionId - The submission to file.
    * @param {(number | null)} seriesId - The series to file it in; null removes it from its series.
+   * @param {number} [fromSeriesId] - The series the caller last saw the submission in. When given, a submission that
+   * is now in another series is left where it is.
    * @returns {Promise<void>} Resolves once the submission is filed as requested.
    * @throws {ApiNotFoundError} When the submission or the series does not exist or has ended.
-   * @throws {ApiConflictError} When the series belongs to another contributor.
+   * @throws {ApiConflictError} When the series belongs to another contributor, or the submission is in a series other
+   * than `fromSeriesId`.
    * @memberof SubmissionService
    */
-  async updateSubmissionSeries(submissionId: number, seriesId: number | null): Promise<void> {
+  async updateSubmissionSeries(submissionId: number, seriesId: number | null, fromSeriesId?: number): Promise<void> {
     const assignment = await this.submissionRepository.findSubmissionSeriesAssignment(submissionId);
 
     if (!assignment) {
       throw new ApiNotFoundError('Submission not found');
+    }
+
+    if (fromSeriesId !== undefined && assignment.series_id !== null && assignment.series_id !== fromSeriesId) {
+      throw new ApiConflictError('Submission has been moved to another series');
     }
 
     if (seriesId !== null) {

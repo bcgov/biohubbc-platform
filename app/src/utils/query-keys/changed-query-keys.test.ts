@@ -110,4 +110,27 @@ describe('changedQueryKeys', () => {
     ]);
     client.clear();
   });
+
+  it('refreshes every series query after a submission is filed in, moved between or taken out of a series', async () => {
+    expect(changedQueryKeys.seriesSubmission()).toEqual([['series']]);
+
+    const client = createTestQueryClient();
+    const page = { page: 1, limit: 10 };
+    const seriesKeys = [
+      seriesQueryKeys.adminDetail(3),
+      seriesQueryKeys.adminList(3, page),
+      seriesQueryKeys.adminSubmissions(3, page),
+      seriesQueryKeys.assignableSubmissions(3, 'moose')
+    ];
+    const submissionKey = submissionQueryKeys.record(12);
+    for (const key of [...seriesKeys, submissionKey]) {
+      client.setQueryData(key, 'old');
+    }
+
+    await refreshChangedQueries(client, changedQueryKeys.seriesSubmission());
+
+    expect(seriesKeys.map((key) => client.getQueryData(key))).toEqual([undefined, undefined, undefined, undefined]);
+    expect(client.getQueryData(submissionKey)).toBe('old');
+    client.clear();
+  });
 });

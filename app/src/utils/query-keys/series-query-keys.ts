@@ -1,5 +1,6 @@
 import { QUERY_KEY_ROOT } from 'constants/query-keys';
 import { ISeriesListParams } from 'interfaces/useSeriesApi.interface';
+import { ApiPaginationRequestOptions } from 'types/pagination';
 
 /**
  * Key prefix of every series query.
@@ -35,7 +36,53 @@ const adminList = (parentSeriesId: number | null, params: ISeriesListParams) =>
   [...adminListScope(parentSeriesId), params] as const;
 
 /**
+ * Key of one series' administrative detail: the series with its contributor, depth and path.
+ *
+ * @param {number} seriesId The series.
+ * @returns The administrative series detail key.
+ */
+const adminDetail = (seriesId: number) => [...all(), 'admin', 'detail', seriesId] as const;
+
+/**
+ * Key prefix of every page of the submissions of one series. A table keeps its rows on screen while it loads another
+ * page under the same prefix.
+ *
+ * @param {number} seriesId The series.
+ * @returns The administrative series submissions key prefix.
+ */
+const adminSubmissionsAll = (seriesId: number) => [...all(), 'admin', 'submissions', seriesId] as const;
+
+/**
+ * Key of one page of the submissions of a series.
+ *
+ * @param {number} seriesId The series.
+ * @param {ApiPaginationRequestOptions} pagination The page and sort sent.
+ * @returns The administrative series submissions key.
+ */
+const adminSubmissions = (seriesId: number, pagination: ApiPaginationRequestOptions) =>
+  [...adminSubmissionsAll(seriesId), pagination] as const;
+
+/**
+ * Key of one search of the submissions that can be filed in a series.
+ *
+ * @param {number} seriesId The series to file a submission in.
+ * @param {string} keyword The submission id or name search sent.
+ * @returns The assignable submissions key.
+ */
+const assignableSubmissions = (seriesId: number, keyword: string) =>
+  [...all(), 'admin', 'assignable-submissions', seriesId, { keyword }] as const;
+
+/**
  * Query keys for series, ordered from broad to narrow so that each prefix names the set of queries a change
  * invalidates.
  */
-export const seriesQueryKeys = { all, adminLists, adminListScope, adminList };
+export const seriesQueryKeys = {
+  all,
+  adminLists,
+  adminListScope,
+  adminList,
+  adminDetail,
+  adminSubmissionsAll,
+  adminSubmissions,
+  assignableSubmissions
+};

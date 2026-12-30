@@ -20,4 +20,22 @@ describe('seriesQueryKeys', () => {
     expect(seriesQueryKeys.adminListScope(7)).toEqual(['series', 'admin', 'list', { parentSeriesId: 7 }]);
     expect(seriesQueryKeys.adminList(7, params)).toEqual(['series', 'admin', 'list', { parentSeriesId: 7 }, params]);
   });
+
+  it('keys the detail and the submissions of a series by the series', () => {
+    const pagination = { page: 1, limit: 10, sort: 'name', order: 'asc' } as const;
+
+    expect(seriesQueryKeys.adminDetail(3)).toEqual(['series', 'admin', 'detail', 3]);
+    expect(seriesQueryKeys.adminSubmissionsAll(3)).toEqual(['series', 'admin', 'submissions', 3]);
+    expect(seriesQueryKeys.adminSubmissions(3, pagination)).toEqual(['series', 'admin', 'submissions', 3, pagination]);
+  });
+
+  it('keys a search for submissions to file by the series and the keyword', () => {
+    expect(seriesQueryKeys.assignableSubmissions(3, 'moose')).toEqual([
+      'series',
+      'admin',
+      'assignable-submissions',
+      3,
+      { keyword: 'moose' }
+    ]);
+  });
 });

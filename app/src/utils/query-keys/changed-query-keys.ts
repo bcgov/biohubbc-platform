@@ -293,6 +293,15 @@ const boardSwimlane = (boardId: string) => [
 const series = () => [seriesQueryKeys.all(), teamQueryKeys.lists()];
 
 /**
+ * A submission filed in, moved between or taken out of a series: the series lists, which count each series'
+ * submissions, the submission list of each series, and the search for submissions to file, which shows the series each
+ * is in.
+ *
+ * @returns The keys to refresh.
+ */
+const seriesSubmission = () => [seriesQueryKeys.all()];
+
+/**
  * The cached queries each kind of change makes out of date, beyond the query the change is written to. Pass them to
  * `refreshChangedQueries`; this module is the one place that records which pages show which data.
  */
@@ -325,5 +334,6 @@ export const changedQueryKeys = {
   board,
   boardTag,
   boardSwimlane,
-  series
+  series,
+  seriesSubmission
 };
