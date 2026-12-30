@@ -3,6 +3,7 @@ import { describe } from 'mocha';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import { getMockDBConnection, mockQueryResult } from '../__mocks__/db';
+import { isSubmissionFeatureCurrent } from './sql-fragments';
 import { SubmissionFeatureClosureRepository } from './submission-feature-closure-repository';
 
 chai.use(sinonChai);
@@ -89,8 +90,9 @@ describe('SubmissionFeatureClosureRepository', () => {
       await repository.computeClosureForSubmission(42);
 
       const sqlText = sqlSpy.firstCall.args[0].text;
-      expect(sqlText).to.include('record_effective_date <= now()');
-      expect(sqlText).to.include('record_end_date IS NULL OR now() < record_end_date');
+      // The security coverage recompute filters on this same predicate, and relies on the two being equal.
+      expect(sqlText).to.include(isSubmissionFeatureCurrent('sf'));
+      expect(sqlText).to.include('sf.record_end_date IS NULL OR now() < sf.record_end_date');
     });
 
     it('resolves stored parent and property targets through successor lineage before graph recursion', async () => {

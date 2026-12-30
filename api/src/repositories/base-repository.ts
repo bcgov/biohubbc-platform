@@ -16,6 +16,21 @@ export class BaseRepository {
   }
 
   /**
+   * Limit how long the rest of this transaction waits for any one lock.
+   *
+   * A statement that waits longer fails with `55P03` (lock_not_available), which the connection reports as a
+   * conflict (409) the caller can retry. `SET LOCAL` lasts until the transaction ends.
+   *
+   * @param {`${number}s`} timeout Seconds, as a PostgreSQL interval such as `'5s'`. It is put into the SQL text
+   *   unescaped, so the type admits a number of seconds only, never an arbitrary string.
+   * @returns {Promise<void>}
+   * @memberof BaseRepository
+   */
+  protected async setLocalLockTimeout(timeout: `${number}s`): Promise<void> {
+    await this.connection.query(`SET LOCAL lock_timeout = '${timeout}'`);
+  }
+
+  /**
    * Apply pagination + sorting to a Knex query.
    *
    * @param {Knex.QueryBuilder} query

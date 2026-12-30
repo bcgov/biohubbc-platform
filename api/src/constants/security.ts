@@ -19,3 +19,12 @@ export const ANONYMOUS_SEARCH_FEATURE_SECURITY_CONTEXT: SearchFeatureSecurityCon
  * message, instead of waiting past the gateway's timeout. A PostgreSQL interval, used in `SET LOCAL lock_timeout`.
  */
 export const SECURITY_SCOPE_LOCK_TIMEOUT = '5s';
+
+/**
+ * How long a request that changes security assignments waits for a lock before it gives up.
+ *
+ * The wait is for the submission's coverage lock, when the closure job holds it or is queued for it, or for an
+ * assignment row another writer is changing. The request fails after this long and is answered with a retry
+ * message, instead of waiting past the gateway's timeout. A PostgreSQL interval, used in `SET LOCAL lock_timeout`.
+ */
+export const SECURITY_COVERAGE_LOCK_TIMEOUT = '5s';

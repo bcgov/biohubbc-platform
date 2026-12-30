@@ -354,6 +354,7 @@ describe('SubmissionUploadService', () => {
       const stub = sinon
         .stub(SubmissionUploadRepository.prototype, 'insertSubmissionUpload')
         .resolves({ submission_upload_id: 'artifact-new' });
+      const setLockTimeout = sinon.spy(SubmissionUploadRepository.prototype, 'setSubmissionUploadLockTimeout');
       const lockUploads = sinon
         .stub(SubmissionUploadRepository.prototype, 'lockSubmissionUploadsForSubmissionId')
         .resolves();
@@ -377,6 +378,7 @@ describe('SubmissionUploadService', () => {
       });
       expect(lockUploads).to.have.been.calledOnceWith(1);
       expect(lockSubmission).to.have.been.calledOnceWith(1);
+      expect(setLockTimeout).to.have.been.calledBefore(lockUploads);
       expect(lockUploads).to.have.been.calledBefore(lockSubmission);
       expect(insertProcessingStatus).to.have.been.calledOnceWith('artifact-new', 'uploaded');
       expect(stub).to.have.been.calledBefore(insertProcessingStatus);
@@ -408,6 +410,20 @@ describe('SubmissionUploadService', () => {
       } catch (err) {
         expect((err as Error).message).to.equal('Insert failed');
       }
+    });
+  });
+
+  describe('applySubmissionUploadApproval', () => {
+    it('waits for the upload row without the limit a request has', async () => {
+      const setLockTimeout = sinon.spy(SubmissionUploadRepository.prototype, 'setSubmissionUploadLockTimeout');
+      const lockUpload = sinon
+        .stub(SubmissionUploadRepository.prototype, 'getSubmissionUploadWithLock')
+        .resolves(blueprintUpload);
+
+      await service.applySubmissionUploadApproval(blueprintUpload.submission_upload_id);
+
+      expect(lockUpload).to.have.been.calledOnce;
+      expect(setLockTimeout).not.to.have.been.called;
     });
   });
 

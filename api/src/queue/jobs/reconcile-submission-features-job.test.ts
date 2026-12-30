@@ -79,7 +79,7 @@ describe('reconcile-submission-features-job', () => {
     expect(endFeatures).to.have.been.calledOnceWithExactly('upload-0');
     expect(
       SubmissionFeatureSecurityService.prototype.copySubmissionFeatureSecurityToSuccessors
-    ).to.have.been.calledOnceWithExactly('upload-1');
+    ).to.have.been.calledOnceWithExactly(1, 'upload-1');
   });
 
   it('marks invalid source identity without reconciling or indexing', async () => {

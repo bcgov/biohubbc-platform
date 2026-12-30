@@ -9,6 +9,7 @@ import {
   ReconciliationFeatureDataFilters,
   ReconciliationFeatureScope
 } from '../../models/reconciliation';
+import { SubmissionUpload } from '../../models/submission-upload';
 import { ApiPaginationOptions } from '../../zod-schema/pagination';
 import { BaseRepository } from '../base-repository';
 import { resolveSubmissionFeatureParentId } from '../sql-fragments';
@@ -18,11 +19,16 @@ export class SubmissionFeatureReconciliationRepository extends BaseRepository {
   /**
    * Find the direct predecessor recorded when this upload was created.
    *
-   * @param {string} submissionUploadId Incoming submission upload identifier.
-   * @param {number} submissionId Submission identifier.
    * The predecessor remains eligible when failed or deleted because upload lineage is append-only.
    * It is locked before the caller takes the submission feature-state lock, matching approval lock order.
    *
+   * The lock must not be `FOR UPDATE`, which conflicts with the `FOR KEY SHARE` lock a foreign key check takes.
+   * Three transactions could then deadlock: reconciliation holds this row and waits for the feature-state lock;
+   * the closure job holds that lock and waits for the security coverage lock; adding a rule to the predecessor's
+   * features holds the coverage lock (shared) and waits for this row, for its new assignment row's foreign key.
+   *
+   * @param {string} submissionUploadId Incoming submission upload identifier.
+   * @param {number} submissionId Submission identifier.
    * @returns {Promise<string | null>} Locked direct predecessor upload identifier, if one exists.
    * @memberof SubmissionFeatureReconciliationRepository
    */
@@ -33,10 +39,10 @@ export class SubmissionFeatureReconciliationRepository extends BaseRepository {
       WHERE candidate.submission_id = ${submissionId}
         AND candidate.successor_submission_upload_id = ${submissionUploadId}::uuid
       LIMIT 1
-      FOR UPDATE OF candidate;
+      FOR NO KEY UPDATE OF candidate;
     `;
 
-    const response = await this.connection.sql(sql);
+    const response = await this.connection.sql(sql, SubmissionUpload.pick({ submission_upload_id: true }));
     return response.rows[0]?.submission_upload_id ?? null;
   }
 

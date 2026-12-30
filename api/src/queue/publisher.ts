@@ -780,7 +780,7 @@ export const publishComputeScopeFeatureBitmapJob = async (
 
 /**
  * Options for compute submission feature closure jobs.
- * The recompute is a single PG function call (DELETE + recursive-CTE INSERT) scoped to one upload.
+ * The job rebuilds the closure of the upload's whole submission, then recomputes its security coverage.
  * Generous 2 hour expiry covers worst-case recompute on the largest closures without the job
  * expiring mid-flight.
  */

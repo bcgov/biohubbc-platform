@@ -4,7 +4,8 @@
  * Postgres advisory locks are keyed on bigints; the conventions here hash a prefixed
  * string with `hashtextextended(text, seed)`. Existing seeds in use: 1 (per-upload
  * closure recompute, legacy), 2 (per-upload security screening). Seed 3 is the
- * per-submission active-state lock. Seed 4 is the per-upload ingestion lock.
+ * per-submission active-state lock. Seed 4 is the per-upload ingestion lock. Seed 5 is the
+ * per-submission security coverage lock.
  */
 
 /**
@@ -39,3 +40,21 @@ export const SUBMISSION_UPLOAD_INGESTION_LOCK_PREFIX = 'submission-upload-ingest
  * Hash seed for the per-upload ingestion advisory lock.
  */
 export const SUBMISSION_UPLOAD_INGESTION_LOCK_SEED = 4;
+
+/**
+ * Prefix for the per-submission security coverage advisory lock.
+ *
+ * Guards the coverage stored on `submission_upload_security_assignment`, which is computed from a submission's
+ * security assignments and its closure. Assignment writers take it shared, so they do not wait for each other
+ * on it. The closure job takes it exclusive to recompute the whole submission, which keeps every assignment
+ * writer out until the job commits.
+ *
+ * Use with {@link SECURITY_COVERAGE_LOCK_SEED} as
+ * `hashtextextended('<prefix>:' || submission_id, seed)`.
+ */
+export const SECURITY_COVERAGE_LOCK_PREFIX = 'submission-security-coverage';
+
+/**
+ * Hash seed for the per-submission security coverage advisory lock.
+ */
+export const SECURITY_COVERAGE_LOCK_SEED = 5;

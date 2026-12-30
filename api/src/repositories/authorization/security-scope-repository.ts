@@ -401,7 +401,7 @@ export class SecurityScopeRepository extends BaseRepository {
    * @memberof SecurityScopeRepository
    */
   async setScopeLockTimeout(): Promise<void> {
-    await this.connection.query(`SET LOCAL lock_timeout = '${SECURITY_SCOPE_LOCK_TIMEOUT}'`);
+    await this.setLocalLockTimeout(SECURITY_SCOPE_LOCK_TIMEOUT);
   }
 
   /**

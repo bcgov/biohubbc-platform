@@ -7,12 +7,12 @@ import { ExpressionTree } from '../models/expression-tree';
 import { NormalizedExpressionTree } from '../models/expression-tree-internal';
 import { FEATURE_PROPERTY_TYPE } from '../models/feature-property';
 import { SubmissionUploadReviewScope, SubmissionUploadReviewStatus } from '../models/submission-upload-review';
-import { SubmissionFeatureSecurityRepository } from '../repositories/submission-feature-security-repository';
 import { SubmissionUploadSecurityRepository } from '../repositories/submission-upload-security-repository';
 import { optimizeExpression } from '../utils/expression-optimization';
 import { ExpressionTreeNormalizationService } from './expression-tree-normalization-service';
 import { ExpressionTreeService } from './expression-tree-service';
 import { SecurityRuleService } from './security-rule-service';
+import { SubmissionFeatureSecurityService } from './submission-feature-security-service';
 import { SubmissionUploadSecurityService } from './submission-upload-security-service';
 import { SubmissionUploadReviewService } from './upload/submission-upload-review-service';
 
@@ -94,11 +94,8 @@ describe('SubmissionUploadSecurityService', () => {
       normalize.onFirstCall().resolves(normalizedExpression('AND', ['a']));
       normalize.onSecondCall().resolves(normalizedExpression('OR', ['b', 'c']));
       const insertAssignments = sinon
-        .stub(SubmissionFeatureSecurityRepository.prototype, 'insertScreenedSubmissionFeatureSecurity')
+        .stub(SubmissionFeatureSecurityService.prototype, 'insertScreenedSubmissionFeatureSecurity')
         .resolves({ matched_feature_count: 3, inserted_count: 2 });
-      const deleteEmptyAssignments = sinon
-        .stub(SubmissionFeatureSecurityRepository.prototype, 'deleteEmptySubmissionUploadSecurityAssignments')
-        .resolves();
 
       await service.screenSubmissionUpload('upload-uuid-1', 1, 'job-uuid-1');
 
@@ -135,16 +132,7 @@ describe('SubmissionUploadSecurityService', () => {
         matchedFeatureCount: 3,
         insertedAssignmentCount: 2
       });
-      expect(deleteEmptyAssignments).to.have.been.calledOnceWith('upload-uuid-1');
-      sinon.assert.callOrder(
-        insertReview,
-        insertEvent,
-        getRules,
-        insertAssignments,
-        deleteEmptyAssignments,
-        completeReview,
-        completeEvent
-      );
+      sinon.assert.callOrder(insertReview, insertEvent, getRules, insertAssignments, completeReview, completeEvent);
     });
 
     it('records every rule as skipped when none has an active expression', async () => {
@@ -161,7 +149,7 @@ describe('SubmissionUploadSecurityService', () => {
       ]);
       const readTree = sinon.stub(ExpressionTreeService.prototype, 'readExpressionTree');
       const insertAssignments = sinon
-        .stub(SubmissionFeatureSecurityRepository.prototype, 'insertScreenedSubmissionFeatureSecurity')
+        .stub(SubmissionFeatureSecurityService.prototype, 'insertScreenedSubmissionFeatureSecurity')
         .resolves({ matched_feature_count: 0, inserted_count: 0 });
 
       await service.screenSubmissionUpload('upload-uuid-1', 1, 'job-uuid-1');
@@ -197,12 +185,8 @@ describe('SubmissionUploadSecurityService', () => {
       const failure = new Error('Feature property not found');
       sinon.stub(ExpressionTreeNormalizationService.prototype, 'normalize').rejects(failure);
       const insertAssignments = sinon.stub(
-        SubmissionFeatureSecurityRepository.prototype,
+        SubmissionFeatureSecurityService.prototype,
         'insertScreenedSubmissionFeatureSecurity'
-      );
-      const deleteEmptyAssignments = sinon.stub(
-        SubmissionFeatureSecurityRepository.prototype,
-        'deleteEmptySubmissionUploadSecurityAssignments'
       );
 
       let caught: unknown;
@@ -214,7 +198,6 @@ describe('SubmissionUploadSecurityService', () => {
 
       expect(caught).to.equal(failure);
       expect(insertAssignments).not.to.have.been.called;
-      expect(deleteEmptyAssignments).not.to.have.been.called;
       expect(completeReview).not.to.have.been.called;
       expect(completeEvent).not.to.have.been.called;
     });
@@ -230,7 +213,7 @@ describe('SubmissionUploadSecurityService', () => {
       );
       sinon.stub(SecurityRuleService.prototype, 'getScreenableSecurityRules').resolves([]);
       sinon
-        .stub(SubmissionFeatureSecurityRepository.prototype, 'insertScreenedSubmissionFeatureSecurity')
+        .stub(SubmissionFeatureSecurityService.prototype, 'insertScreenedSubmissionFeatureSecurity')
         .resolves({ matched_feature_count: 0, inserted_count: 0 });
       const failure = new Error('Review completion failed');
       completeReview.rejects(failure);

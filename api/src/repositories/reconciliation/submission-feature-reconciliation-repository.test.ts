@@ -29,7 +29,7 @@ describe('SubmissionFeatureReconciliationRepository', () => {
     expect(await repository.findPredecessorSubmissionUploadId('upload-id', 9)).to.equal('predecessor-upload-id');
     const text = sql.firstCall.args[0].text as string;
     expect(text).to.include('candidate.successor_submission_upload_id =');
-    expect(text).to.include('FOR UPDATE OF candidate');
+    expect(text).to.include('FOR NO KEY UPDATE OF candidate');
     expect(text).to.not.include('submission_upload_status');
     expect(text).to.not.include("candidate.status = 'indexed'");
     expect(text).to.not.include('candidate.record_end_date IS NULL');

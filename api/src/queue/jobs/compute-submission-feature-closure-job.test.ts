@@ -7,6 +7,7 @@ import { getMockDBConnection, mockQueryResult } from '../../__mocks__/db';
 import * as db from '../../database/db';
 import { SecurityScopeService } from '../../services/access-policy/security-scope-service';
 import { SubmissionFeatureClosureService } from '../../services/submission-feature-closure-service';
+import { SubmissionFeatureSecurityService } from '../../services/submission-feature-security-service';
 import { SubmissionUploadService } from '../../services/upload/submission-upload-service';
 import { publisherDependencies } from '../publisher';
 import {
@@ -99,6 +100,59 @@ describe('computeSubmissionFeatureClosureJobHandler', () => {
     }
 
     expect(rollbackStub).to.have.been.calledOnce;
+  });
+
+  it('should recompute coverage after the closure and before the scope refresh, then commit', async () => {
+    // Verifies: coverage is computed from the new closure, and the refresh is queued only once it is stored
+
+    // Step 1: Stub the connection and the steps of the job
+    const commit = sinon.stub().resolves();
+    const connection = getMockDBConnection({ commit });
+    sinon.stub(db.dbDependencies, 'getAPIUserDBConnection').returns(connection);
+    const computeClosure = sinon
+      .stub(SubmissionFeatureClosureService.prototype, 'computeClosureForSubmission')
+      .resolves({ insertedCount: 42 });
+    const recomputeCoverage = sinon
+      .stub(SubmissionFeatureSecurityService.prototype, 'recomputeSecurityCoverageForSubmission')
+      .resolves();
+    const triggerRefresh = SecurityScopeService.prototype
+      .publishScopeFeatureBitmapRefreshJobsForSubmission as sinon.SinonStub;
+
+    // Step 2: Run the job
+    await computeSubmissionFeatureClosureJobHandler([createMockJob({ submissionUploadId: 'upload-uuid-1' })]);
+
+    // Step 3: Verify the order, the submission, and that coverage uses the job's own transaction
+    sinon.assert.callOrder(computeClosure, recomputeCoverage, triggerRefresh, commit);
+    sinon.assert.calledOnceWithExactly(recomputeCoverage, 1);
+    expect(recomputeCoverage.firstCall.thisValue.connection).to.equal(connection);
+  });
+
+  it('should roll back, rethrow and queue no scope refresh when the coverage recompute fails', async () => {
+    // Verifies: a failed recompute takes the new closure with it, so features stay hidden until a retry succeeds
+
+    // Step 1: Stub the connection and the steps of the job, with the recompute failing
+    const commit = sinon.stub().resolves();
+    const rollback = sinon.stub().resolves();
+    sinon.stub(db.dbDependencies, 'getAPIUserDBConnection').returns(getMockDBConnection({ commit, rollback }));
+    sinon
+      .stub(SubmissionFeatureClosureService.prototype, 'computeClosureForSubmission')
+      .resolves({ insertedCount: 42 });
+    const failure = new Error('Coverage recompute failed');
+    sinon.stub(SubmissionFeatureSecurityService.prototype, 'recomputeSecurityCoverageForSubmission').rejects(failure);
+
+    // Step 2: Run the job
+    let thrown: unknown;
+    try {
+      await computeSubmissionFeatureClosureJobHandler([createMockJob({ submissionUploadId: 'upload-uuid-1' })]);
+    } catch (error) {
+      thrown = error;
+    }
+
+    // Step 3: Verify the error reaches pg-boss and nothing is kept or queued
+    expect(thrown).to.equal(failure);
+    sinon.assert.calledOnce(rollback);
+    sinon.assert.notCalled(commit);
+    expect(SecurityScopeService.prototype.publishScopeFeatureBitmapRefreshJobsForSubmission).not.to.have.been.called;
   });
 });
 
