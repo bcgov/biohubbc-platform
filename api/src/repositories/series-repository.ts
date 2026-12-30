@@ -8,6 +8,7 @@ import {
   AccessibleSeriesFilters,
   CreateSeriesWithTeam,
   MatchedSeries,
+  PublicSeries,
   SeriesListFilters,
   SeriesRecord,
   SeriesWithAccessiblePath,
@@ -19,7 +20,7 @@ import {
 } from '../models/series';
 import { ApiPaginationOptions } from '../zod-schema/pagination';
 import { BaseRepository } from './base-repository';
-import { buildSeriesPathSubquery } from './sql-fragments';
+import { buildSeriesIsPublicPredicate, buildSeriesPathSubquery } from './sql-fragments';
 
 /**
  * The columns of a `series` row, in the order of {@link SeriesRecord}.
@@ -567,6 +568,62 @@ export class SeriesRepository extends BaseRepository {
     `);
 
     const response = await this.connection.sql(sqlStatement, SubmissionWithUploadCount);
+
+    return response.rows;
+  }
+
+  /**
+   * Find an active series that is public, with its path from the root down to itself.
+   *
+   * @param {number} seriesId - The series to find.
+   * @return {Promise<PublicSeries | undefined>} The series, or undefined when it does not exist, has ended or is not
+   * public.
+   * @memberof SeriesRepository
+   */
+  async findPublicSeries(seriesId: number): Promise<PublicSeries | undefined> {
+    // The path subquery and the public predicate are raw, zero-placeholder SQL and must be appended as text.
+    const sqlStatement = SQL`
+      SELECT
+        s.series_id,
+        s.name,
+        s.description,
+        sp.path
+      FROM series s
+      JOIN LATERAL `
+      .append(buildSeriesPathSubquery('s.series_id'))
+      .append(
+        SQL` sp ON true
+      WHERE s.series_id = ${seriesId}
+        AND s.record_end_date IS NULL
+        AND `
+      )
+      .append(buildSeriesIsPublicPredicate('s.series_id'))
+      .append(';');
+
+    const response = await this.connection.sql(sqlStatement, PublicSeries);
+
+    return response.rows[0];
+  }
+
+  /**
+   * Get the active direct subseries of a series that are public, by name.
+   *
+   * @param {number} seriesId - The series whose subseries are listed.
+   * @return {Promise<Subseries[]>} Every public subseries.
+   * @memberof SeriesRepository
+   */
+  async getPublicSubseries(seriesId: number): Promise<Subseries[]> {
+    // The public predicate is raw, zero-placeholder SQL and must be appended as text.
+    const sqlStatement = SQL`
+      SELECT child.series_id, child.name, child.description
+      FROM series child
+      WHERE child.parent_series_id = ${seriesId}
+        AND child.record_end_date IS NULL
+        AND `
+      .append(buildSeriesIsPublicPredicate('child.series_id'))
+      .append(' ORDER BY lower(child.name), child.series_id;');
+
+    const response = await this.connection.sql(sqlStatement, Subseries);
 
     return response.rows;
   }

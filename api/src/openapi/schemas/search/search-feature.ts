@@ -1,4 +1,5 @@
 import { OpenAPIV3 } from 'openapi-types';
+import { MAX_INTEGER_ID } from '../../../constants/database';
 import { PredicateOperator } from '../../../models/expression-predicate';
 import { GeoJSON } from '../geoJson';
 import { cursorPaginationRequestBodySchema, cursorPaginationResponseSchema } from '../pagination';
@@ -117,6 +118,9 @@ const submissionIdsSchema: OpenAPIV3.SchemaObject = {
   items: { type: 'integer', minimum: 1 }
 };
 
+/** Optional series scope shared by feature searches and their counts: the series and every series under it. */
+const seriesIdSchema: OpenAPIV3.SchemaObject = { type: 'integer', minimum: 1, maximum: MAX_INTEGER_ID };
+
 /**
  * Feature search request body
  */
@@ -130,6 +134,7 @@ export const featureSearchRequestBodySchema: OpenAPIV3.RequestBodyObject = {
         properties: {
           expression: featureSearchExpressionTreeSchema,
           submissionIds: submissionIdsSchema,
+          seriesId: seriesIdSchema,
           pagination: cursorPaginationRequestBodySchema
         },
         description: 'Optional expression tree and pagination. Omit expression to list target features.'
@@ -150,7 +155,8 @@ export const featureSearchCountRequestBodySchema: OpenAPIV3.RequestBodyObject = 
         additionalProperties: false,
         properties: {
           expression: featureSearchExpressionTreeSchema,
-          submissionIds: submissionIdsSchema
+          submissionIds: submissionIdsSchema,
+          seriesId: seriesIdSchema
         }
       }
     }
@@ -177,7 +183,7 @@ export const featureSearchResponseSchema: OpenAPIV3.SchemaObject = {
     has_inaccessible_secured_features: {
       type: 'boolean',
       description:
-        'True when any secured target feature matches the complete search expression but is inaccessible to the caller. Independent of cursor pagination.'
+        'True when any secured target feature matches the complete search expression but is inaccessible to the caller. Always false when the search is limited to a series that is not public. Independent of cursor pagination.'
     },
     pagination: cursorPaginationResponseSchema
   }

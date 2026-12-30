@@ -7,7 +7,12 @@ import { CountResult } from '../models/count';
 import { NormalizedExpressionTree } from '../models/expression-tree-internal';
 import { dependencies as expressionEvaluation } from './expression-evaluation';
 import { SearchFeatureRepository } from './search-feature-repository';
-import { codePropertyValueJson, featureReferencePropertyValueJson, taxonPropertyValueJson } from './sql-fragments';
+import {
+  buildSeriesIsPublicPredicate,
+  codePropertyValueJson,
+  featureReferencePropertyValueJson,
+  taxonPropertyValueJson
+} from './sql-fragments';
 
 const normalizedPredicate = (
   feature_property_id: number,
@@ -562,6 +567,27 @@ describe('SearchFeatureRepository', () => {
       expect(sql).to.include('submission_feature_security');
       // anonymous: every secured match is hidden, so no team-based accessibility probe is emitted
       expect(sql).to.not.include('team_member');
+    });
+
+    it('requires a series scope to name a public series, and leaves a search with no series scope as it is', async () => {
+      const knexSpy = Sinon.stub().resolves({ rowCount: 0, rows: [] });
+      const repository = new SearchFeatureRepository(getMockDBConnection({ knex: knexSpy }));
+
+      await repository.hasInaccessibleSecuredFeaturesByExpressionTree(
+        'survey',
+        null,
+        { type: 'anonymous' },
+        { seriesId: 9 }
+      );
+      await repository.hasInaccessibleSecuredFeaturesByExpressionTree(
+        'survey',
+        null,
+        { type: 'anonymous' },
+        { submissionIds: [3] }
+      );
+
+      expect(knexSpy.firstCall.args[0].toString()).to.include(buildSeriesIsPublicPredicate('9'));
+      expect(knexSpy.secondCall.args[0].toString()).to.not.include('public_series_node');
     });
 
     it('should return true when the EXISTS probe yields a row and false otherwise', async () => {

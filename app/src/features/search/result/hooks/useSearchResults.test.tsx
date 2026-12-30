@@ -549,6 +549,40 @@ describe('useSearchResults', () => {
     );
   });
 
+  it('searches and counts within a series, and searches again when the series changes', async () => {
+    const { rerender } = renderHook(
+      ({ seriesId }) => useSearchResults('species_observation', true, null, undefined, seriesId),
+      { initialProps: { seriesId: 7 } }
+    );
+    await act(async () => {
+      await flushQueryUpdates();
+    });
+
+    rerender({ seriesId: 8 });
+    await act(async () => {
+      await flushQueryUpdates();
+    });
+
+    expect(mockSearchFeatures.mock.calls.map(([, , , options]) => options.seriesId)).toEqual([7, 8]);
+    expect(mockCountFeatures.mock.calls.map(([, , options]) => options.seriesId)).toEqual([7, 8]);
+  });
+
+  it("shows the loading state, not the previous series' rows, while another series loads", async () => {
+    const feature = { submission_feature_id: 501 };
+    mockSearchFeatures.mockResolvedValueOnce({ ...defaultSearchFeatureResponse, features: [feature] });
+    const { result, rerender } = renderHook(
+      ({ seriesId }) => useSearchResults('species_observation', true, null, undefined, seriesId),
+      { initialProps: { seriesId: 7 } }
+    );
+    await waitFor(() => expect(result.current.rows).toEqual([feature]));
+
+    mockSearchFeatures.mockReturnValueOnce(new Promise(() => undefined));
+    rerender({ seriesId: 8 });
+
+    expect(result.current.rows).toEqual([]);
+    expect(result.current.isLoading).toBe(true);
+  });
+
   it('searches again with every input unchanged when reloaded', async () => {
     const { result } = renderHook(() => useSearchResults('species_observation', true, null));
 

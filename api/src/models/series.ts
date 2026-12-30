@@ -194,3 +194,21 @@ export const AccessibleSeriesWithContents = z.object({
   submissions: z.array(SubmissionWithUploadCount)
 });
 export type AccessibleSeriesWithContents = z.infer<typeof AccessibleSeriesWithContents>;
+
+/**
+ * A public series as anyone sees it, with its path from the root series down to itself.
+ */
+export const PublicSeries = SeriesRecord.pick({ series_id: true, name: true, description: true }).extend({
+  /** Every series from the root down to this one, the root first. */
+  path: z.array(SeriesPathItem)
+});
+export type PublicSeries = z.infer<typeof PublicSeries>;
+
+/**
+ * A public series with its public direct subseries.
+ */
+export const PublicSeriesWithSubseries = z.object({
+  series: PublicSeries,
+  subseries: z.array(Subseries)
+});
+export type PublicSeriesWithSubseries = z.infer<typeof PublicSeriesWithSubseries>;

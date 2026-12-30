@@ -400,3 +400,24 @@ export const AccessibleSeriesResponseSchema: OpenAPIV3.SchemaObject = {
     submissions: { type: 'array', items: SubmissionWithUploadCountSchema }
   }
 };
+
+/** A public series with its path, and its public direct subseries. */
+export const PublicSeriesResponseSchema: OpenAPIV3.SchemaObject = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['series', 'subseries'],
+  properties: {
+    series: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['series_id', 'name', 'description', 'path'],
+      properties: {
+        series_id: { type: 'integer', minimum: 1 },
+        name: { type: 'string' },
+        description: { type: 'string', nullable: true },
+        path: SeriesPathSchema
+      }
+    },
+    subseries: { type: 'array', items: SubseriesSchema }
+  }
+};

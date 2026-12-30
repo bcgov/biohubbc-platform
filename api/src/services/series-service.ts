@@ -8,6 +8,7 @@ import {
   AccessibleSeriesWithContents,
   CreateSeries,
   MatchedSeries,
+  PublicSeriesWithSubseries,
   SeriesListFilters,
   SeriesRecord,
   SeriesWithCounts,
@@ -380,5 +381,28 @@ export class SeriesService extends DBService {
     ]);
 
     return { series, subseries, submissions };
+  }
+
+  /**
+   * Get a public series with its path and its public direct subseries.
+   *
+   * A series that does not exist, one that has ended and one that is not public all give the same error, so the answer
+   * does not reveal that a private series exists.
+   *
+   * @param {number} seriesId - The series to get.
+   * @return {Promise<PublicSeriesWithSubseries>} The series and its public subseries.
+   * @throws {ApiNotFoundError} If the series does not exist, has ended or is not public.
+   * @memberof SeriesService
+   */
+  async getPublicSeries(seriesId: number): Promise<PublicSeriesWithSubseries> {
+    const series = await this.seriesRepository.findPublicSeries(seriesId);
+
+    if (!series) {
+      throw new ApiNotFoundError('Series not found');
+    }
+
+    const subseries = await this.seriesRepository.getPublicSubseries(seriesId);
+
+    return { series, subseries };
   }
 }

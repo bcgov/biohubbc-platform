@@ -3,6 +3,7 @@ import NotFoundPage from 'features/404/NotFoundPage';
 import { DownloadPage } from 'features/download/DownloadPage';
 import { DownloadVersionPage } from 'features/download/DownloadVersionPage';
 import { SearchPage } from 'features/search/SearchPage';
+import { SeriesPage } from 'features/series/SeriesPage';
 import { SubmissionFeaturePage } from 'features/submissions/page/features/SubmissionFeaturePage';
 import { DOWNLOAD_BASE_PATH } from 'constants/download';
 import { AuthenticatedRouteGuard } from 'guards/RouteGuards';
@@ -44,6 +45,17 @@ export const AppRouter = () => {
           <BaseLayout>
             <PageTitle title="Feature Details" description="Details of a specific feature" />
             <SubmissionFeaturePage />
+          </BaseLayout>
+        }
+      />
+
+      {/* Public series page: a series has one once it, or a series under it, holds published data that is not secured. */}
+      <Route
+        path="/series/:seriesId"
+        element={
+          <BaseLayout>
+            <PageTitle title="Series" description="A series of submissions and its published features" />
+            <SeriesPage />
           </BaseLayout>
         }
       />

@@ -83,7 +83,7 @@ export function searchFeatures(): RequestHandler {
         expressionTree,
         cursorPagination,
         securityContext,
-        { submissionIds: req.body.submissionIds }
+        { submissionIds: req.body.submissionIds, seriesId: req.body.seriesId }
       );
 
       await connection.commit();

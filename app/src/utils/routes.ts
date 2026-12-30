@@ -234,3 +234,11 @@ export const buildAdminSeriesPath = (seriesId: number): string => `/admin/series
  * @returns {string} Portal series page path.
  */
 export const buildPortalSeriesPath = (seriesId: number): string => `/portal/series/${seriesId}`;
+
+/**
+ * Builds the path of a series' public page.
+ *
+ * @param {number} seriesId - The series.
+ * @returns {string} Public series page path.
+ */
+export const buildSeriesPath = (seriesId: number): string => `/series/${seriesId}`;

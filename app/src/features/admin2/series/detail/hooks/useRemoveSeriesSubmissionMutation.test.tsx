@@ -3,6 +3,7 @@ import { useDialogContext } from 'hooks/useContext';
 import { ISeriesSubmission } from 'interfaces/useSeriesApi.interface';
 import { createTestQueryClient } from 'test-helpers/query-client';
 import { act, renderHook, waitFor } from 'test-helpers/test-utils';
+import { searchQueryKeys } from 'utils/query-keys/search-query-keys';
 import { seriesQueryKeys } from 'utils/query-keys/series-query-keys';
 import { Mock } from 'vitest';
 import { useRemoveSeriesSubmissionMutation } from './useRemoveSeriesSubmissionMutation';
@@ -69,16 +70,19 @@ describe('useRemoveSeriesSubmissionMutation', () => {
   it.each([
     ['succeeds', () => Promise.resolve()],
     ['fails', () => Promise.reject(new Error('Submission not found'))]
-  ])('drops the cached series queries when a removal %s', async (_outcome, respond) => {
+  ])('drops the cached series queries and feature searches when a removal %s', async (_outcome, respond) => {
     updateSubmissionSeries.mockImplementation(respond);
     const queryClient = createTestQueryClient();
     const submissionsKey = seriesQueryKeys.adminSubmissions(3, { page: 1, limit: 10 });
+    const seriesSearchKey = searchQueryKeys.featureCount('survey', undefined, null, 3);
     queryClient.setQueryData(submissionsKey, 'old');
+    queryClient.setQueryData(seriesSearchKey, 'old');
     const { result } = renderHook(() => useRemoveSeriesSubmissionMutation(3), { queryClient });
 
     act(() => result.current.mutate(submission));
 
     await waitFor(() => expect(setSnackbar).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(queryClient.getQueryData(submissionsKey)).toBeUndefined());
+    expect(queryClient.getQueryData(seriesSearchKey)).toBeUndefined();
   });
 });

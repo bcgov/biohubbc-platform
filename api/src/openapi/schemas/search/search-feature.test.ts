@@ -1,6 +1,8 @@
+import Ajv from 'ajv';
 import { expect } from 'chai';
 import { describe } from 'mocha';
 import { OpenAPIV3 } from 'openapi-types';
+import { MAX_INTEGER_ID } from '../../../constants/database';
 import {
   featureSearchCountRequestBodySchema,
   featureSearchCountResponseSchema,
@@ -119,4 +121,26 @@ describe('featureSearchRequestBodySchema', () => {
     expect(schema.properties).to.have.property('expression');
     expect(schema.properties).to.not.have.property('pagination');
   });
+
+  for (const { label, requestBody } of [
+    { label: 'search', requestBody: featureSearchRequestBodySchema },
+    { label: 'count', requestBody: featureSearchCountRequestBodySchema }
+  ]) {
+    it(`takes an optional series in a ${label} body, as a positive integer an id column can hold`, () => {
+      const bodySchema = requestBody.content['application/json'].schema as OpenAPIV3.SchemaObject;
+      const bodyProperties = bodySchema.properties as Record<string, OpenAPIV3.SchemaObject>;
+      const validate = new Ajv({ strict: false }).compile(bodyProperties.seriesId);
+
+      expect(bodySchema.required).to.be.undefined;
+      expect([1, MAX_INTEGER_ID, 0, MAX_INTEGER_ID + 1, 1.5, '5', null].map((value) => validate(value))).to.deep.equal([
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false
+      ]);
+    });
+  }
 });

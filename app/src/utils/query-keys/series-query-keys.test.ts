@@ -56,4 +56,8 @@ describe('seriesQueryKeys', () => {
     expect(seriesQueryKeys.userList(params)).toEqual(['series', 'user', 'list', params]);
     expect(seriesQueryKeys.userDetail(7)).toEqual(['series', 'user', 'detail', 7]);
   });
+
+  it('keys the public page of a series by the series, apart from its Portal and administrative pages', () => {
+    expect(seriesQueryKeys.publicDetail(7)).toEqual(['series', 'public', 7]);
+  });
 });

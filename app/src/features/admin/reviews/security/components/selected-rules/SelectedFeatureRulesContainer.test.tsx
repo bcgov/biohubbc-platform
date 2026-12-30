@@ -1,6 +1,7 @@
 import { searchQueryKeys } from 'utils/query-keys/search-query-keys';
 import { QueryClient } from '@tanstack/react-query';
 import { submissionUploadQueryKeys } from 'features/admin/reviews/submission-upload-query-keys';
+import { seriesQueryKeys } from 'utils/query-keys/series-query-keys';
 import { submissionQueryKeys } from 'utils/query-keys/submission-query-keys';
 import { createTestQueryClient, spyOnInvalidatedQueryKeys } from 'test-helpers/query-client';
 import { act, fireEvent, render, screen, waitFor } from 'test-helpers/test-utils';
@@ -110,12 +111,13 @@ describe('SelectedFeatureRulesContainer', () => {
 
       fireEvent.click(await screen.findByRole('button', { name: 'Sensitive' }));
 
-      await waitFor(() => expect(invalidatedKeys()).toHaveLength(5));
+      await waitFor(() => expect(invalidatedKeys()).toHaveLength(6));
       expect(applied ? mocks.remove : mocks.apply).toHaveBeenCalledWith(15, 'upload', 'review', [10], 4, expression);
       expect(invalidatedKeys()).toEqual([
         submissionQueryKeys.submission(15),
         submissionQueryKeys.allFeatures(),
         searchQueryKeys.features(),
+        seriesQueryKeys.all(),
         submissionUploadQueryKeys.featureSearchResultsAll(feature),
         submissionUploadQueryKeys.featureRulesAll(review)
       ]);
@@ -239,7 +241,8 @@ describe('SelectedFeatureRulesContainer', () => {
     expect(invalidatedKeys()).toEqual([
       submissionQueryKeys.submission(15),
       submissionQueryKeys.allFeatures(),
-      searchQueryKeys.features()
+      searchQueryKeys.features(),
+      seriesQueryKeys.all()
     ]);
 
     await act(async () => second.resolve());
@@ -249,9 +252,11 @@ describe('SelectedFeatureRulesContainer', () => {
         submissionQueryKeys.submission(15),
         submissionQueryKeys.allFeatures(),
         searchQueryKeys.features(),
+        seriesQueryKeys.all(),
         submissionQueryKeys.submission(15),
         submissionQueryKeys.allFeatures(),
         searchQueryKeys.features(),
+        seriesQueryKeys.all(),
         submissionUploadQueryKeys.featureSearchResultsAll(feature),
         submissionUploadQueryKeys.featureRulesAll(review)
       ])
@@ -339,6 +344,7 @@ describe('SelectedFeatureRulesContainer', () => {
       submissionQueryKeys.submission(15),
       submissionQueryKeys.allFeatures(),
       searchQueryKeys.features(),
+      seriesQueryKeys.all(),
       submissionUploadQueryKeys.securityRules(review),
       submissionUploadQueryKeys.featureSearchResultsAll(feature)
     ]);

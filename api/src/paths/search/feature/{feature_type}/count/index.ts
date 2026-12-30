@@ -68,7 +68,7 @@ export function countFeatures(): RequestHandler {
         featureType,
         expressionTree,
         securityContext,
-        { submissionIds: req.body.submissionIds }
+        { submissionIds: req.body.submissionIds, seriesId: req.body.seriesId }
       );
 
       await connection.commit();

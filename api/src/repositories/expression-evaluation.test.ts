@@ -17,6 +17,7 @@ import {
   buildUrnFeatureTypeSubquery
 } from './expression-evaluation';
 import { applyTaxonExpressionOperator } from './expression-predicate-sql';
+import { buildSeriesSubtreeSubquery } from './sql-fragments';
 import { buildSubmissionUploadFeatureIdsSubquery } from './submission-upload-feature-search';
 
 const normalizedPredicate = (
@@ -59,6 +60,21 @@ const timestampPredicateSql = (operator: string, value?: string): string => {
  * @return {*}  {Knex.QueryBuilder}
  */
 const candidateQuery = (): Knex.QueryBuilder => getKnex()('candidates as c').select('c.submission_feature_id');
+
+const SCOPED_FEATURES_HEAD =
+  'select "c"."submission_feature_id" from "candidates" as "c" where "c"."submission_feature_id" in ' +
+  '(select "submission_feature_id" from "submission_feature" where ';
+
+const CLOSURE_SELF_LOOP =
+  'exists (select 1 from "submission_feature_closure" as "scope_closure" ' +
+  'where scope_closure.source_submission_feature_id = submission_feature.submission_feature_id ' +
+  'and scope_closure.target_submission_feature_id = submission_feature.submission_feature_id)';
+
+// The scope of series 7, as knex prints it with the bound id written in place of the placeholder.
+const SERIES_SCOPE =
+  '"submission_id" in (select "series_submission"."submission_id" from "submission" as "series_submission" ' +
+  'where "series_submission"."record_end_date" is null and series_submission.series_id IN ' +
+  `${buildSeriesSubtreeSubquery('7')})`;
 
 describe('expression-evaluation', () => {
   afterEach(() => {
@@ -795,11 +811,12 @@ describe('expression-evaluation', () => {
       expect(query.toString()).to.equal('select "c"."submission_feature_id" from "candidates" as "c"');
     });
 
-    it('leaves the query unchanged when the filters name no submission or upload', () => {
+    it('leaves the query unchanged when the filters name no submission, series or upload', () => {
       const query = candidateQuery();
 
       applySearchFeatureFilters(query, 'c.submission_feature_id', {
         submissionIds: [],
+        seriesId: undefined,
         submissionUploadIds: undefined
       });
 
@@ -831,6 +848,53 @@ describe('expression-evaluation', () => {
         'select "c"."submission_feature_id" from "candidates" as "c" where "c"."submission_feature_id" in ' +
           '(select "submission_feature_id" from "submission_feature" ' +
           'where "submission_upload_id" in (\'33333333-3333-3333-3333-333333333333\') and "record_end_date" is null)'
+      );
+    });
+
+    it('keeps the current features of the active submissions in a series and the series under it', () => {
+      const query = candidateQuery();
+
+      applySearchFeatureFilters(query, 'c.submission_feature_id', { seriesId: 7 });
+
+      expect(query.toString()).to.equal(`${SCOPED_FEATURES_HEAD}${SERIES_SCOPE} and ${CLOSURE_SELF_LOOP})`);
+    });
+
+    it('binds the series id as a query parameter', () => {
+      const query = candidateQuery();
+
+      applySearchFeatureFilters(query, 'c.submission_feature_id', { seriesId: 7 });
+
+      const { sql, bindings } = query.toSQL().toNative();
+      expect(bindings).to.deep.equal([7]);
+      expect(sql).to.equal(
+        `${SCOPED_FEATURES_HEAD}${SERIES_SCOPE} and ${CLOSURE_SELF_LOOP})`.replace(
+          'series_subtree_anchor.series_id = 7',
+          'series_subtree_anchor.series_id = $1'
+        )
+      );
+    });
+
+    it('limits a series scope to the named submissions, testing the closure self-loop once', () => {
+      const query = candidateQuery();
+
+      applySearchFeatureFilters(query, 'c.submission_feature_id', { submissionIds: [3, 5], seriesId: 7 });
+
+      expect(query.toString()).to.equal(
+        `${SCOPED_FEATURES_HEAD}"submission_id" in (3, 5) and ${SERIES_SCOPE} and ${CLOSURE_SELF_LOOP})`
+      );
+    });
+
+    it('limits a series scope to the named uploads', () => {
+      const query = candidateQuery();
+
+      applySearchFeatureFilters(query, 'c.submission_feature_id', {
+        seriesId: 7,
+        submissionUploadIds: ['33333333-3333-3333-3333-333333333333']
+      });
+
+      expect(query.toString()).to.equal(
+        `${SCOPED_FEATURES_HEAD}${SERIES_SCOPE} and ${CLOSURE_SELF_LOOP} ` +
+          'and "submission_upload_id" in (\'33333333-3333-3333-3333-333333333333\') and "record_end_date" is null)'
       );
     });
   });

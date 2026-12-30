@@ -87,7 +87,7 @@ export class SearchFeatureService extends DBService {
    * @param {ExpressionTree | null} expressionTree - Matching criteria, or null for all features in scope.
    * @param {ApiCursorPaginationOptions} [cursorPagination] - Optional cursor-pagination settings
    * @param {SearchFeatureSecurityContext} [securityContext] - Caller identity and access mode; defaults to anonymous
-   * @param {SearchFeatureFilters} [filters] Submission/upload scope.
+   * @param {SearchFeatureFilters} [filters] Submission, series or upload scope.
    * @return {Promise<SearchFeatureResultWithRelevancy[]>} Matching, accessible feature rows
    */
   async searchFeaturesByExpressionTree(
@@ -120,7 +120,7 @@ export class SearchFeatureService extends DBService {
    * @param {ExpressionTree | null} expressionTree - Matching criteria, or null for all features in scope.
    * @param {ApiCursorPaginationOptions} [cursorPagination] - Optional cursor-pagination settings
    * @param {SearchFeatureSecurityContext} [securityContext] - Caller identity and access mode; defaults to anonymous
-   * @param {SearchFeatureFilters} [filters] Submission/upload scope.
+   * @param {SearchFeatureFilters} [filters] Submission, series or upload scope.
    * @return {Promise<{ features: SearchFeatureResultWithRelevancy[]; properties: SearchFeatureProperty[]; has_inaccessible_secured_features: boolean; pagination: ApiCursorPaginationResults }>} Feature rows, metadata, security indicator, and adjacent-page cursors
    */
   async searchFeaturesByExpressionTreeWithMetadata(
@@ -207,7 +207,7 @@ export class SearchFeatureService extends DBService {
    * @param {NormalizedExpressionTree | null} expression Normalized criteria, or null for all features in scope.
    * @param {ApiCursorPaginationOptions} [cursorPagination] Requested cursor page.
    * @param {SearchFeatureSecurityContext} [securityContext] Search authorization context.
-   * @param {SearchFeatureFilters} [filters] Submission/upload boundaries.
+   * @param {SearchFeatureFilters} [filters] Submission, series or upload scope.
    * @returns {Promise<SearchFeaturePage>} Feature page with adjacent-page cursors.
    */
   private async getPublishedSearchFeaturePage(
@@ -291,7 +291,7 @@ export class SearchFeatureService extends DBService {
    * @param {string} anchorFeatureType - Target feature type returned by the search.
    * @param {ExpressionTree | null} expressionTree - Matching criteria, or null for all features in scope.
    * @param {SearchFeatureSecurityContext} [securityContext] - Caller identity and access mode; defaults to anonymous.
-   * @param {SearchFeatureFilters} [filters] Submission/upload scope.
+   * @param {SearchFeatureFilters} [filters] Submission, series or upload scope.
    * @return {Promise<number>} Matching feature count.
    */
   async countSearchFeaturesByExpressionTree(

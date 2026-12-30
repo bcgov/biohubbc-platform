@@ -61,10 +61,12 @@ export type SearchSummaryResponse = z.infer<typeof SearchSummaryResponse>;
  * should not be added here.
  *
  * Keep this interface limited to submission-domain boundaries that cannot be
- * represented as feature expressions, such as submission IDs and submission upload IDs.
+ * represented as feature expressions, such as submission IDs, a series and submission upload IDs.
  */
 export interface SearchFeatureFilters {
   submissionIds?: number[];
+  /** Series whose active submissions, and those of every active series under it, are searched. */
+  seriesId?: number;
   submissionUploadIds?: string[];
 }
 
