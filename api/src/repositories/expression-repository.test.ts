@@ -16,50 +16,50 @@ describe('ExpressionRepository', () => {
     sinon.restore();
   });
 
-  describe('insertExpressionAnchor', () => {
-    it('returns inserted expression row when a new expression is inserted', async () => {
-      const knexStub = sinon.stub().resolves(mockQueryResult([{ ...expressionRow, inserted: true }], 1));
+  describe('insertExpressionAnchors', () => {
+    const secondExpressionRow = {
+      expression_id: 'cad3d2ef-639c-4d4d-8e69-b550ecf45fa8',
+      operator: 'OR',
+      expression_hash: 'hash-2'
+    };
+
+    it('inserts new expressions in hash order with one query', async () => {
+      const insertedRows = [expressionRow, secondExpressionRow];
+      const knexStub = sinon.stub().resolves(mockQueryResult(insertedRows, 2));
       const repository = new ExpressionRepository(getMockDBConnection({ knex: knexStub }));
 
-      const result = await repository.insertExpressionAnchor('AND', 'hash-1');
-      expect(result).to.eql({ ...expressionRow, inserted: true });
+      const result = await repository.insertExpressionAnchors([
+        { operator: 'OR', expression_hash: 'hash-2' },
+        { operator: 'AND', expression_hash: 'hash-1' }
+      ]);
+
+      expect(result).to.eql(insertedRows);
       expect(knexStub.callCount).to.equal(1);
+      expect(knexStub.firstCall.args[0].toSQL().bindings).to.eql(['hash-1', 'AND', 'hash-2', 'OR']);
       // The conflict target is what turns a concurrent duplicate write into a no-op instead of an
       // aborted transaction.
       expect(knexStub.firstCall.args[0].toString().toLowerCase()).to.include('on conflict');
     });
 
-    it('adopts the concurrent winner row when the insert conflicts', async () => {
-      const knexStub = sinon.stub();
-      // First call: the conflicting insert returns no rows. Second call: the re-read by hash.
-      knexStub.onFirstCall().resolves(mockQueryResult([], 0));
-      knexStub.onSecondCall().resolves(mockQueryResult([expressionRow], 1));
+    it('returns only the rows it inserted when a hash conflicts', async () => {
+      const knexStub = sinon.stub().resolves(mockQueryResult([secondExpressionRow], 1));
       const repository = new ExpressionRepository(getMockDBConnection({ knex: knexStub }));
 
-      const result = await repository.insertExpressionAnchor('AND', 'hash-1');
+      const result = await repository.insertExpressionAnchors([
+        { operator: 'AND', expression_hash: 'hash-1' },
+        { operator: 'OR', expression_hash: 'hash-2' }
+      ]);
 
-      expect(result).to.eql({ ...expressionRow, inserted: false });
-      expect(knexStub.callCount).to.equal(2);
-    });
-  });
-
-  describe('findExpressionByHash', () => {
-    it('returns active expression by hash', async () => {
-      const knexStub = sinon.stub().resolves(mockQueryResult([expressionRow], 1));
-      const repository = new ExpressionRepository(getMockDBConnection({ knex: knexStub }));
-
-      const result = await repository.findExpressionByHash('hash-1');
-
-      expect(result).to.eql(expressionRow);
+      expect(result).to.eql([secondExpressionRow]);
       expect(knexStub.callCount).to.equal(1);
     });
 
-    it('returns null when missing', async () => {
-      const knexStub = sinon.stub().resolves(mockQueryResult([], 0));
+    it('returns an empty list without querying when there is nothing to insert', async () => {
+      const knexStub = sinon.stub();
       const repository = new ExpressionRepository(getMockDBConnection({ knex: knexStub }));
 
-      const result = await repository.findExpressionByHash('hash-1');
-      expect(result).to.equal(null);
+      expect(await repository.insertExpressionAnchors([])).to.eql([]);
+      expect(knexStub.callCount).to.equal(0);
     });
   });
 

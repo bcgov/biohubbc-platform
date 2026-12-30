@@ -2,8 +2,8 @@ import { expect } from 'chai';
 import { describe } from 'mocha';
 import sinon from 'sinon';
 import { getMockDBConnection } from '../__mocks__/db';
-import { ApiGeneralError, ApiValidationError } from '../errors/api-error';
-import { Expression, ExpressionFeatureProperty, ResolvedExpressionAnchor } from '../models/expression';
+import { ApiExecuteSQLError, ApiGeneralError, ApiValidationError } from '../errors/api-error';
+import { Expression, ExpressionFeatureProperty } from '../models/expression';
 import { ExpressionClause } from '../models/expression-clause';
 import { ExpressionTree, ExpressionTreeClause, ExpressionTreePredicate } from '../models/expression-tree';
 import {
@@ -12,7 +12,7 @@ import {
   NormalizedExpressionTreePredicate
 } from '../models/expression-tree-internal';
 import { ExpressionPredicatePropertyMetadata, FEATURE_PROPERTY_TYPE } from '../models/feature-property';
-import { Predicate, ReadPredicateNodeRow, ResolvedPredicateAnchor } from '../models/predicate';
+import { Predicate, ReadPredicateNodeRow } from '../models/predicate';
 import { ExpressionClauseRepository } from '../repositories/expression-clause-repository';
 import { ExpressionRepository } from '../repositories/expression-repository';
 import { FeaturePropertyRepository } from '../repositories/feature-property-repository';
@@ -109,11 +109,27 @@ const normalizeExpressionTreeForTest = (tree: ExpressionTree): NormalizedExpress
   return { ...expression, clauses: expression.clauses.map(normalizeClauseForTest) };
 };
 
+/** Insert every predicate anchor as a new row, with the ids `pred-1`, `pred-2`, and so on. */
+const stubInsertPredicateAnchors = () => {
+  let count = 0;
+  return sinon
+    .stub(PredicateRepository.prototype, 'insertPredicateAnchors')
+    .callsFake(async (payloads) => payloads.map((payload) => ({ ...payload, predicate_id: `pred-${++count}` })));
+};
+
+/** Insert every expression anchor as a new row, with the given ids in turn. */
+const stubInsertExpressionAnchors = (...expressionIds: string[]) => {
+  let count = 0;
+  return sinon
+    .stub(ExpressionRepository.prototype, 'insertExpressionAnchors')
+    .callsFake(async (anchors) => anchors.map((anchor) => ({ ...anchor, expression_id: expressionIds[count++] })));
+};
+
 describe('ExpressionTreeService', () => {
   beforeEach(() => {
     sinon
-      .stub(ExpressionTreeNormalizationService.prototype, 'normalize')
-      .callsFake(async (tree: ExpressionTree) => normalizeExpressionTreeForTest(tree));
+      .stub(ExpressionTreeNormalizationService.prototype, 'normalizeExpressions')
+      .callsFake(async (trees: ExpressionTree[]) => trees.map(normalizeExpressionTreeForTest));
   });
 
   afterEach(() => {
@@ -124,51 +140,16 @@ describe('ExpressionTreeService', () => {
     it('writes expression_clause rows with predicate/child targets and expression operator', async () => {
       const service = new ExpressionTreeService(getMockDBConnection());
 
-      sinon
-        .stub(ExpressionRepository.prototype, 'insertExpressionAnchor')
-        .onFirstCall()
-        .resolves({
-          expression_id: 'expr-2',
-          operator: 'AND',
-          expression_hash: 'expr-hash-2',
-          inserted: true
-        } as ResolvedExpressionAnchor)
-        .onSecondCall()
-        .resolves({
-          expression_id: 'expr-1',
-          operator: 'OR',
-          expression_hash: 'expr-hash-1',
-          inserted: true
-        } as ResolvedExpressionAnchor);
-
-      sinon
-        .stub(PredicateRepository.prototype, 'insertPredicateAnchor')
-        .onFirstCall()
-        .resolves({
-          predicate_id: 'pred-1',
-          feature_property_id: 10,
-          blueprint_feature_type_property_id: 1,
-          feature_property_type_id: 1,
-          predicate_hash: 'p1',
-          inserted: true
-        } as ResolvedPredicateAnchor)
-        .onSecondCall()
-        .resolves({
-          predicate_id: 'pred-2',
-          feature_property_id: 20,
-          blueprint_feature_type_property_id: 2,
-          feature_property_type_id: 2,
-          predicate_hash: 'p2',
-          inserted: true
-        } as ResolvedPredicateAnchor);
+      stubInsertExpressionAnchors('expr-2', 'expr-1');
+      stubInsertPredicateAnchors();
 
       sinon.stub(PredicateRepository.prototype, 'getPredicatesByHashes').resolves([] as Predicate[]);
       sinon.stub(ExpressionRepository.prototype, 'getExpressionsByHashes').resolves([] as Expression[]);
-      sinon.stub(PredicateRepository.prototype, 'writePredicatePayload').resolves();
+      sinon.stub(PredicateRepository.prototype, 'insertPredicatePayloads').resolves();
 
       const insertExpressionClausesStub = sinon
         .stub(ExpressionClauseRepository.prototype, 'insertExpressionClauses')
-        .resolves([] as ExpressionClause[]);
+        .resolves();
 
       await service.writeExpressionTree({
         type: 'expression',
@@ -225,20 +206,8 @@ describe('ExpressionTreeService', () => {
     it('reuses existing predicate and expression anchors when hashes match', async () => {
       const service = new ExpressionTreeService(getMockDBConnection());
 
-      const insertPredicateAnchorStub = sinon.stub(PredicateRepository.prototype, 'insertPredicateAnchor').resolves({
-        predicate_id: 'pred-1',
-        feature_property_id: 10,
-        blueprint_feature_type_property_id: 1,
-        feature_property_type_id: 1,
-        predicate_hash: 'p1',
-        inserted: false
-      } as ResolvedPredicateAnchor);
-      const insertExpressionAnchorStub = sinon.stub(ExpressionRepository.prototype, 'insertExpressionAnchor').resolves({
-        expression_id: 'expr-1',
-        operator: 'AND',
-        expression_hash: 'expr-hash-1',
-        inserted: false
-      } as ResolvedExpressionAnchor);
+      const insertPredicateAnchorsStub = stubInsertPredicateAnchors();
+      const insertExpressionAnchorsStub = stubInsertExpressionAnchors('expr-new');
       sinon.stub(PredicateRepository.prototype, 'getPredicatesByHashes').callsFake(
         async ([predicateHash]) =>
           [
@@ -257,11 +226,13 @@ describe('ExpressionTreeService', () => {
           async ([expressionHash]) =>
             [{ expression_id: 'expr-1', operator: 'AND', expression_hash: expressionHash }] as Expression[]
         );
-      const writePredicatePayloadStub = sinon.stub(PredicateRepository.prototype, 'writePredicatePayload').resolves();
+      const insertPredicatePayloadsStub = sinon
+        .stub(PredicateRepository.prototype, 'insertPredicatePayloads')
+        .resolves();
 
       const insertExpressionClausesStub = sinon
         .stub(ExpressionClauseRepository.prototype, 'insertExpressionClauses')
-        .resolves([] as ExpressionClause[]);
+        .resolves();
 
       const result = await service.writeExpressionTree({
         type: 'expression',
@@ -278,33 +249,21 @@ describe('ExpressionTreeService', () => {
       });
 
       expect(result).to.eql({ expression_id: 'expr-1' });
-      expect(insertPredicateAnchorStub.notCalled).to.equal(true);
-      expect(insertExpressionAnchorStub.notCalled).to.equal(true);
-      expect(writePredicatePayloadStub.notCalled).to.equal(true);
+      expect(insertPredicateAnchorsStub.notCalled).to.equal(true);
+      expect(insertExpressionAnchorsStub.notCalled).to.equal(true);
+      expect(insertPredicatePayloadsStub.notCalled).to.equal(true);
       expect(insertExpressionClausesStub.notCalled).to.equal(true);
     });
 
     it('persists predicates with nullable blueprint_feature_type_property_id', async () => {
       const service = new ExpressionTreeService(getMockDBConnection());
 
-      const insertPredicateStub = sinon.stub(PredicateRepository.prototype, 'insertPredicateAnchor').resolves({
-        predicate_id: 'pred-1',
-        feature_property_id: 10,
-        blueprint_feature_type_property_id: null,
-        feature_property_type_id: 1,
-        predicate_hash: 'p1',
-        inserted: true
-      } as ResolvedPredicateAnchor);
-      sinon.stub(ExpressionRepository.prototype, 'insertExpressionAnchor').resolves({
-        expression_id: 'expr-1',
-        operator: 'AND',
-        expression_hash: 'expr-hash-1',
-        inserted: true
-      } as ResolvedExpressionAnchor);
+      const insertPredicateStub = stubInsertPredicateAnchors();
+      stubInsertExpressionAnchors('expr-1');
       sinon.stub(PredicateRepository.prototype, 'getPredicatesByHashes').resolves([] as Predicate[]);
       sinon.stub(ExpressionRepository.prototype, 'getExpressionsByHashes').resolves([] as Expression[]);
-      sinon.stub(PredicateRepository.prototype, 'writePredicatePayload').resolves();
-      sinon.stub(ExpressionClauseRepository.prototype, 'insertExpressionClauses').resolves([] as ExpressionClause[]);
+      sinon.stub(PredicateRepository.prototype, 'insertPredicatePayloads').resolves();
+      sinon.stub(ExpressionClauseRepository.prototype, 'insertExpressionClauses').resolves();
 
       await service.writeExpressionTree({
         type: 'expression',
@@ -320,7 +279,8 @@ describe('ExpressionTreeService', () => {
         ]
       });
 
-      expect(insertPredicateStub.firstCall.args[0]).to.include({
+      expect(insertPredicateStub.firstCall.args[0]).to.have.length(1);
+      expect(insertPredicateStub.firstCall.args[0][0]).to.include({
         feature_property_id: 10,
         blueprint_feature_type_property_id: null,
         feature_property_type_id: 1
@@ -330,37 +290,14 @@ describe('ExpressionTreeService', () => {
     it('normalizes ILike values for case-insensitive dedupe', async () => {
       const service = new ExpressionTreeService(getMockDBConnection());
 
-      const insertPredicateStub = sinon
-        .stub(PredicateRepository.prototype, 'insertPredicateAnchor')
-        .onFirstCall()
-        .resolves({
-          predicate_id: 'pred-1',
-          feature_property_id: 10,
-          blueprint_feature_type_property_id: 1,
-          feature_property_type_id: 1,
-          predicate_hash: 'p1',
-          inserted: true
-        } as ResolvedPredicateAnchor)
-        .onSecondCall()
-        .resolves({
-          predicate_id: 'pred-2',
-          feature_property_id: 10,
-          blueprint_feature_type_property_id: 1,
-          feature_property_type_id: 1,
-          predicate_hash: 'p2',
-          inserted: true
-        } as ResolvedPredicateAnchor);
-
+      const insertPredicateStub = stubInsertPredicateAnchors();
       sinon.stub(PredicateRepository.prototype, 'getPredicatesByHashes').resolves([] as Predicate[]);
       sinon.stub(ExpressionRepository.prototype, 'getExpressionsByHashes').resolves([] as Expression[]);
-      sinon.stub(PredicateRepository.prototype, 'writePredicatePayload').resolves();
-      sinon.stub(ExpressionRepository.prototype, 'insertExpressionAnchor').resolves({
-        expression_id: 'expr-1',
-        operator: 'AND',
-        expression_hash: 'expr-hash-1',
-        inserted: true
-      } as ResolvedExpressionAnchor);
-      sinon.stub(ExpressionClauseRepository.prototype, 'insertExpressionClauses').resolves([] as ExpressionClause[]);
+      const insertPredicatePayloadsStub = sinon
+        .stub(PredicateRepository.prototype, 'insertPredicatePayloads')
+        .resolves();
+      stubInsertExpressionAnchors('expr-1');
+      sinon.stub(ExpressionClauseRepository.prototype, 'insertExpressionClauses').resolves();
 
       await service.writeExpressionTree({
         type: 'expression',
@@ -384,45 +321,30 @@ describe('ExpressionTreeService', () => {
       });
 
       expect(insertPredicateStub.callCount).to.equal(1);
+      expect(insertPredicateStub.firstCall.args[0]).to.have.length(1);
+      // The value stored is the first one in normalized clause order.
+      expect(insertPredicatePayloadsStub.args).to.eql([
+        ['string', [{ predicate_id: 'pred-1', predicate: { type: 'string', operator: 'ILike', value: 'wOLF' } }]]
+      ]);
     });
 
     it('reuses repeated child expression subtrees by hash within the same write', async () => {
       const service = new ExpressionTreeService(getMockDBConnection());
 
-      const insertPredicateStub = sinon.stub(PredicateRepository.prototype, 'insertPredicateAnchor').resolves({
-        predicate_id: 'pred-1',
-        feature_property_id: 10,
-        blueprint_feature_type_property_id: 1,
-        feature_property_type_id: 1,
-        predicate_hash: 'pred-hash-1',
-        inserted: true
-      } as ResolvedPredicateAnchor);
+      const insertPredicateStub = stubInsertPredicateAnchors();
 
-      const writePredicatePayloadStub = sinon.stub(PredicateRepository.prototype, 'writePredicatePayload').resolves();
+      const insertPredicatePayloadsStub = sinon
+        .stub(PredicateRepository.prototype, 'insertPredicatePayloads')
+        .resolves();
 
-      const insertExpressionAnchorStub = sinon
-        .stub(ExpressionRepository.prototype, 'insertExpressionAnchor')
-        .onFirstCall()
-        .resolves({
-          expression_id: 'expr-child',
-          operator: 'AND',
-          expression_hash: 'child-hash',
-          inserted: true
-        } as ResolvedExpressionAnchor)
-        .onSecondCall()
-        .resolves({
-          expression_id: 'expr-root',
-          operator: 'OR',
-          expression_hash: 'root-hash',
-          inserted: true
-        } as ResolvedExpressionAnchor);
+      const insertExpressionAnchorsStub = stubInsertExpressionAnchors('expr-child', 'expr-root');
 
       sinon.stub(PredicateRepository.prototype, 'getPredicatesByHashes').resolves([] as Predicate[]);
       sinon.stub(ExpressionRepository.prototype, 'getExpressionsByHashes').resolves([] as Expression[]);
 
       const insertExpressionClausesStub = sinon
         .stub(ExpressionClauseRepository.prototype, 'insertExpressionClauses')
-        .resolves([] as ExpressionClause[]);
+        .resolves();
 
       const repeatedChild = {
         type: 'expression' as const,
@@ -446,8 +368,10 @@ describe('ExpressionTreeService', () => {
 
       expect(result).to.eql({ expression_id: 'expr-root' });
       expect(insertPredicateStub.callCount).to.equal(1);
-      expect(writePredicatePayloadStub.callCount).to.equal(1);
-      expect(insertExpressionAnchorStub.callCount).to.equal(2);
+      expect(insertPredicateStub.firstCall.args[0]).to.have.length(1);
+      expect(insertPredicatePayloadsStub.callCount).to.equal(1);
+      expect(insertPredicatePayloadsStub.firstCall.args[1]).to.have.length(1);
+      expect(insertExpressionAnchorsStub.args.map(([anchors]) => anchors.length)).to.eql([1, 1]);
       expect(insertExpressionClausesStub.callCount).to.equal(2);
       expect(insertExpressionClausesStub.firstCall.args[0]).to.eql([
         {
@@ -476,27 +400,13 @@ describe('ExpressionTreeService', () => {
     it('hashes timestamp predicates through normalized date and time parts', async () => {
       const service = new ExpressionTreeService(getMockDBConnection());
 
-      const insertPredicateStub = sinon
-        .stub(PredicateRepository.prototype, 'insertPredicateAnchor')
-        .callsFake(async (payload) => ({
-          predicate_id: `pred-${insertPredicateStub.callCount}`,
-          feature_property_id: payload.feature_property_id,
-          blueprint_feature_type_property_id: payload.blueprint_feature_type_property_id,
-          feature_property_type_id: payload.feature_property_type_id,
-          predicate_hash: payload.predicate_hash,
-          inserted: true
-        }));
+      const insertPredicateStub = stubInsertPredicateAnchors();
 
       sinon.stub(PredicateRepository.prototype, 'getPredicatesByHashes').resolves([] as Predicate[]);
       sinon.stub(ExpressionRepository.prototype, 'getExpressionsByHashes').resolves([] as Expression[]);
-      sinon.stub(PredicateRepository.prototype, 'writePredicatePayload').resolves();
-      sinon.stub(ExpressionRepository.prototype, 'insertExpressionAnchor').resolves({
-        expression_id: 'expr-1',
-        operator: 'AND',
-        expression_hash: 'expr-hash-1',
-        inserted: true
-      } as ResolvedExpressionAnchor);
-      sinon.stub(ExpressionClauseRepository.prototype, 'insertExpressionClauses').resolves([] as ExpressionClause[]);
+      sinon.stub(PredicateRepository.prototype, 'insertPredicatePayloads').resolves();
+      stubInsertExpressionAnchors('expr-1');
+      sinon.stub(ExpressionClauseRepository.prototype, 'insertExpressionClauses').resolves();
 
       await service.writeExpressionTree({
         type: 'expression',
@@ -547,54 +457,20 @@ describe('ExpressionTreeService', () => {
         ]
       });
 
-      expect(insertPredicateStub.callCount).to.equal(3);
+      expect(insertPredicateStub.callCount).to.equal(1);
+      expect(insertPredicateStub.firstCall.args[0]).to.have.length(3);
     });
 
     it('returns a new root expression id when authored tree semantics change', async () => {
       const service = new ExpressionTreeService(getMockDBConnection());
 
-      sinon
-        .stub(ExpressionRepository.prototype, 'insertExpressionAnchor')
-        .onFirstCall()
-        .resolves({
-          expression_id: 'expr-1',
-          operator: 'AND',
-          expression_hash: 'expr-hash-1',
-          inserted: true
-        } as ResolvedExpressionAnchor)
-        .onSecondCall()
-        .resolves({
-          expression_id: 'expr-2',
-          operator: 'AND',
-          expression_hash: 'expr-hash-2',
-          inserted: true
-        } as ResolvedExpressionAnchor);
-
-      sinon
-        .stub(PredicateRepository.prototype, 'insertPredicateAnchor')
-        .onFirstCall()
-        .resolves({
-          predicate_id: 'pred-1',
-          feature_property_id: 10,
-          blueprint_feature_type_property_id: 1,
-          feature_property_type_id: 1,
-          predicate_hash: 'p1',
-          inserted: true
-        } as ResolvedPredicateAnchor)
-        .onSecondCall()
-        .resolves({
-          predicate_id: 'pred-2',
-          feature_property_id: 10,
-          blueprint_feature_type_property_id: 1,
-          feature_property_type_id: 1,
-          predicate_hash: 'p2',
-          inserted: true
-        } as ResolvedPredicateAnchor);
+      stubInsertExpressionAnchors('expr-1', 'expr-2');
+      stubInsertPredicateAnchors();
 
       sinon.stub(PredicateRepository.prototype, 'getPredicatesByHashes').resolves([] as Predicate[]);
       sinon.stub(ExpressionRepository.prototype, 'getExpressionsByHashes').resolves([] as Expression[]);
-      sinon.stub(PredicateRepository.prototype, 'writePredicatePayload').resolves();
-      sinon.stub(ExpressionClauseRepository.prototype, 'insertExpressionClauses').resolves([] as ExpressionClause[]);
+      sinon.stub(PredicateRepository.prototype, 'insertPredicatePayloads').resolves();
+      sinon.stub(ExpressionClauseRepository.prototype, 'insertExpressionClauses').resolves();
 
       const original = await service.writeExpressionTree({
         type: 'expression',
@@ -626,6 +502,146 @@ describe('ExpressionTreeService', () => {
 
       expect(original.expression_id).to.equal('expr-1');
       expect(changed.expression_id).to.equal('expr-2');
+    });
+  });
+
+  describe('writeExpressionTrees', () => {
+    const buildTree = (featurePropertyId: number, value: string | number = 'elk'): ExpressionTree => ({
+      type: 'expression',
+      operator: 'AND',
+      clauses: [
+        {
+          type: 'predicate',
+          feature_property_id: featurePropertyId,
+          blueprint_feature_type_property_id: null,
+          operator: 'Equals',
+          value
+        }
+      ]
+    });
+
+    const predicateAnchor = (featurePropertyId: number): Omit<Predicate, 'predicate_hash'> => ({
+      predicate_id: `pred-${featurePropertyId}`,
+      feature_property_id: featurePropertyId,
+      blueprint_feature_type_property_id: null,
+      feature_property_type_id: 1
+    });
+
+    it('inserts the payloads of each predicate type together', async () => {
+      // Verifies: one insert for each type present, however many predicates there are
+
+      // Step 1: Find nothing stored
+      const service = new ExpressionTreeService(getMockDBConnection());
+      sinon.stub(PredicateRepository.prototype, 'getPredicatesByHashes').resolves([]);
+      sinon.stub(ExpressionRepository.prototype, 'getExpressionsByHashes').resolves([]);
+      stubInsertPredicateAnchors();
+      stubInsertExpressionAnchors('expr-1', 'expr-2', 'expr-3');
+      sinon.stub(ExpressionClauseRepository.prototype, 'insertExpressionClauses').resolves();
+      const insertPredicatePayloadsStub = sinon
+        .stub(PredicateRepository.prototype, 'insertPredicatePayloads')
+        .resolves();
+
+      // Step 2: Write two string predicates and one number predicate
+      await service.writeExpressionTrees([buildTree(10), buildTree(20, 7), buildTree(30)]);
+
+      // Step 3: Verify the groups
+      expect(
+        insertPredicatePayloadsStub.args.map(([type, payloads]) => [type, payloads.map((row) => row.predicate_id)])
+      ).to.eql([
+        ['string', ['pred-1', 'pred-3']],
+        ['number', ['pred-2']]
+      ]);
+    });
+
+    it('throws when a predicate is neither inserted nor found again', async () => {
+      // Verifies: an unresolved predicate stops the write before any expression is inserted
+
+      const service = new ExpressionTreeService(getMockDBConnection());
+      sinon.stub(PredicateRepository.prototype, 'getPredicatesByHashes').resolves([]);
+      sinon.stub(ExpressionRepository.prototype, 'getExpressionsByHashes').resolves([]);
+      sinon.stub(PredicateRepository.prototype, 'insertPredicateAnchors').resolves([]);
+      const insertExpressionAnchorsStub = stubInsertExpressionAnchors('expr-1');
+
+      try {
+        await service.writeExpressionTrees([buildTree(10)]);
+        expect.fail();
+      } catch (error) {
+        expect(error).to.be.instanceOf(ApiExecuteSQLError);
+        expect(insertExpressionAnchorsStub.notCalled).to.equal(true);
+      }
+    });
+
+    it('throws when an expression is neither inserted nor found again', async () => {
+      // Verifies: an unresolved expression stops the write before any clause is inserted
+
+      const service = new ExpressionTreeService(getMockDBConnection());
+      sinon.stub(PredicateRepository.prototype, 'getPredicatesByHashes').resolves([]);
+      sinon.stub(ExpressionRepository.prototype, 'getExpressionsByHashes').resolves([]);
+      stubInsertPredicateAnchors();
+      sinon.stub(PredicateRepository.prototype, 'insertPredicatePayloads').resolves();
+      sinon.stub(ExpressionRepository.prototype, 'insertExpressionAnchors').resolves([]);
+      const insertExpressionClausesStub = sinon
+        .stub(ExpressionClauseRepository.prototype, 'insertExpressionClauses')
+        .resolves();
+
+      try {
+        await service.writeExpressionTrees([buildTree(10)]);
+        expect.fail();
+      } catch (error) {
+        expect(error).to.be.instanceOf(ApiExecuteSQLError);
+        expect(insertExpressionClausesStub.notCalled).to.equal(true);
+      }
+    });
+
+    it('writes payloads and clauses only for the anchors it inserted', async () => {
+      // Verifies: an anchor that a concurrent transaction inserted is reused as it is
+
+      // Step 1: Find nothing stored, then lose the race for one predicate and for the expression that uses it
+      const service = new ExpressionTreeService(getMockDBConnection());
+      const concurrentPredicateHashes: string[] = [];
+      const concurrentExpressionHashes: string[] = [];
+      const getPredicatesByHashesStub = sinon
+        .stub(PredicateRepository.prototype, 'getPredicatesByHashes')
+        .onFirstCall()
+        .resolves([]);
+      getPredicatesByHashesStub.onSecondCall().callsFake(async ([predicate_hash]) => {
+        concurrentPredicateHashes.push(predicate_hash);
+        return [{ ...predicateAnchor(10), predicate_hash }];
+      });
+      const getExpressionsByHashesStub = sinon
+        .stub(ExpressionRepository.prototype, 'getExpressionsByHashes')
+        .onFirstCall()
+        .resolves([]);
+      getExpressionsByHashesStub.onSecondCall().callsFake(async ([expression_hash]) => {
+        concurrentExpressionHashes.push(expression_hash);
+        return [{ expression_id: 'expr-concurrent', operator: 'AND', expression_hash }];
+      });
+      const insertPredicateAnchorsStub = sinon
+        .stub(PredicateRepository.prototype, 'insertPredicateAnchors')
+        .callsFake(async ([, payload]) => [{ ...predicateAnchor(20), predicate_hash: payload.predicate_hash }]);
+      const insertExpressionAnchorsStub = sinon
+        .stub(ExpressionRepository.prototype, 'insertExpressionAnchors')
+        .callsFake(async ([, anchor]) => [{ ...anchor, expression_id: 'expr-inserted' }]);
+      const insertPredicatePayloadsStub = sinon
+        .stub(PredicateRepository.prototype, 'insertPredicatePayloads')
+        .resolves();
+      const insertExpressionClausesStub = sinon
+        .stub(ExpressionClauseRepository.prototype, 'insertExpressionClauses')
+        .resolves();
+
+      // Step 2: Write one tree for each of two predicates
+      const result = await service.writeExpressionTrees([buildTree(10), buildTree(20)]);
+
+      // Step 3: Verify both ids are returned in input order, and only the inserted rows are completed
+      expect(result).to.eql(['expr-concurrent', 'expr-inserted']);
+      expect(concurrentPredicateHashes).to.eql([insertPredicateAnchorsStub.firstCall.args[0][0].predicate_hash]);
+      expect(concurrentExpressionHashes).to.eql([insertExpressionAnchorsStub.firstCall.args[0][0].expression_hash]);
+      expect(insertPredicatePayloadsStub.args).to.eql([
+        ['string', [{ predicate_id: 'pred-20', predicate: { type: 'string', operator: 'Equals', value: 'elk' } }]]
+      ]);
+      expect(insertExpressionClausesStub.args).to.eql([
+        [[{ expression_id: 'expr-inserted', sequence: 1, predicate_id: 'pred-20', child_expression_id: null }]]
+      ]);
     });
   });
 

@@ -1562,8 +1562,9 @@ describe('expression-evaluation (integration)', function () {
       const { a, b, c } = await seedLineage();
 
       // The backend accepts a scientific-name string; it resolves against the local taxon cache to a taxon_id.
-      const [ancestor] = await new TaxonomyRepository(connection).findTaxon({
-        itis_scientific_name: 'ancestora testus'
+      const [ancestor] = await new TaxonomyRepository(connection).findTaxonLookupMatches({
+        itis_tsns: [],
+        itis_scientific_names: ['ancestora testus']
       });
       expect(ancestor.taxon_id).to.equal(a);
 
@@ -1576,8 +1577,11 @@ describe('expression-evaluation (integration)', function () {
       const { a } = await seedLineage();
 
       // A numeric client value is an ITIS TSN (not a taxon_id); it resolves against the local taxon cache. 900001 is
-      // the seeded ancestor's TSN. This exercises the real findTaxon SQL for the numeric branch.
-      const [byTsn] = await new TaxonomyRepository(connection).findTaxon({ itis_tsn: 900001 });
+      // the seeded ancestor's TSN. This exercises the real findTaxonLookupMatches SQL for the numeric branch.
+      const [byTsn] = await new TaxonomyRepository(connection).findTaxonLookupMatches({
+        itis_tsns: [900001],
+        itis_scientific_names: []
+      });
       expect(byTsn.taxon_id).to.equal(a);
     });
   });

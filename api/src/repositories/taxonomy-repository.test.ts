@@ -56,102 +56,35 @@ describe('TaxonomyRepository', () => {
     });
   });
 
-  describe('findTaxon', () => {
-    const taxonRecord: TaxonRecord = {
-      taxon_id: 7,
-      itis_tsn: 180693,
-      parent_itis_tsn: null,
-      parent_taxon_id: null,
-      bc_taxon_code: null,
-      itis_scientific_name: 'Cervidae',
-      rank: 'Family',
-      common_name: null,
-      itis_data: {},
-      itis_update_date: '2020-01-01'
-    };
+  describe('findTaxonLookupMatches', () => {
+    it('returns empty without querying when no lookup value is provided', async () => {
+      const sqlStub = sinon.stub();
+      const taxonomyRepository = new TaxonomyRepository(getMockDBConnection({ sql: sqlStub }));
 
-    it('returns empty without querying when no filter value is provided', async () => {
-      const knexStub = sinon.stub();
-      const mockDBConnection = getMockDBConnection({ knex: knexStub });
+      const response = await taxonomyRepository.findTaxonLookupMatches({ itis_tsns: [], itis_scientific_names: [] });
 
-      const taxonomyRepository = new TaxonomyRepository(mockDBConnection);
-
-      const response = await taxonomyRepository.findTaxon({});
-
-      expect(response).to.be.empty;
-      expect(knexStub).to.not.have.been.called;
+      expect(response).to.eql([]);
+      expect(sqlStub).to.not.have.been.called;
     });
 
-    it('returns the matching taxon record for a TSN', async () => {
-      const mockQueryResponse = {
-        rowCount: 1,
-        rows: [taxonRecord]
-      } as unknown as Promise<QueryResult<any>>;
+    it('matches active taxa by TSN and by case-insensitive scientific name in one query', async () => {
+      const sqlStub = sinon.stub().resolves(mockQueryResult([]));
+      const taxonomyRepository = new TaxonomyRepository(getMockDBConnection({ sql: sqlStub }));
 
-      const mockDBConnection = getMockDBConnection({ knex: () => mockQueryResponse });
+      await taxonomyRepository.findTaxonLookupMatches({
+        itis_tsns: [180693, 180701],
+        itis_scientific_names: ['Cervidae', 'Cervidae', 'Bovidae']
+      });
 
-      const taxonomyRepository = new TaxonomyRepository(mockDBConnection);
-
-      const response = await taxonomyRepository.findTaxon({ itis_tsn: 180693 });
-
-      expect(response).to.eql([taxonRecord]);
-    });
-
-    it('returns the matching taxon record for a scientific name', async () => {
-      const mockQueryResponse = {
-        rowCount: 1,
-        rows: [taxonRecord]
-      } as unknown as Promise<QueryResult<any>>;
-
-      const mockDBConnection = getMockDBConnection({ knex: () => mockQueryResponse });
-
-      const taxonomyRepository = new TaxonomyRepository(mockDBConnection);
-
-      const response = await taxonomyRepository.findTaxon({ itis_scientific_name: 'Cervidae' });
-
-      expect(response).to.eql([taxonRecord]);
-    });
-
-    it('returns empty when no taxon matches the filter', async () => {
-      const mockQueryResponse = {
-        rowCount: 0,
-        rows: []
-      } as unknown as Promise<QueryResult<any>>;
-
-      const mockDBConnection = getMockDBConnection({ knex: () => mockQueryResponse });
-
-      const taxonomyRepository = new TaxonomyRepository(mockDBConnection);
-
-      const response = await taxonomyRepository.findTaxon({ itis_scientific_name: 'Notarealtaxon' });
-
-      expect(response).to.be.empty;
-    });
-
-    it('matches TSN and scientific name with a simple OR', async () => {
-      const mockQueryResponse = {
-        rowCount: 1,
-        rows: [taxonRecord]
-      } as unknown as Promise<QueryResult<any>>;
-
-      const knexStub = sinon.stub().resolves(mockQueryResponse);
-      const mockDBConnection = getMockDBConnection({ knex: knexStub });
-
-      const taxonomyRepository = new TaxonomyRepository(mockDBConnection);
-
-      const response = await taxonomyRepository.findTaxon({ itis_tsn: 180693, itis_scientific_name: 'Cervidae' });
-
-      expect(response).to.eql([taxonRecord]);
-      expect(knexStub).to.have.been.calledOnce;
-
-      const queryBuilder = knexStub.firstCall.args[0];
-      const sql = queryBuilder.toSQL().sql;
-
-      expect(sql).to.include('"itis_tsn" = ?');
-      expect(sql).to.include('or LOWER(itis_scientific_name) = LOWER(?)');
-      expect(sql).to.include('"record_end_date" is null');
-      expect(sql).to.not.include('limit');
-      expect(sql).to.not.include('bigint');
-      expect(sql).to.not.include('::text');
+      expect(sqlStub).to.have.been.calledOnce;
+      const { text, values } = sqlStub.firstCall.args[0];
+      // A repeated name is looked up once, so it cannot look like a name that matches several taxa.
+      expect(values).to.eql([
+        [180693, 180701],
+        ['Cervidae', 'Bovidae']
+      ]);
+      expect(text).to.include('LOWER(taxon.itis_scientific_name) = LOWER(lookup.itis_scientific_name)');
+      expect(text.match(/record_end_date IS NULL/g)).to.have.length(2);
     });
   });
 

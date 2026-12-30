@@ -15,10 +15,11 @@ import type {
 } from '../models/expression-tree-internal';
 import type { ExpressionPredicatePropertyMetadata } from '../models/feature-property';
 import { FEATURE_PROPERTY_TYPE } from '../models/feature-property';
-import { ItisTsnLookupValue, type FindTaxonFilters } from '../models/taxon';
+import { ItisTsnLookupValue, type TaxonLookupMatch } from '../models/taxon';
 import { FeaturePropertyRepository } from '../repositories/feature-property-repository';
 import { parseTimestamp } from '../utils/timestamp';
 import { GeoJSONGeometryZodSchema } from '../zod-schema/geoJsonZodSchema';
+import type { NormalizationLookups, UnresolvedTaxonPredicate } from './expression-tree-normalization-service.interface';
 import { TaxonomyService } from './taxonomy-service';
 
 /**
@@ -58,8 +59,51 @@ export class ExpressionTreeNormalizationService {
    * @return {Promise<NormalizedExpressionTree>} Canonical expression with resolved, typed predicates.
    */
   async normalize(expression: ExpressionTree): Promise<NormalizedExpressionTree> {
-    const metadataByProperty = new Map<string, Promise<ExpressionPredicatePropertyMetadata>>();
-    return this.normalizeExpression(this.normalizeStructure(expression), metadataByProperty);
+    const [normalizedExpression] = await this.normalizeExpressions([expression]);
+    return normalizedExpression;
+  }
+
+  /**
+   * Canonicalizes expression trees and resolves every predicate's database-backed semantics.
+   *
+   * Each distinct property is looked up once for all the trees, and all their taxon values with one query.
+   *
+   * @param {ExpressionTree[]} expressions - Structurally validated public expression trees.
+   * @return {Promise<NormalizedExpressionTree[]>} Canonical expressions with resolved, typed predicates, in input order.
+   */
+  async normalizeExpressions(expressions: ExpressionTree[]): Promise<NormalizedExpressionTree[]> {
+    const lookups = this.createLookups();
+    const normalizedExpressions = await Promise.all(
+      expressions.map((expression) => this.normalizeExpression(this.normalizeStructure(expression), lookups))
+    );
+    await this.resolveTaxonPredicates(lookups);
+    return normalizedExpressions;
+  }
+
+  /**
+   * Resolves the database-backed semantics of predicates that are not part of an expression.
+   *
+   * Each distinct property is looked up once for all the predicates, and all their taxon values with one query.
+   *
+   * @param {ExpressionTreePredicate[]} predicates - Structurally validated public predicates.
+   * @return {Promise<NormalizedExpressionTreePredicate[]>} Resolved, typed predicates, in input order.
+   */
+  async normalizePredicates(predicates: ExpressionTreePredicate[]): Promise<NormalizedExpressionTreePredicate[]> {
+    const lookups = this.createLookups();
+    const normalizedPredicates = await Promise.all(
+      predicates.map((predicate) => this.normalizePredicate(predicate, lookups))
+    );
+    await this.resolveTaxonPredicates(lookups);
+    return normalizedPredicates;
+  }
+
+  /**
+   * Creates the empty lookups for one normalization call.
+   *
+   * @return {NormalizationLookups} Empty lookups.
+   */
+  private createLookups(): NormalizationLookups {
+    return { metadataByProperty: new Map(), unresolvedTaxonPredicates: [] };
   }
 
   /**
@@ -100,17 +144,17 @@ export class ExpressionTreeNormalizationService {
    * Resolves all predicates in a structurally canonical expression tree.
    *
    * @param {ExpressionTree} expression - Structurally canonical expression tree.
-   * @param {Map<string, Promise<ExpressionPredicatePropertyMetadata>>} metadataByProperty - Request-local metadata cache.
+   * @param {NormalizationLookups} lookups - Lookups shared by the normalization call.
    * @return {Promise<NormalizedExpressionTree>} Expression containing resolved, typed predicates.
    */
   private async normalizeExpression(
     expression: ExpressionTree,
-    metadataByProperty: Map<string, Promise<ExpressionPredicatePropertyMetadata>>
+    lookups: NormalizationLookups
   ): Promise<NormalizedExpressionTree> {
     return {
       type: 'expression',
       operator: expression.operator,
-      clauses: await Promise.all(expression.clauses.map((clause) => this.normalizeClause(clause, metadataByProperty)))
+      clauses: await Promise.all(expression.clauses.map((clause) => this.normalizeClause(clause, lookups)))
     };
   }
 
@@ -120,27 +164,28 @@ export class ExpressionTreeNormalizationService {
    * Recurses through nested expressions and delegates predicate leaves to metadata-backed validation.
    *
    * @param {ExpressionTreeClause} clause - Expression or predicate clause.
-   * @param {Map<string, Promise<ExpressionPredicatePropertyMetadata>>} metadataByProperty - Request-local metadata cache.
+   * @param {NormalizationLookups} lookups - Lookups shared by the normalization call.
    * @return {Promise<NormalizedExpressionTreeClause>} Normalized clause.
    * @private
    * @memberof ExpressionTreeNormalizationService
    */
   private async normalizeClause(
     clause: ExpressionTreeClause,
-    metadataByProperty: Map<string, Promise<ExpressionPredicatePropertyMetadata>>
+    lookups: NormalizationLookups
   ): Promise<NormalizedExpressionTreeClause> {
     if (clause.type === 'expression') {
-      return this.normalizeExpression(clause, metadataByProperty);
+      return this.normalizeExpression(clause, lookups);
     }
 
-    return this.normalizePredicate(clause, metadataByProperty);
+    return this.normalizePredicate(clause, lookups);
   }
 
   /**
    * Normalizes one predicate leaf.
    *
    * Resolves the selected property, verifies operator compatibility, validates the value, and attaches the internal
-   * typed predicate used by hashing, persistence, and search SQL.
+   * typed predicate used by hashing, persistence, and search SQL. A taxon predicate gets its value afterwards, from
+   * `resolveTaxonPredicates`.
    *
    * @example
    * Input:  `{ feature_property_id: 14, operator: 'GreaterThan', value: 7 }`
@@ -148,16 +193,16 @@ export class ExpressionTreeNormalizationService {
    * `{ internal_predicate: { type: 'number', operator: 'GreaterThan', value: 7 } }`.
    *
    * @param {ExpressionTreePredicate} predicate - Public predicate leaf.
-   * @param {Map<string, Promise<ExpressionPredicatePropertyMetadata>>} metadataByProperty - Request-local metadata cache.
+   * @param {NormalizationLookups} lookups - Lookups shared by the normalization call.
    * @return {Promise<NormalizedExpressionTreePredicate>} Predicate with resolved property metadata and internal value.
    * @private
    * @memberof ExpressionTreeNormalizationService
    */
   private async normalizePredicate(
     predicate: ExpressionTreePredicate,
-    metadataByProperty: Map<string, Promise<ExpressionPredicatePropertyMetadata>>
+    lookups: NormalizationLookups
   ): Promise<NormalizedExpressionTreePredicate> {
-    const metadata = await this.getPropertyMetadata(predicate, metadataByProperty);
+    const metadata = await this.getPropertyMetadata(predicate, lookups);
 
     if (!SupportedExpressionPropertyTypes.has(metadata.feature_property_type_name)) {
       throw new ApiValidationError('Unsupported predicate property type', [
@@ -176,7 +221,7 @@ export class ExpressionTreeNormalizationService {
       ]);
     }
 
-    const internal_predicate = await this.buildInternalPredicate(predicate, propertyType);
+    const internal_predicate = this.buildInternalPredicate(predicate, propertyType, lookups);
 
     return {
       ...predicate,
@@ -197,15 +242,15 @@ export class ExpressionTreeNormalizationService {
    * separate lookups because they identify different concrete assignments.
    *
    * @param {ExpressionTreePredicate} predicate - Predicate whose property metadata is required.
-   * @param {Map<string, Promise<ExpressionPredicatePropertyMetadata>>} metadataByProperty - Request-local metadata cache.
+   * @param {NormalizationLookups} lookups - Lookups shared by the normalization call.
    * @return {Promise<ExpressionPredicatePropertyMetadata>} Active metadata matching the predicate's property identity.
    */
   private getPropertyMetadata(
     predicate: ExpressionTreePredicate,
-    metadataByProperty: Map<string, Promise<ExpressionPredicatePropertyMetadata>>
+    lookups: NormalizationLookups
   ): Promise<ExpressionPredicatePropertyMetadata> {
     const identity = `${predicate.feature_property_id}:${predicate.blueprint_feature_type_property_id ?? ''}`;
-    const cachedMetadata = metadataByProperty.get(identity);
+    const cachedMetadata = lookups.metadataByProperty.get(identity);
 
     if (cachedMetadata) {
       return cachedMetadata;
@@ -215,7 +260,7 @@ export class ExpressionTreeNormalizationService {
       predicate.feature_property_id,
       predicate.blueprint_feature_type_property_id
     );
-    metadataByProperty.set(identity, metadata);
+    lookups.metadataByProperty.set(identity, metadata);
     return metadata;
   }
 
@@ -226,14 +271,16 @@ export class ExpressionTreeNormalizationService {
    *
    * @param {ExpressionTreePredicate} predicate - Public predicate leaf.
    * @param {PredicatePropertyTypeName} propertyType - Resolved property type name.
-   * @return {Promise<InternalTypedPredicate>} Repository-ready predicate payload.
+   * @param {NormalizationLookups} lookups - Lookups shared by the normalization call.
+   * @return {InternalTypedPredicate} Repository-ready predicate payload, except for a taxon value still to be resolved.
    * @private
    * @memberof ExpressionTreeNormalizationService
    */
-  private async buildInternalPredicate(
+  private buildInternalPredicate(
     predicate: ExpressionTreePredicate,
-    propertyType: PredicatePropertyTypeName
-  ): Promise<InternalTypedPredicate> {
+    propertyType: PredicatePropertyTypeName,
+    lookups: NormalizationLookups
+  ): InternalTypedPredicate {
     // Exists means "has a value row"; typed value columns remain null.
     if (predicate.operator === 'Exists') {
       if (predicate.value !== undefined) {
@@ -276,7 +323,7 @@ export class ExpressionTreeNormalizationService {
       case FEATURE_PROPERTY_TYPE.DATETIME:
         return this.buildTimestampPredicate(predicate);
       case FEATURE_PROPERTY_TYPE.TAXON:
-        return { type: 'taxon', operator: predicate.operator, value: await this.resolveTaxonValue(predicate) };
+        return this.buildTaxonPredicate(predicate, lookups);
       case FEATURE_PROPERTY_TYPE.SPATIAL:
         return { type: 'geometry', operator: predicate.operator, value: this.requireGeometryValue(predicate) };
       case FEATURE_PROPERTY_TYPE.CODE:
@@ -314,7 +361,8 @@ export class ExpressionTreeNormalizationService {
    * @memberof ExpressionTreeNormalizationService
    */
   private requireNumberValue(predicate: ExpressionTreePredicate): number {
-    if (typeof predicate.value !== 'number') {
+    // JSON such as 1e999 parses to Infinity, which would be stored and then read back as text.
+    if (typeof predicate.value !== 'number' || !Number.isFinite(predicate.value)) {
       throw new ApiValidationError('Predicate value must be a number', [
         'ExpressionTreeNormalizationService->requireNumberValue',
         { predicate }
@@ -365,45 +413,110 @@ export class ExpressionTreeNormalizationService {
   }
 
   /**
-   * Resolve a taxon predicate value to an internal taxon id.
+   * Build an internal taxon predicate and collect it, so its value is resolved together with the others.
    *
    * The client-supplied value is an ITIS TSN (numeric or digit-only string) or an exact scientific name (string), not
-   * an internal `taxon_id`. Resolution is intentionally limited to locally stored taxa.
+   * an internal `taxon_id`.
    *
    * @param {ExpressionTreePredicate} predicate - Public taxon predicate leaf.
-   * @return {Promise<number>} Resolved taxon id.
+   * @param {NormalizationLookups} lookups - Lookups shared by the normalization call.
+   * @return {UnresolvedTaxonPredicate['internalPredicate']} Internal taxon predicate payload, without its value.
    * @private
    * @memberof ExpressionTreeNormalizationService
    */
-  private async resolveTaxonValue(predicate: ExpressionTreePredicate): Promise<number> {
+  private buildTaxonPredicate(
+    predicate: ExpressionTreePredicate,
+    lookups: NormalizationLookups
+  ): UnresolvedTaxonPredicate['internalPredicate'] {
+    const internalPredicate: UnresolvedTaxonPredicate['internalPredicate'] = {
+      type: 'taxon',
+      operator: predicate.operator
+    };
+    lookups.unresolvedTaxonPredicates.push({
+      predicate,
+      lookupValue: this.requireTaxonLookupValue(predicate),
+      internalPredicate
+    });
+    return internalPredicate;
+  }
+
+  /**
+   * Require a taxon predicate value that can be looked up.
+   *
+   * @param {ExpressionTreePredicate} predicate - Public taxon predicate leaf.
+   * @return {number | string} ITIS TSN as a number, or trimmed scientific name.
+   * @private
+   * @memberof ExpressionTreeNormalizationService
+   */
+  private requireTaxonLookupValue(predicate: ExpressionTreePredicate): number | string {
     const value = typeof predicate.value === 'string' ? predicate.value.trim() : predicate.value;
-    let filters: FindTaxonFilters;
 
     if (typeof value === 'string' && !/^\d+$/.test(value)) {
-      filters = { itis_scientific_name: value };
-    } else {
-      const parseResult = ItisTsnLookupValue.safeParse(value);
-
-      if (!parseResult.success) {
-        throw new ApiValidationError('Predicate value must be a valid ITIS TSN', [
-          'ExpressionTreeNormalizationService->resolveTaxonValue',
-          { predicate }
-        ]);
-      }
-
-      filters = { itis_tsn: parseResult.data };
+      return value;
     }
 
-    const records = await this.taxonomyService.findTaxon(filters);
+    const parseResult = ItisTsnLookupValue.safeParse(value);
 
-    if (records.length !== 1) {
-      throw new ApiValidationError(records.length ? 'Taxon value matched multiple taxa' : 'Taxon not found', [
-        'ExpressionTreeNormalizationService->resolveTaxonValue',
-        { predicate, matches: records.length }
+    if (!parseResult.success) {
+      throw new ApiValidationError('Predicate value must be a valid ITIS TSN', [
+        'ExpressionTreeNormalizationService->requireTaxonLookupValue',
+        { predicate }
       ]);
     }
 
-    return records[0].taxon_id;
+    return parseResult.data;
+  }
+
+  /**
+   * Set the taxon id of every taxon predicate collected during a normalization call.
+   *
+   * All values are looked up with one query. Resolution is intentionally limited to locally stored taxa.
+   *
+   * @param {NormalizationLookups} lookups - Lookups shared by the normalization call.
+   * @return {Promise<void>}
+   * @private
+   * @memberof ExpressionTreeNormalizationService
+   */
+  private async resolveTaxonPredicates({ unresolvedTaxonPredicates }: NormalizationLookups): Promise<void> {
+    if (unresolvedTaxonPredicates.length === 0) {
+      return;
+    }
+
+    const lookupValues = [...new Set(unresolvedTaxonPredicates.map(({ lookupValue }) => lookupValue))];
+    const matches = await this.taxonomyService.findTaxonLookupMatches({
+      itis_tsns: lookupValues.filter((value) => typeof value === 'number'),
+      itis_scientific_names: lookupValues.filter((value) => typeof value === 'string')
+    });
+
+    const matchesByLookupValue = new Map<number | string | null, TaxonLookupMatch[]>();
+    for (const match of matches) {
+      const lookupValue = match.lookup_itis_tsn ?? match.lookup_itis_scientific_name;
+      matchesByLookupValue.set(lookupValue, [...(matchesByLookupValue.get(lookupValue) ?? []), match]);
+    }
+
+    for (const { predicate, lookupValue, internalPredicate } of unresolvedTaxonPredicates) {
+      internalPredicate.value = this.resolveTaxonValue(predicate, matchesByLookupValue.get(lookupValue) ?? []);
+    }
+  }
+
+  /**
+   * Resolve a taxon predicate value to an internal taxon id.
+   *
+   * @param {ExpressionTreePredicate} predicate - Public taxon predicate leaf.
+   * @param {TaxonLookupMatch[]} matches - Locally stored taxa that match the value.
+   * @return {number} Resolved taxon id.
+   * @private
+   * @memberof ExpressionTreeNormalizationService
+   */
+  private resolveTaxonValue(predicate: ExpressionTreePredicate, matches: TaxonLookupMatch[]): number {
+    if (matches.length !== 1) {
+      throw new ApiValidationError(matches.length ? 'Taxon value matched multiple taxa' : 'Taxon not found', [
+        'ExpressionTreeNormalizationService->resolveTaxonValue',
+        { predicate, matches: matches.length }
+      ]);
+    }
+
+    return matches[0].taxon_id;
   }
 
   /**

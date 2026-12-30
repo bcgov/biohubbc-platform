@@ -17,12 +17,6 @@ export const Expression = z.object({
 
 export type Expression = z.infer<typeof Expression>;
 
-export const ResolvedExpressionAnchor = Expression.extend({
-  inserted: z.boolean()
-});
-
-export type ResolvedExpressionAnchor = z.infer<typeof ResolvedExpressionAnchor>;
-
 /**
  * One feature property an expression uses, at any level of nesting.
  */

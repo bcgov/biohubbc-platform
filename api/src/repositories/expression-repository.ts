@@ -1,84 +1,35 @@
 import { getKnex } from '../database/db';
 import { ApiExecuteSQLError, ApiNotFoundError } from '../errors/api-error';
-import { Expression, ExpressionFeatureProperty, ResolvedExpressionAnchor } from '../models/expression';
-import { LogicalOperator } from '../models/logical-operator';
+import { Expression, ExpressionFeatureProperty } from '../models/expression';
 import { BaseRepository } from './base-repository';
 import { buildExpressionPredicatesQuery } from './expression-reference-sql';
 
 export class ExpressionRepository extends BaseRepository {
   /**
-   * Insert an expression anchor row for a semantic expression hash.
+   * Insert expression anchor rows for semantic expression hashes.
    *
-   * Callers are expected to pre-read by hash and reuse existing anchors. Two concurrent writers can
-   * still both miss that pre-read; `ON CONFLICT DO NOTHING` against the active-hash unique index
-   * makes the loser wait for the winner's commit and then adopt its row (`inserted: false`), rather
-   * than aborting the loser's whole transaction with a unique violation.
+   * A hash that already has an active row is skipped and not returned. `ON CONFLICT DO NOTHING`
+   * against the active-hash unique index makes a writer that races another wait for its commit,
+   * rather than aborting the loser's whole transaction with a unique violation. Rows are inserted in
+   * hash order, so two writers with overlapping hashes wait in the same order instead of deadlocking.
    *
-   * @param {LogicalOperator} operator - Expression logical operator.
-   * @param {string} expressionHash - Deterministic semantic expression hash.
-   * @return {Promise<ResolvedExpressionAnchor>} Resolved expression row with insert-state flag.
-   * @throws {ApiExecuteSQLError} If neither the insert nor the conflict re-read yields a row.
+   * @param {Pick<Expression, 'operator' | 'expression_hash'>[]} anchors - Logical operators with their semantic hashes.
+   * @return {Promise<Expression[]>} Only the rows this call inserted.
    */
-  async insertExpressionAnchor(operator: LogicalOperator, expressionHash: string): Promise<ResolvedExpressionAnchor> {
+  async insertExpressionAnchors(anchors: Pick<Expression, 'operator' | 'expression_hash'>[]): Promise<Expression[]> {
+    if (anchors.length === 0) {
+      return [];
+    }
+
     const knex = getKnex();
     const query = knex('expression')
-      .insert({
-        operator,
-        expression_hash: expressionHash
-      })
+      .insert(anchors.toSorted((a, b) => a.expression_hash.localeCompare(b.expression_hash)))
       .onConflict(knex.raw('(expression_hash) WHERE record_end_date IS NULL'))
       .ignore()
-      .returning([
-        'expression_id',
-        knex.raw('operator::text AS operator'),
-        'expression_hash',
-        knex.raw('true AS inserted')
-      ]);
-
-    const response = await this.connection.knex(query, ResolvedExpressionAnchor);
-
-    if ((response.rowCount ?? 0) === 1) {
-      return response.rows[0];
-    }
-
-    // A concurrent identical write won the race; its committed row is the anchor to reuse.
-    const existing = await this.findExpressionByHash(expressionHash);
-
-    if (!existing) {
-      throw new ApiExecuteSQLError('Failed to insert expression anchor', [
-        'ExpressionRepository->insertExpressionAnchor',
-        'insert conflicted but no active row was found for the hash'
-      ]);
-    }
-
-    return { ...existing, inserted: false };
-  }
-
-  /**
-   * Find one active expression anchor row by semantic hash.
-   *
-   * @param {string} expressionHash - Deterministic semantic expression hash.
-   * @return {Promise<Expression | null>} Matching active row, when present.
-   * @throws {ApiExecuteSQLError} If more than one active row is returned.
-   */
-  async findExpressionByHash(expressionHash: string): Promise<Expression | null> {
-    const knex = getKnex();
-    const query = knex('expression')
-      .select(['expression_id', knex.raw('operator::text AS operator'), 'expression_hash'])
-      .where('expression_hash', expressionHash)
-      .whereNull('record_end_date');
+      .returning(['expression_id', knex.raw('operator::text AS operator'), 'expression_hash']);
 
     const response = await this.connection.knex(query, Expression);
-    const rowCount = response.rowCount ?? 0;
-
-    if (rowCount > 1) {
-      throw new ApiExecuteSQLError('Unexpected row count', [
-        'ExpressionRepository->findExpressionByHash',
-        `expected rowCount=0|1, actual rowCount=${rowCount}`
-      ]);
-    }
-
-    return response.rows[0] ?? null;
+    return response.rows;
   }
 
   /**

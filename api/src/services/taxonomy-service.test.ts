@@ -49,15 +49,20 @@ describe('TaxonomyService', () => {
     expect(taxonomyService).to.be.instanceof(TaxonomyService);
   });
 
-  describe('findTaxon', () => {
-    it('returns repository rows without throwing when none match', async () => {
+  describe('findTaxonLookupMatches', () => {
+    it('returns repository rows without throwing or fetching from ITIS when none match', async () => {
       const mockDBConnection = getMockDBConnection();
       const taxonomyService = new TaxonomyService(mockDBConnection);
-      const repo = sinon.stub(TaxonomyRepository.prototype, 'findTaxon').resolves([]);
+      const repo = sinon.stub(TaxonomyRepository.prototype, 'findTaxonLookupMatches').resolves([]);
+      const ensureStub = sinon.stub(TaxonomyService.prototype, 'ensureTaxonHierarchyByTsnIds').resolves();
 
-      const response = await taxonomyService.findTaxon({ itis_tsn: 180701 });
+      const response = await taxonomyService.findTaxonLookupMatches({
+        itis_tsns: [180701],
+        itis_scientific_names: ['Cervidae']
+      });
 
-      expect(repo).to.have.been.calledOnceWith({ itis_tsn: 180701 });
+      expect(repo).to.have.been.calledOnceWith({ itis_tsns: [180701], itis_scientific_names: ['Cervidae'] });
+      expect(ensureStub).to.not.have.been.called;
       expect(response).to.eql([]);
     });
   });

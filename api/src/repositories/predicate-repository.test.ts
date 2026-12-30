@@ -18,59 +18,47 @@ describe('PredicateRepository', () => {
     sinon.restore();
   });
 
-  describe('insertPredicateAnchor', () => {
-    it('returns inserted predicate row when a predicate anchor is created', async () => {
-      const knexStub = sinon.stub().resolves(mockQueryResult([{ ...predicateRow, inserted: true }], 1));
+  describe('insertPredicateAnchors', () => {
+    const payload = {
+      feature_property_id: 11,
+      blueprint_feature_type_property_id: 22,
+      feature_property_type_id: 3,
+      predicate_hash: 'hash-1'
+    };
+    const secondPayload = { ...payload, feature_property_id: 12, predicate_hash: 'hash-2' };
+    const secondPredicateRow = { ...secondPayload, predicate_id: 'pred-2' };
+
+    it('inserts new predicates in hash order with one query', async () => {
+      const insertedRows = [predicateRow, secondPredicateRow];
+      const knexStub = sinon.stub().resolves(mockQueryResult(insertedRows, 2));
       const repository = new PredicateRepository(getMockDBConnection({ knex: knexStub }));
 
-      const result = await repository.insertPredicateAnchor({
-        feature_property_id: 11,
-        blueprint_feature_type_property_id: 22,
-        feature_property_type_id: 3,
-        predicate_hash: 'hash-1'
-      });
+      const result = await repository.insertPredicateAnchors([secondPayload, payload]);
 
-      expect(result).to.eql({ ...predicateRow, inserted: true });
+      expect(result).to.eql(insertedRows);
       expect(knexStub.callCount).to.equal(1);
+      expect(knexStub.firstCall.args[0].toSQL().bindings).to.eql([22, 11, 3, 'hash-1', 22, 12, 3, 'hash-2']);
       // The conflict target is what turns a concurrent duplicate write into a no-op instead of an
       // aborted transaction.
       expect(knexStub.firstCall.args[0].toString().toLowerCase()).to.include('on conflict');
     });
 
-    it('adopts the concurrent winner row when the insert conflicts', async () => {
+    it('returns only the rows it inserted when a hash conflicts', async () => {
+      const knexStub = sinon.stub().resolves(mockQueryResult([secondPredicateRow], 1));
+      const repository = new PredicateRepository(getMockDBConnection({ knex: knexStub }));
+
+      const result = await repository.insertPredicateAnchors([payload, secondPayload]);
+
+      expect(result).to.eql([secondPredicateRow]);
+      expect(knexStub.callCount).to.equal(1);
+    });
+
+    it('returns an empty list without querying when there is nothing to insert', async () => {
       const knexStub = sinon.stub();
-      // First call: the conflicting insert returns no rows. Second call: the re-read by hash.
-      knexStub.onFirstCall().resolves(mockQueryResult([], 0));
-      knexStub.onSecondCall().resolves(mockQueryResult([predicateRow], 1));
       const repository = new PredicateRepository(getMockDBConnection({ knex: knexStub }));
 
-      const result = await repository.insertPredicateAnchor({
-        feature_property_id: 11,
-        blueprint_feature_type_property_id: 22,
-        feature_property_type_id: 3,
-        predicate_hash: 'hash-1'
-      });
-
-      expect(result).to.eql({ ...predicateRow, inserted: false });
-      expect(knexStub.callCount).to.equal(2);
-    });
-  });
-
-  describe('findPredicateByHash', () => {
-    it('returns active predicate by hash', async () => {
-      const knexStub = sinon.stub().resolves(mockQueryResult([predicateRow], 1));
-      const repository = new PredicateRepository(getMockDBConnection({ knex: knexStub }));
-
-      const result = await repository.findPredicateByHash('hash-1');
-      expect(result).to.eql(predicateRow);
-    });
-
-    it('returns null when missing', async () => {
-      const knexStub = sinon.stub().resolves(mockQueryResult([], 0));
-      const repository = new PredicateRepository(getMockDBConnection({ knex: knexStub }));
-
-      const result = await repository.findPredicateByHash('hash-1');
-      expect(result).to.equal(null);
+      expect(await repository.insertPredicateAnchors([])).to.eql([]);
+      expect(knexStub.callCount).to.equal(0);
     });
   });
 
@@ -85,16 +73,21 @@ describe('PredicateRepository', () => {
     });
   });
 
-  describe('writePredicatePayload', () => {
+  describe('insertPredicatePayloads', () => {
     it('inserts typed string payload', async () => {
       const knexStub = sinon.stub().resolves(mockQueryResult([], 1));
       const repository = new PredicateRepository(getMockDBConnection({ knex: knexStub }));
 
-      await repository.writePredicatePayload('pred-1', {
-        type: 'string',
-        operator: 'Equals',
-        value: 'elk'
-      });
+      await repository.insertPredicatePayloads('string', [
+        {
+          predicate_id: 'pred-1',
+          predicate: {
+            type: 'string',
+            operator: 'Equals',
+            value: 'elk'
+          }
+        }
+      ]);
 
       expect(knexStub.callCount).to.equal(1);
     });
@@ -103,14 +96,19 @@ describe('PredicateRepository', () => {
       const knexStub = sinon.stub().resolves(mockQueryResult([], 1));
       const repository = new PredicateRepository(getMockDBConnection({ knex: knexStub }));
 
-      await repository.writePredicatePayload('pred-1', {
-        type: 'geometry',
-        operator: 'Intersects',
-        value: {
-          type: 'FeatureCollection',
-          features: []
+      await repository.insertPredicatePayloads('geometry', [
+        {
+          predicate_id: 'pred-1',
+          predicate: {
+            type: 'geometry',
+            operator: 'Intersects',
+            value: {
+              type: 'FeatureCollection',
+              features: []
+            }
+          }
         }
-      });
+      ]);
 
       expect(knexStub.callCount).to.equal(1);
     });
@@ -132,11 +130,16 @@ describe('PredicateRepository', () => {
         const knexStub = sinon.stub().resolves(mockQueryResult([], 1));
         const repository = new PredicateRepository(getMockDBConnection({ knex: knexStub }));
 
-        await repository.writePredicatePayload('pred-1', {
-          type: 'timestamp',
-          operator: 'After',
-          value: testCase.value
-        });
+        await repository.insertPredicatePayloads('timestamp', [
+          {
+            predicate_id: 'pred-1',
+            predicate: {
+              type: 'timestamp',
+              operator: 'After',
+              value: testCase.value
+            }
+          }
+        ]);
 
         expect(knexStub.firstCall.args[0].toSQL().bindings).to.eql(testCase.bindings);
       }
@@ -146,10 +149,15 @@ describe('PredicateRepository', () => {
       const knexStub = sinon.stub().resolves(mockQueryResult([], 1));
       const repository = new PredicateRepository(getMockDBConnection({ knex: knexStub }));
 
-      await repository.writePredicatePayload('pred-1', {
-        type: 'timestamp',
-        operator: 'Exists'
-      });
+      await repository.insertPredicatePayloads('timestamp', [
+        {
+          predicate_id: 'pred-1',
+          predicate: {
+            type: 'timestamp',
+            operator: 'Exists'
+          }
+        }
+      ]);
 
       expect(knexStub.firstCall.args[0].toSQL().bindings).to.eql([null, 'Exists', 'pred-1', null]);
     });
@@ -159,10 +167,15 @@ describe('PredicateRepository', () => {
       const repository = new PredicateRepository(getMockDBConnection({ knex: knexStub }));
 
       try {
-        await repository.writePredicatePayload('pred-1', {
-          type: 'timestamp',
-          operator: 'After'
-        });
+        await repository.insertPredicatePayloads('timestamp', [
+          {
+            predicate_id: 'pred-1',
+            predicate: {
+              type: 'timestamp',
+              operator: 'After'
+            }
+          }
+        ]);
         expect.fail();
       } catch (error) {
         expect(error).to.be.instanceOf(ApiGeneralError);
@@ -174,10 +187,15 @@ describe('PredicateRepository', () => {
       const repository = new PredicateRepository(getMockDBConnection({ knex: knexStub }));
 
       try {
-        await repository.writePredicatePayload('pred-1', {
-          type: 'taxon',
-          operator: 'Equals'
-        });
+        await repository.insertPredicatePayloads('taxon', [
+          {
+            predicate_id: 'pred-1',
+            predicate: {
+              type: 'taxon',
+              operator: 'Equals'
+            }
+          }
+        ]);
         expect.fail();
       } catch (error) {
         expect(error).to.be.instanceOf(ApiGeneralError);
@@ -190,15 +208,44 @@ describe('PredicateRepository', () => {
       const repository = new PredicateRepository(getMockDBConnection({ knex: knexStub }));
 
       try {
-        await repository.writePredicatePayload('pred-1', {
-          type: 'boolean',
-          operator: 'Equals',
-          value: true
-        });
+        await repository.insertPredicatePayloads('boolean', [
+          {
+            predicate_id: 'pred-1',
+            predicate: {
+              type: 'boolean',
+              operator: 'Equals',
+              value: true
+            }
+          }
+        ]);
         expect.fail();
       } catch (error) {
         expect(error).to.be.instanceOf(ApiExecuteSQLError);
       }
+    });
+
+    it('inserts the payloads of one type with one query', async () => {
+      const knexStub = sinon.stub().resolves(mockQueryResult([], 2));
+      const repository = new PredicateRepository(getMockDBConnection({ knex: knexStub }));
+
+      await repository.insertPredicatePayloads('string', [
+        { predicate_id: 'pred-1', predicate: { type: 'string', operator: 'Equals', value: 'elk' } },
+        { predicate_id: 'pred-2', predicate: { type: 'string', operator: 'Exists' } }
+      ]);
+
+      expect(knexStub.callCount).to.equal(1);
+      const { sql, bindings } = knexStub.firstCall.args[0].toSQL();
+      expect(sql).to.include('predicate_string');
+      expect(bindings).to.eql(['Equals', 'pred-1', 'elk', 'Exists', 'pred-2', null]);
+    });
+
+    it('inserts nothing when no payloads are provided', async () => {
+      const knexStub = sinon.stub();
+      const repository = new PredicateRepository(getMockDBConnection({ knex: knexStub }));
+
+      await repository.insertPredicatePayloads('string', []);
+
+      expect(knexStub.callCount).to.equal(0);
     });
   });
 

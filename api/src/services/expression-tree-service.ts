@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { IDBConnection } from '../database/db';
-import { ApiGeneralError } from '../errors/api-error';
+import { ApiExecuteSQLError, ApiGeneralError } from '../errors/api-error';
 import type { Expression, ExpressionFeatureProperty } from '../models/expression';
-import type { CreateExpressionClause, ExpressionClause } from '../models/expression-clause';
+import type { ExpressionClause } from '../models/expression-clause';
 import type { InternalTypedPredicate } from '../models/expression-predicate';
 import { ExpressionTreePredicate, type ExpressionTree, type ExpressionTreeClause } from '../models/expression-tree';
 import type { NormalizedExpressionTree, NormalizedExpressionTreePredicate } from '../models/expression-tree-internal';
@@ -80,8 +80,23 @@ export class ExpressionTreeService extends DBService {
    * @memberof ExpressionTreeService
    */
   async writeExpressionTree(tree: ExpressionTree): Promise<{ expression_id: string }> {
-    const normalizedExpression = await this.expressionTreeNormalizationService.normalize(tree);
-    return this.writeNormalizedExpressionTree(normalizedExpression);
+    const [expressionId] = await this.writeExpressionTrees([tree]);
+    return { expression_id: expressionId };
+  }
+
+  /**
+   * Persist expression trees and return their resolved root expression ids.
+   *
+   * Does the same as `writeExpressionTree` for each tree, sharing the property and
+   * taxon lookups and the inserts between them.
+   *
+   * @param {ExpressionTree[]} trees - Root expression tree payloads to persist.
+   * @return {Promise<string[]>} Resolved root expression ids, in input order.
+   * @memberof ExpressionTreeService
+   */
+  async writeExpressionTrees(trees: ExpressionTree[]): Promise<string[]> {
+    const normalizedTrees = await this.expressionTreeNormalizationService.normalizeExpressions(trees);
+    return this.writeNormalizedExpressionTrees(normalizedTrees);
   }
 
   /**
@@ -91,20 +106,81 @@ export class ExpressionTreeService extends DBService {
    * tree for its own use enters here rather than through `writeExpressionTree`, which would resolve
    * the same property metadata a second time.
    *
-   * Flow:
-   * 1. Compute deterministic hashes for all nodes in the tree.
-   * 2. Load existing expression/predicate ids by those hashes in bulk.
-   * 3. Resolve recursively, inserting only missing anchors/clauses.
-   *
    * @param {NormalizedExpressionTree} normalizedTree - Validated root expression tree.
    * @return {Promise<{ expression_id: string }>} Resolved root expression id.
    * @memberof ExpressionTreeService
    */
   async writeNormalizedExpressionTree(normalizedTree: NormalizedExpressionTree): Promise<{ expression_id: string }> {
-    const hashedTree = this.buildHashedTreeFromExpression(normalizedTree);
-    const { predicateIdsByHash, expressionIdsByHash } = await this.loadExistingIdsByHash(hashedTree);
-    const expressionId = await this.resolveExpressionNode(hashedTree, predicateIdsByHash, expressionIdsByHash);
+    const [expressionId] = await this.writeNormalizedExpressionTrees([normalizedTree]);
     return { expression_id: expressionId };
+  }
+
+  /**
+   * Persist already-validated expression trees and return their resolved root expression ids.
+   *
+   * Flow:
+   * 1. Compute deterministic hashes for all nodes in the trees.
+   * 2. Load existing expression/predicate ids by those hashes in bulk.
+   * 3. Insert the missing predicates.
+   * 4. Insert the missing expressions by height, lowest first, because clause rows
+   *    reference child ids rather than hashes.
+   *
+   * The number of queries grows with the height of the trees, not with their number.
+   *
+   * @param {NormalizedExpressionTree[]} normalizedTrees - Validated root expression trees.
+   * @return {Promise<string[]>} Resolved root expression ids, in input order.
+   * @memberof ExpressionTreeService
+   */
+  async writeNormalizedExpressionTrees(normalizedTrees: NormalizedExpressionTree[]): Promise<string[]> {
+    const hashedTrees = normalizedTrees.map((tree) => this.buildHashedTreeFromExpression(tree));
+    const { predicateIdsByHash, expressionIdsByHash } = await this.loadExistingIdsByHash(hashedTrees);
+
+    const missingPredicates = new Map<string, HashedExpressionTreePredicate>();
+    const missingExpressions = new Map<string, HashedExpressionTree>();
+    for (const tree of hashedTrees) {
+      this.collectMissingNodes(tree, predicateIdsByHash, expressionIdsByHash, missingPredicates, missingExpressions);
+    }
+
+    await this.insertPredicates([...missingPredicates.values()], predicateIdsByHash);
+
+    const expressions = [...missingExpressions.values()];
+    const heights = [...new Set(expressions.map((expression) => expression.height))].toSorted((a, b) => a - b);
+    for (const height of heights) {
+      await this.insertExpressions(
+        expressions.filter((expression) => expression.height === height),
+        predicateIdsByHash,
+        expressionIdsByHash
+      );
+    }
+
+    return hashedTrees.map((tree) => this.getResolvedId(expressionIdsByHash, tree.hash));
+  }
+
+  /**
+   * Persist predicates that are not part of an expression and return their resolved ids.
+   *
+   * Predicates are validated and reused by hash the same way as those in an expression tree.
+   *
+   * @param {ExpressionTreePredicate[]} predicates - Predicate payloads to persist.
+   * @return {Promise<string[]>} Resolved predicate ids, in input order.
+   * @memberof ExpressionTreeService
+   */
+  async writePredicates(predicates: ExpressionTreePredicate[]): Promise<string[]> {
+    const normalizedPredicates = await this.expressionTreeNormalizationService.normalizePredicates(predicates);
+    const hashedPredicates = normalizedPredicates.map((predicate) => this.buildHashedPredicate(predicate));
+    const existingPredicates = await this.predicateRepository.getPredicatesByHashes(
+      hashedPredicates.map((predicate) => predicate.hash)
+    );
+    const predicateIdsByHash = new Map(existingPredicates.map((row) => [row.predicate_hash, row.predicate_id]));
+
+    const missingPredicates = new Map<string, HashedExpressionTreePredicate>();
+    for (const predicate of hashedPredicates) {
+      this.collectMissingPredicate(predicate, predicateIdsByHash, missingPredicates);
+    }
+
+    await this.insertPredicates([...missingPredicates.values()], predicateIdsByHash);
+
+    return hashedPredicates.map((predicate) => this.getResolvedId(predicateIdsByHash, predicate.hash));
   }
 
   /**
@@ -119,7 +195,35 @@ export class ExpressionTreeService extends DBService {
    * @memberof ExpressionTreeService
    */
   async readExpressionTree(expressionId: string): Promise<ExpressionTree> {
-    return this.reconstructExpressionTreeFromStorage(expressionId, new Set<string>());
+    const [tree] = (await this.readExpressionTrees([expressionId])).values();
+    return tree;
+  }
+
+  /**
+   * Read stored expression trees by root expression id.
+   *
+   * Each tree is the same as `readExpressionTree` returns. The number of queries
+   * grows with the height of the trees, not with their number.
+   *
+   * @param {string[]} expressionIds - Root expression identifiers.
+   * @return {Promise<Map<string, ExpressionTree>>} Reconstructed API trees by root expression id.
+   * @memberof ExpressionTreeService
+   */
+  async readExpressionTrees(expressionIds: string[]): Promise<Map<string, ExpressionTree>> {
+    return this.reconstructExpressionTreeFromStorage(expressionIds);
+  }
+
+  /**
+   * Read stored predicates by id.
+   *
+   * @param {string[]} predicateIds - Predicate identifiers.
+   * @return {Promise<Map<string, ExpressionTreePredicate>>} API predicates by predicate id.
+   * @throws {ApiNotFoundError} If any id has no active predicate.
+   * @memberof ExpressionTreeService
+   */
+  async readPredicates(predicateIds: string[]): Promise<Map<string, ExpressionTreePredicate>> {
+    const rows = await this.predicateRepository.readPredicateNodes([...new Set(predicateIds)]);
+    return new Map(rows.map((row) => [row.predicate_id, this.parseReadPredicateRow(row, row.predicate_id)]));
   }
 
   /**
@@ -168,12 +272,12 @@ export class ExpressionTreeService extends DBService {
   }
 
   /**
-   * Reconstruct an expression node from storage rows.
+   * Reconstruct expression trees from storage rows.
    *
    * Read reconstruction first hydrates the persisted graph from the root
-   * expression anchor through its ordered `expression_clause` links, batching
+   * expression anchors through their ordered `expression_clause` links, batching
    * expression and clause reads by tree level. Predicate links are hydrated once
-   * after all reachable clauses are known. The final API tree is then assembled
+   * after all reachable clauses are known. The final API trees are then assembled
    * from in-memory maps.
    *
    * This routine:
@@ -183,19 +287,15 @@ export class ExpressionTreeService extends DBService {
    * 4. Re-enters recursively for child expression clauses without more DB I/O.
    *
    * @private
-   * @param {string} expressionId - Expression id to reconstruct.
-   * @param {Set<string>} visitedExpressionIds - Path-local set used for cycle detection.
-   * @return {Promise<ExpressionTree>} Reconstructed expression node.
+   * @param {string[]} expressionIds - Root expression ids to reconstruct.
+   * @return {Promise<Map<string, ExpressionTree>>} Reconstructed expression trees by root expression id.
    * @memberof ExpressionTreeService
    */
-  private async reconstructExpressionTreeFromStorage(
-    expressionId: string,
-    visitedExpressionIds: Set<string>
-  ): Promise<ExpressionTree> {
+  private async reconstructExpressionTreeFromStorage(expressionIds: string[]): Promise<Map<string, ExpressionTree>> {
     const expressionsById = new Map<string, Expression>();
     const clausesByExpressionId = new Map<string, ExpressionClause[]>();
     const predicateIds = new Set<string>();
-    let pendingExpressionIds = [expressionId];
+    let pendingExpressionIds = expressionIds;
 
     while (pendingExpressionIds.length > 0) {
       const expressionIdsToRead = [...new Set(pendingExpressionIds)].filter((id) => !expressionsById.has(id));
@@ -215,11 +315,13 @@ export class ExpressionTreeService extends DBService {
     const readPredicates = await this.predicateRepository.readPredicateNodes([...predicateIds]);
     const predicatesById = new Map(readPredicates.map((row) => [row.predicate_id, row]));
 
-    return this.buildExpressionTreeFromStorage(expressionId, visitedExpressionIds, {
-      expressionsById,
-      clausesByExpressionId,
-      predicatesById
-    });
+    const context = { expressionsById, clausesByExpressionId, predicatesById };
+    return new Map(
+      [...new Set(expressionIds)].map((expressionId) => [
+        expressionId,
+        this.buildExpressionTreeFromStorage(expressionId, new Set<string>(), context)
+      ])
+    );
   }
 
   /**
@@ -715,6 +817,18 @@ export class ExpressionTreeService extends DBService {
   }
 
   /**
+   * Add the semantic hash to a predicate.
+   *
+   * @private
+   * @param {NormalizedExpressionTreePredicate} predicate - Predicate clause.
+   * @return {HashedExpressionTreePredicate} Hashed predicate clause.
+   * @memberof ExpressionTreeService
+   */
+  private buildHashedPredicate(predicate: NormalizedExpressionTreePredicate): HashedExpressionTreePredicate {
+    return { ...predicate, hash: this.computeHash(this.buildNormalizedPredicateIdentityForHash(predicate)) };
+  }
+
+  /**
    * Convert an expression tree into a structurally equivalent tree with hashes at every node.
    *
    * This is a bottom-up transform for expressions: child predicates and child
@@ -732,11 +846,7 @@ export class ExpressionTreeService extends DBService {
   private buildHashedTreeFromExpression(expression: NormalizedExpressionTree): HashedExpressionTree {
     const hashedClauses: HashedExpressionTreeClause[] = expression.clauses.map((clause): HashedExpressionTreeClause => {
       if (clause.type === 'predicate') {
-        const hash = this.computeHash(this.buildNormalizedPredicateIdentityForHash(clause));
-        return {
-          ...clause,
-          hash
-        };
+        return this.buildHashedPredicate(clause);
       }
 
       // Recurse for child expressions first so child hashes are available.
@@ -748,6 +858,7 @@ export class ExpressionTreeService extends DBService {
     return {
       type: 'expression',
       hash,
+      height: 1 + Math.max(0, ...hashedClauses.map((clause) => (clause.type === 'expression' ? clause.height : 0))),
       operator: expression.operator,
       clauses: hashedClauses
     };
@@ -756,9 +867,9 @@ export class ExpressionTreeService extends DBService {
   /**
    * Collect all predicate and expression hashes from a hashed tree.
    *
-   * Used to perform bulk lookups of existing anchors before recursive resolve.
+   * Used to perform bulk lookups of existing anchors before inserting missing ones.
    * The result sets intentionally de-duplicate repeated predicates/expressions
-   * within the submitted tree before the repositories are queried.
+   * within the submitted trees before the repositories are queried.
    *
    * @private
    * @param {HashedExpressionTree} expression - Root hashed expression.
@@ -787,23 +898,24 @@ export class ExpressionTreeService extends DBService {
   /**
    * Load existing predicate/expression ids by hash in bulk.
    *
-   * This reduces write path chatter by front-loading hash lookups once per tree.
-   * The returned maps are mutable caches; recursive resolution adds newly
-   * inserted ids to the same maps so duplicate nodes encountered later in the
-   * same request are reused immediately.
+   * This reduces write path chatter by front-loading hash lookups once per write.
+   * The returned maps are mutable caches; the insert steps add newly resolved ids
+   * to the same maps so parent expressions can reference them.
    *
    * @private
-   * @param {HashedExpressionTree} root - Root hashed tree.
+   * @param {HashedExpressionTree[]} roots - Root hashed trees.
    * @return {Promise<{ predicateIdsByHash: Map<string, string>; expressionIdsByHash: Map<string, string> }>}
    * Hash-index maps for existing anchors.
    * @memberof ExpressionTreeService
    */
   private async loadExistingIdsByHash(
-    root: HashedExpressionTree
+    roots: HashedExpressionTree[]
   ): Promise<{ predicateIdsByHash: Map<string, string>; expressionIdsByHash: Map<string, string> }> {
     const predicateHashes = new Set<string>();
     const expressionHashes = new Set<string>();
-    this.collectTreeHashes(root, predicateHashes, expressionHashes);
+    for (const root of roots) {
+      this.collectTreeHashes(root, predicateHashes, expressionHashes);
+    }
 
     // Parallel hash lookups for both anchor types.
     const [existingPredicates, existingExpressions] = await Promise.all([
@@ -818,124 +930,211 @@ export class ExpressionTreeService extends DBService {
   }
 
   /**
-   * Resolve a predicate clause to a predicate id (reuse-or-insert).
+   * Collect the predicates and expressions of a hashed tree that are not stored yet.
+   *
+   * A stored expression is not descended into, because its clauses are already
+   * written. Of nodes with the same hash, the first one found is kept.
+   *
+   * @private
+   * @param {HashedExpressionTree} expression - Hashed expression node.
+   * @param {Map<string, string>} predicateIdsByHash - Ids of stored predicates.
+   * @param {Map<string, string>} expressionIdsByHash - Ids of stored expressions.
+   * @param {Map<string, HashedExpressionTreePredicate>} missingPredicates - Accumulator for missing predicates by hash.
+   * @param {Map<string, HashedExpressionTree>} missingExpressions - Accumulator for missing expressions by hash.
+   * @return {void}
+   * @memberof ExpressionTreeService
+   */
+  private collectMissingNodes(
+    expression: HashedExpressionTree,
+    predicateIdsByHash: Map<string, string>,
+    expressionIdsByHash: Map<string, string>,
+    missingPredicates: Map<string, HashedExpressionTreePredicate>,
+    missingExpressions: Map<string, HashedExpressionTree>
+  ): void {
+    if (expressionIdsByHash.has(expression.hash) || missingExpressions.has(expression.hash)) {
+      return;
+    }
+
+    missingExpressions.set(expression.hash, expression);
+
+    for (const clause of expression.clauses) {
+      if (clause.type === 'predicate') {
+        this.collectMissingPredicate(clause, predicateIdsByHash, missingPredicates);
+        continue;
+      }
+
+      this.collectMissingNodes(clause, predicateIdsByHash, expressionIdsByHash, missingPredicates, missingExpressions);
+    }
+  }
+
+  /**
+   * Collect a predicate that is not stored yet.
+   *
+   * Values that differ only by case can share a hash, so the first one found is
+   * kept and its value is the one stored.
+   *
+   * @private
+   * @param {HashedExpressionTreePredicate} predicate - Hashed predicate clause.
+   * @param {Map<string, string>} predicateIdsByHash - Ids of stored predicates.
+   * @param {Map<string, HashedExpressionTreePredicate>} missingPredicates - Accumulator for missing predicates by hash.
+   * @return {void}
+   * @memberof ExpressionTreeService
+   */
+  private collectMissingPredicate(
+    predicate: HashedExpressionTreePredicate,
+    predicateIdsByHash: Map<string, string>,
+    missingPredicates: Map<string, HashedExpressionTreePredicate>
+  ): void {
+    if (!predicateIdsByHash.has(predicate.hash) && !missingPredicates.has(predicate.hash)) {
+      missingPredicates.set(predicate.hash, predicate);
+    }
+  }
+
+  /**
+   * Insert predicates and record their ids.
    *
    * Predicate anchors and payload rows are split intentionally. The anchor is
    * keyed by semantic hash and can be reused; the typed payload table is written
    * only when the anchor is first inserted.
    *
-   * Reuse flow:
-   * 1. Reuse preloaded id when present.
-   * 2. Insert anchor by hash.
-   * 3. Write typed payload row for the new anchor.
-   *
-   * Concurrent duplicate writes are guarded by the active predicate-hash
-   * uniqueness constraint.
-   *
    * @private
-   * @param {HashedExpressionTreePredicate} clause - Hashed predicate clause.
-   * @param {Map<string, string>} predicateIdsByHash - Mutable in-memory hash->id cache.
-   * @return {Promise<string>} Resolved predicate id.
+   * @param {HashedExpressionTreePredicate[]} predicates - Predicates to insert, one per hash.
+   * @param {Map<string, string>} predicateIdsByHash - Mutable predicate hash cache.
+   * @return {Promise<void>}
+   * @throws {ApiExecuteSQLError} If neither the insert nor the re-read yields a row for a predicate.
    * @memberof ExpressionTreeService
    */
-  private async resolvePredicateNode(
-    clause: HashedExpressionTreePredicate,
+  private async insertPredicates(
+    predicates: HashedExpressionTreePredicate[],
     predicateIdsByHash: Map<string, string>
-  ): Promise<string> {
-    const existingPredicateId = predicateIdsByHash.get(clause.hash);
-    if (existingPredicateId) {
-      return existingPredicateId;
+  ): Promise<void> {
+    if (predicates.length === 0) {
+      return;
     }
 
-    const resolvedPredicate = await this.predicateRepository.insertPredicateAnchor({
-      feature_property_id: clause.feature_property_id,
-      blueprint_feature_type_property_id: clause.blueprint_feature_type_property_id,
-      feature_property_type_id: clause.feature_property_type_id,
-      predicate_hash: clause.hash
-    });
+    const insertedAnchors = await this.predicateRepository.insertPredicateAnchors(
+      predicates.map((predicate) => ({
+        feature_property_id: predicate.feature_property_id,
+        blueprint_feature_type_property_id: predicate.blueprint_feature_type_property_id,
+        feature_property_type_id: predicate.feature_property_type_id,
+        predicate_hash: predicate.hash
+      }))
+    );
+    const insertedHashes = new Set(insertedAnchors.map((anchor) => anchor.predicate_hash));
 
-    if (resolvedPredicate.inserted) {
-      // Payload write is only needed on first creation of the predicate anchor.
-      await this.predicateRepository.writePredicatePayload(resolvedPredicate.predicate_id, clause.internal_predicate);
+    // A hash that was not inserted lost the race to a concurrent identical write, although it was missing when
+    // looked up. The insert waited for that write to commit, so its row, which already has its payload, is reused.
+    const concurrentAnchors = await this.predicateRepository.getPredicatesByHashes(
+      predicates.map((predicate) => predicate.hash).filter((hash) => !insertedHashes.has(hash))
+    );
+
+    if (insertedAnchors.length + concurrentAnchors.length !== predicates.length) {
+      throw new ApiExecuteSQLError('Failed to insert predicate anchor', [
+        'ExpressionTreeService->insertPredicates',
+        'insert conflicted but no active row was found for the hash'
+      ]);
     }
 
-    predicateIdsByHash.set(clause.hash, resolvedPredicate.predicate_id);
-    return resolvedPredicate.predicate_id;
+    for (const anchor of [...insertedAnchors, ...concurrentAnchors]) {
+      predicateIdsByHash.set(anchor.predicate_hash, anchor.predicate_id);
+    }
+
+    const payloads = predicates
+      .filter((predicate) => insertedHashes.has(predicate.hash))
+      .map((predicate) => ({
+        predicate_id: this.getResolvedId(predicateIdsByHash, predicate.hash),
+        predicate: predicate.internal_predicate
+      }));
+
+    for (const predicateType of new Set(payloads.map(({ predicate }) => predicate.type))) {
+      await this.predicateRepository.insertPredicatePayloads(
+        predicateType,
+        payloads.filter(({ predicate }) => predicate.type === predicateType)
+      );
+    }
   }
 
   /**
-   * Resolve an expression node to an expression id (reuse-or-insert), recursively.
+   * Insert expressions of one height and record their ids.
    *
    * Child predicates/expressions must be resolved before the parent expression
    * can write its `expression_clause` rows, because those rows reference child
    * ids rather than hashes.
    *
-   * Steps:
-   * 1. Reuse existing anchor when hash is already known.
-   * 2. Resolve child clauses (predicate ids / child expression ids).
-   * 3. Insert expression anchor by hash.
-   * 4. Insert clause edges for the new anchor.
-   *
-   * Concurrent duplicate writes are guarded by the active expression-hash
-   * uniqueness constraint.
+   * Clauses are immutable for a given semantic hash, so they are written only for
+   * anchors this call inserted.
    *
    * @private
-   * @param {HashedExpressionTree} expression - Hashed expression node.
-   * @param {Map<string, string>} predicateIdsByHash - Mutable predicate hash cache.
+   * @param {HashedExpressionTree[]} expressions - Expressions to insert, one per hash.
+   * @param {Map<string, string>} predicateIdsByHash - Resolved predicate ids.
    * @param {Map<string, string>} expressionIdsByHash - Mutable expression hash cache.
-   * @return {Promise<string>} Resolved expression id.
+   * @return {Promise<void>}
+   * @throws {ApiExecuteSQLError} If neither the insert nor the re-read yields a row for an expression.
    * @memberof ExpressionTreeService
    */
-  private async resolveExpressionNode(
-    expression: HashedExpressionTree,
+  private async insertExpressions(
+    expressions: HashedExpressionTree[],
     predicateIdsByHash: Map<string, string>,
     expressionIdsByHash: Map<string, string>
-  ): Promise<string> {
-    const existingExpressionId = expressionIdsByHash.get(expression.hash);
-    if (existingExpressionId) {
-      return existingExpressionId;
-    }
+  ): Promise<void> {
+    const insertedAnchors = await this.expressionRepository.insertExpressionAnchors(
+      expressions.map((expression) => ({ operator: expression.operator, expression_hash: expression.hash }))
+    );
+    const insertedHashes = new Set(insertedAnchors.map((anchor) => anchor.expression_hash));
 
-    const resolvedClauses: Array<Omit<CreateExpressionClause, 'expression_id'>> = [];
-
-    for (const [index, clause] of expression.clauses.entries()) {
-      if (clause.type === 'predicate') {
-        const predicateId = await this.resolvePredicateNode(clause, predicateIdsByHash);
-        resolvedClauses.push({
-          sequence: index + 1,
-          predicate_id: predicateId,
-          child_expression_id: null
-        });
-        continue;
-      }
-
-      // Resolve child expression first so we can write a child edge by id.
-      const childExpressionId = await this.resolveExpressionNode(clause, predicateIdsByHash, expressionIdsByHash);
-      resolvedClauses.push({
-        sequence: index + 1,
-        predicate_id: null,
-        child_expression_id: childExpressionId
-      });
-    }
-
-    const resolvedExpression = await this.expressionRepository.insertExpressionAnchor(
-      expression.operator,
-      expression.hash
+    // A hash that was not inserted lost the race to a concurrent identical write, although it was missing when
+    // looked up. The insert waited for that write to commit, so its row, which already has its clauses, is reused.
+    const concurrentAnchors = await this.expressionRepository.getExpressionsByHashes(
+      expressions.map((expression) => expression.hash).filter((hash) => !insertedHashes.has(hash))
     );
 
-    expressionIdsByHash.set(expression.hash, resolvedExpression.expression_id);
-
-    if (resolvedExpression.inserted) {
-      // Clauses are immutable for a given semantic hash; write only on first insert.
-      await this.expressionClauseRepository.insertExpressionClauses(
-        resolvedClauses.map((clause) => ({
-          expression_id: resolvedExpression.expression_id,
-          ...clause
-        }))
-      );
+    if (insertedAnchors.length + concurrentAnchors.length !== expressions.length) {
+      throw new ApiExecuteSQLError('Failed to insert expression anchor', [
+        'ExpressionTreeService->insertExpressions',
+        'insert conflicted but no active row was found for the hash'
+      ]);
     }
 
-    return resolvedExpression.expression_id;
+    for (const anchor of [...insertedAnchors, ...concurrentAnchors]) {
+      expressionIdsByHash.set(anchor.expression_hash, anchor.expression_id);
+    }
+
+    await this.expressionClauseRepository.insertExpressionClauses(
+      expressions
+        .filter((expression) => insertedHashes.has(expression.hash))
+        .flatMap((expression) =>
+          expression.clauses.map((clause, index) => ({
+            expression_id: this.getResolvedId(expressionIdsByHash, expression.hash),
+            sequence: index + 1,
+            predicate_id: clause.type === 'predicate' ? this.getResolvedId(predicateIdsByHash, clause.hash) : null,
+            child_expression_id:
+              clause.type === 'expression' ? this.getResolvedId(expressionIdsByHash, clause.hash) : null
+          }))
+        )
+    );
+  }
+
+  /**
+   * Get the id a hash was resolved to.
+   *
+   * @private
+   * @param {Map<string, string>} idsByHash - Resolved ids by hash.
+   * @param {string} hash - Predicate or expression hash.
+   * @return {string} Resolved id.
+   * @throws {ApiGeneralError} If the hash was not resolved.
+   * @memberof ExpressionTreeService
+   */
+  private getResolvedId(idsByHash: Map<string, string>, hash: string): string {
+    const id = idsByHash.get(hash);
+
+    if (!id) {
+      throw new ApiGeneralError('Missing resolved id while writing expression tree', [
+        'ExpressionTreeService->getResolvedId',
+        { hash }
+      ]);
+    }
+
+    return id;
   }
 
   /**
