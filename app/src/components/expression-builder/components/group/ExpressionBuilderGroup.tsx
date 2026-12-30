@@ -16,6 +16,8 @@ interface ExpressionBuilderGroupProps {
   node: BuilderExpressionNode;
   /** Property metadata available to predicate children. */
   properties: ExpressionBuilderProperty[];
+  /** Whether the search for the properties the draft uses is still running. */
+  isLoadingProperties: boolean;
   /** Selected property metadata cache, independent of current option results. */
   selectedProperties: ExpressionBuilderProperty[];
   /** Removes a predicate or nested group by UI id. */
@@ -73,6 +75,7 @@ interface ExpressionBuilderGroupProps {
 export const ExpressionBuilderGroup = ({
   node,
   properties,
+  isLoadingProperties,
   selectedProperties,
   onRemoveClause,
   onPropertySearchInputChange,
@@ -105,6 +108,7 @@ export const ExpressionBuilderGroup = ({
           key={clause.ui_id}
           node={clause}
           properties={properties}
+          isLoadingProperties={isLoadingProperties}
           selectedProperties={selectedProperties}
           onRemoveClause={onRemoveClause}
           onPropertySearchInputChange={onPropertySearchInputChange}
@@ -132,6 +136,7 @@ export const ExpressionBuilderGroup = ({
         key={clause.ui_id}
         node={clause}
         properties={properties}
+        isLoadingProperties={isLoadingProperties}
         selectedProperties={selectedProperties}
         onPropertySearchInputChange={onPropertySearchInputChange}
         onPropertyChange={onPredicatePropertyChange}

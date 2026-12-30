@@ -141,7 +141,8 @@ describe('SecurityRuleRepository', () => {
         name: 'rule-a',
         description: 'desc',
         security_category_id: 2,
-        is_active: true
+        is_active: true,
+        expression_id: null
       });
 
       expect(result).to.eql(mockRow);
@@ -159,7 +160,8 @@ describe('SecurityRuleRepository', () => {
           name: 'rule-a',
           description: 'desc',
           security_category_id: 2,
-          is_active: true
+          is_active: true,
+          expression_id: null
         });
         expect.fail();
       } catch (error) {
@@ -194,6 +196,32 @@ describe('SecurityRuleRepository', () => {
       } catch (error) {
         expect((error as ApiGeneralError).message).to.equal('Security rule not found');
       }
+    });
+  });
+
+  describe('updateSecurityRule', () => {
+    it('writes the expression and sends the revision for the audit trigger to compare', async () => {
+      // Verifies: an update carries both values, so a removal is written and a stale save can be refused
+
+      // Step 1: Create the repository on a connection that captures the query
+      const knex = sinon.stub().resolves({ rowCount: 1, rows: [] });
+      const repo = new SecurityRuleRepository(getMockDBConnection({ knex }));
+
+      // Step 2: Update a rule with no expression
+      await repo.updateSecurityRule(1, {
+        name: 'rule-a',
+        description: 'desc',
+        security_category_id: 2,
+        is_active: true,
+        expression_id: null,
+        revision_count: 3
+      });
+
+      // Step 3: Assert the statement sets both columns to the given values
+      const { sql, bindings } = knex.firstCall.args[0].toSQL().toNative();
+      expect(sql).to.include('"expression_id" = ');
+      expect(sql).to.include('"revision_count" = ');
+      expect(bindings).to.include.members([null, 3]);
     });
   });
 

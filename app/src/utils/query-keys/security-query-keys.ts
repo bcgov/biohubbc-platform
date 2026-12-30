@@ -45,6 +45,14 @@ const rules = (search: ISecurityRulesSearchParams, pagination: ApiPaginationRequ
   [...rulesAll(), { search, pagination }] as const;
 
 /**
+ * Key of one security rule, with its expression.
+ *
+ * @param {number} securityRuleId The rule.
+ * @returns The rule key.
+ */
+const rule = (securityRuleId: number) => [QUERY_KEY_ROOT.SECURITY, 'rule', securityRuleId] as const;
+
+/**
  * Query keys for security categories and rules.
  */
-export const securityQueryKeys = { categoriesAll, categories, category, rulesAll, rules };
+export const securityQueryKeys = { categoriesAll, categories, category, rulesAll, rules, rule };

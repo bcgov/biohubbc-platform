@@ -9,6 +9,8 @@ export interface ExpressionBuilderPredicateTokenProps {
   node: BuilderPredicateNode;
   /** Property metadata available to this predicate. */
   properties: ExpressionBuilderProperty[];
+  /** Whether the search for the properties the draft uses is still running. */
+  isLoadingProperties: boolean;
   /** Selected property metadata cache, independent of current option results. */
   selectedProperties: ExpressionBuilderProperty[];
   /** Requests a refresh of the parent-owned property options. */

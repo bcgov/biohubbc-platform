@@ -1,3 +1,4 @@
+import { ExpressionTreeExpression } from 'interfaces/expression.interface';
 import { ApiPaginationResponseParams } from 'types/pagination';
 
 export interface ISecureDataAccessRequestForm {
@@ -86,11 +87,20 @@ export interface ISecurityRule {
   is_active: boolean;
 }
 
+/** A security rule with the expression that selects the features it secures, or null when it has none. */
+export interface ISecurityRuleDetail extends ISecurityRule {
+  expression_id: string | null;
+  expression: ExpressionTreeExpression | null;
+  /** Revision of the rule, sent back on update so a change made since it was loaded is not overwritten. */
+  revision_count: number;
+}
+
 export interface ICreateSecurityRuleRequest {
   name: string;
   description: string;
   security_category_id: number;
   is_active: boolean;
+  expression: ExpressionTreeExpression | null;
 }
 
 export interface IUpdateSecurityRuleRequest {
@@ -98,6 +108,9 @@ export interface IUpdateSecurityRuleRequest {
   description: string;
   security_category_id: number;
   is_active: boolean;
+  /** Null removes the rule's expression. */
+  expression: ExpressionTreeExpression | null;
+  revision_count: number;
 }
 
 /** Filters of the security rules list: a name search, and the security category to limit the rules to. */

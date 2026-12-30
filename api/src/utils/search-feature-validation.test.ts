@@ -1,7 +1,11 @@
 import { expect } from 'chai';
 import { HTTP400 } from '../errors/http-error';
 import type { ExpressionTree } from '../models/expression-tree';
-import { validateSearchExpressionTree, validateSearchFeatureType } from './search-feature-validation';
+import {
+  validateNullableExpressionTree,
+  validateSearchExpressionTree,
+  validateSearchFeatureType
+} from './search-feature-validation';
 
 describe('search feature validation', () => {
   describe('validateSearchFeatureType', () => {
@@ -11,6 +15,25 @@ describe('search feature validation', () => {
 
     it('should reject an empty feature type', () => {
       expect(() => validateSearchFeatureType('   ')).to.throw(HTTP400, 'Feature type is required');
+    });
+  });
+
+  describe('validateNullableExpressionTree', () => {
+    it('should return null only when null is supplied', () => {
+      // Verifies: null is a stated absence, while an omitted expression is refused
+
+      // Step 1: Assert null is returned as it is
+      expect(validateNullableExpressionTree(null)).to.be.null;
+
+      // Step 2: Assert an omitted expression is refused
+      expect(() => validateNullableExpressionTree(undefined)).to.throw(HTTP400, 'Expression is required');
+    });
+
+    it('should reject a supplied invalid expression', () => {
+      // Verifies: a supplied value still has to match the expression-tree schema
+
+      // Step 1: Assert an empty object is refused
+      expect(() => validateNullableExpressionTree({})).to.throw(HTTP400, 'Invalid expression tree');
     });
   });
 

@@ -72,6 +72,7 @@ export const RuleDialog = (props: IRuleDialogProps) => {
       isLoading={isLoading}
       dialogTitle={dialogTitle}
       dialogSaveButtonLabel={dialogSaveButtonLabel}
+      maxWidth="md"
       component={{
         element: <AddRuleForm categoryOptions={categoryOptions} />,
         initialValues,

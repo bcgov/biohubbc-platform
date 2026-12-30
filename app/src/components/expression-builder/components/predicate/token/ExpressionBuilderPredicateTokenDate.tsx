@@ -50,6 +50,11 @@ export const ExpressionBuilderPredicateTokenDate = ({
     return nextDatetimeValue;
   };
 
+  // Use to show a stored time, which the API returns with a UTC offset: a time input blanks a value that has one, or that
+  // has more than three decimals. The draft keeps the full value.
+  const getTimeInputValue = (timeValue: string | undefined): string | undefined =>
+    timeValue && (/^\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?/.exec(timeValue)?.[0] ?? timeValue);
+
   const datetimeValue = isDatetimeValue(value) ? value : {};
   const showDate = operator === 'OnDate' || operator === 'Before' || operator === 'After';
   const showTime = operator === 'OnTime' || operator === 'Before' || operator === 'After';
@@ -110,7 +115,7 @@ export const ExpressionBuilderPredicateTokenDate = ({
         renderDatetimeField({
           field: 'time_value',
           type: 'time',
-          fieldValue: datetimeValue.time_value,
+          fieldValue: getTimeInputValue(datetimeValue.time_value),
           ariaLabel: 'Time'
         })}
     </Stack>

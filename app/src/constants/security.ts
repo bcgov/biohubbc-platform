@@ -25,3 +25,7 @@ export const SECURITY_CATEGORY_OPTIONS_PAGINATION: ApiPaginationRequestOptions =
   sort: 'name',
   order: 'asc'
 };
+
+/** Shown when a rule is saved while its expression has an unfinished condition. */
+export const SECURITY_RULE_EXPRESSION_ERROR_MESSAGE =
+  'Expression is invalid. Complete or remove the unfinished condition.';

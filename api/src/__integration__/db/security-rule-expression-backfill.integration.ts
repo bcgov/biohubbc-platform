@@ -69,7 +69,8 @@ describe('Security rule expression backfill (integration)', function () {
       name: `Backfill test ${randomUUID()}`,
       description: 'Backfill test rule',
       security_category_id: securityCategoryId,
-      is_active: true
+      is_active: true,
+      expression_id: null
     });
     return rule.security_rule_id;
   }

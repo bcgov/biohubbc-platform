@@ -1,7 +1,7 @@
 import { mdiTrashCanOutline } from '@mdi/js';
 import Icon from '@mdi/react';
 import DragIndicatorIcon from '@mui/icons-material/DragIndicator';
-import { IconButton, Stack } from '@mui/material';
+import { IconButton, Stack, Typography } from '@mui/material';
 import { LoadingGuard } from 'components/loading/LoadingGuard';
 import { InlineSelect } from 'components/select/InlineSelect';
 import { EXPRESSION_BUILDER_PREDICATE_OPERATOR_LABELS } from 'constants/expression';
@@ -23,12 +23,16 @@ import { useExpressionBuilderPredicateProperty } from './useExpressionBuilderPre
  * predicate tree; every property, operator, value, remove, and drag operation is
  * reported to the parent through callbacks.
  *
+ * A stored condition whose property the search does not find, such as a retired one, is shown locked: it can be moved or
+ * removed, but not edited, because its operators and value type are not known.
+ *
  * @param {ExpressionBuilderPredicateTokenProps} props - Predicate node, property cache, and edit/drag callbacks.
  * @returns {JSX.Element} Editable predicate token UI.
  */
 export const ExpressionBuilderPredicateToken = ({
   node,
   properties,
+  isLoadingProperties,
   selectedProperties,
   onPropertySearchInputChange,
   onPropertyChange,
@@ -47,7 +51,10 @@ export const ExpressionBuilderPredicateToken = ({
   const hasSelectedPropertyId = typeof node.feature_property_id === 'number';
   const missingProperty = !hasSelectedPropertyId;
   const fallbackPropertyLabel = hasSelectedPropertyId ? `Property #${node.feature_property_id}` : 'Property';
-  const isSelectedPropertyLabelLoading = hasSelectedPropertyId && !property && !readOnly;
+  const isPropertyUnresolved = hasSelectedPropertyId && !property && !readOnly;
+  const isSelectedPropertyLabelLoading = isPropertyUnresolved && isLoadingProperties;
+  const isLocked = readOnly || isPropertyUnresolved;
+  const operators: ExpressionPredicateOperator[] = property?.operators ?? [predicate?.operator ?? 'Equals'];
   const missingOperator = !!property && !predicate?.operator;
   const missingValue =
     !!property &&
@@ -102,7 +109,7 @@ export const ExpressionBuilderPredicateToken = ({
         direction="row"
         gap={1}
         alignItems="center"
-        flexWrap="nowrap"
+        flexWrap={isPropertyUnresolved ? 'wrap' : 'nowrap'}
         draggable={!readOnly}
         onDragStart={() => onDragStart(node.ui_id)}
         onDragOver={handleDragOver}
@@ -152,7 +159,7 @@ export const ExpressionBuilderPredicateToken = ({
           placeholder={property?.label ?? fallbackPropertyLabel}
           showSearchIcon={false}
           error={missingProperty}
-          disabled={readOnly}
+          disabled={isLocked}
           sx={{
             flex: '1.25 1 220px',
             minWidth: 0,
@@ -208,7 +215,7 @@ export const ExpressionBuilderPredicateToken = ({
         <InlineSelect
           ariaLabel="Operator"
           disableClearable
-          disabled={readOnly}
+          disabled={isLocked}
           sx={{
             flex: '1 1 180px',
             minWidth: 0,
@@ -222,7 +229,7 @@ export const ExpressionBuilderPredicateToken = ({
           error={missingOperator}
           value={predicate?.operator ?? 'Equals'}
           placeholder="Equals"
-          options={(property?.operators ?? (['Equals'] as ExpressionPredicateOperator[])).map((operator) => ({
+          options={operators.map((operator) => ({
             value: operator,
             label: EXPRESSION_BUILDER_PREDICATE_OPERATOR_LABELS[operator] ?? operator
           }))}
@@ -233,7 +240,7 @@ export const ExpressionBuilderPredicateToken = ({
           property={property}
           predicate={predicate}
           missingValue={missingValue}
-          readOnly={readOnly}
+          readOnly={isLocked}
           onChange={(value) => onValueChange(node.ui_id, value)}
         />
 
@@ -246,6 +253,12 @@ export const ExpressionBuilderPredicateToken = ({
             sx={{ flexShrink: 0 }}>
             <Icon path={mdiTrashCanOutline} size={0.6} />
           </IconButton>
+        )}
+
+        {isPropertyUnresolved && (
+          <Typography variant="caption" color="text.secondary" sx={{ flexBasis: '100%', px: 1 }}>
+            This condition can't be edited here. It is kept unless you remove it.
+          </Typography>
         )}
       </Stack>
     </LoadingGuard>

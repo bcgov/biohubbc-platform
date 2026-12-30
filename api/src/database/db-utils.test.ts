@@ -40,6 +40,19 @@ describe('db-utils', () => {
       expect(thrown).to.be.instanceOf(ApiConflictError);
     });
 
+    it('reports an update based on an outdated revision as a conflict that says to reload', async () => {
+      // Verifies: the audit trigger's refusal reaches the caller as a conflict, not a server error
+
+      // Step 1: Fail a statement with the error the audit trigger raises
+      const thrown = await wrappedError(Object.assign(new Error('CONCURRENCY_EXCEPTION'), { code: 'P0001' }));
+
+      // Step 2: Assert it is a conflict with a message the user can act on
+      expect(thrown).to.be.instanceOf(ApiConflictError);
+      expect((thrown as ApiConflictError).message).to.equal(
+        'This record has changed since it was loaded. Reload it and try again.'
+      );
+    });
+
     it('reports any other database error as a failed statement', async () => {
       const thrown = await wrappedError(Object.assign(new Error('duplicate key value'), { code: '23505' }));
 

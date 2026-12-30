@@ -14,6 +14,7 @@ import { authorizeRequestHandler } from '../../../../request-handlers/security/a
 import { SecurityRuleService } from '../../../../services/security-rule-service';
 import { getLogger } from '../../../../utils/logger';
 import { makePaginationOptionsFromRequest, makePaginationResponse } from '../../../../utils/pagination';
+import { validateNullableExpressionTree } from '../../../../utils/search-feature-validation';
 
 const defaultLog = getLogger('paths/administrative/security/reasons');
 
@@ -143,12 +144,14 @@ export function createSecurityReason(): RequestHandler {
     try {
       await connection.open();
 
+      const expression = validateNullableExpressionTree(req.body.expression);
       const securityRuleService = new SecurityRuleService(connection);
       const result = await securityRuleService.createSecurityRule({
         name,
         description,
         security_category_id,
-        is_active
+        is_active,
+        expression
       });
 
       await connection.commit();

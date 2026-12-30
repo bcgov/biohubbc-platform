@@ -436,7 +436,11 @@ export class PolicyService extends DBService {
   ): Promise<PolicyExpressionWithExpression> {
     await this.getActivePolicy(policyId);
 
-    const { expression_id } = await this.expressionTreeService.writeExpressionTree(payload.expression);
+    const current = await this.policyExpressionService.getPolicyExpressionById(policyExpressionId);
+    const { expression_id } = await this.expressionTreeService.updateExpressionTree(
+      current.expression_id,
+      payload.expression
+    );
     await this.assertPolicyExpressionDoesNotExist(policyId, expression_id, policyExpressionId);
 
     const policyExpression = await this.policyExpressionService.updatePolicyExpressionForPolicy(
