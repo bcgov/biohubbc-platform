@@ -1,5 +1,4 @@
 import { IDBConnection } from '../database/db';
-import { ExpressionTree } from '../models/expression-tree';
 import { NormalizedExpressionTree } from '../models/expression-tree-internal';
 import { NormalizedSecurityRuleExpression } from '../models/submission-feature-security';
 import { SubmissionUploadReviewScope, SubmissionUploadReviewStatus } from '../models/submission-upload-review';
@@ -49,7 +48,7 @@ export class SubmissionUploadSecurityService extends DBService {
   /**
    * Run automatic security screening for a single `submission_upload`.
    *
-   * Creates a security review and linked screening event, reads every screenable rule's active expressions concurrently
+   * Creates a security review and linked screening event, reads every screenable rule's active expression concurrently
    * on the caller's connection, then evaluates them against the upload's current features in one statement and assigns
    * each rule to every match, with the event as provenance. A rule without an active expression is skipped and matches
    * nothing. Evaluation follows upload-local relationships, so it needs neither approval nor published closure, and
@@ -85,13 +84,14 @@ export class SubmissionUploadSecurityService extends DBService {
     );
 
     const rules = await this.securityRuleService.getScreenableSecurityRules();
+    const rulesToEvaluate = rules.flatMap(({ security_rule_id, expression_id }) =>
+      expression_id === null ? [] : [{ securityRuleId: security_rule_id, expressionId: expression_id }]
+    );
     const ruleExpressions: NormalizedSecurityRuleExpression[] = await Promise.all(
-      rules
-        .filter((rule) => rule.expression_ids.length)
-        .map(async (rule) => ({
-          securityRuleId: rule.security_rule_id,
-          expression: await this.readSecurityRuleExpression(rule.expression_ids)
-        }))
+      rulesToEvaluate.map(async ({ securityRuleId, expressionId }) => ({
+        securityRuleId,
+        expression: await this.readSecurityRuleExpression(expressionId)
+      }))
     );
 
     const result = await this.submissionFeatureSecurityRepository.insertScreenedSubmissionFeatureSecurity({
@@ -129,22 +129,16 @@ export class SubmissionUploadSecurityService extends DBService {
   }
 
   /**
-   * Read a rule's active expressions as one validated and optimized expression tree.
+   * Read a rule's active expression as a validated and optimized expression tree.
    *
-   * A rule with several active expressions applies to a feature that matches any of them, so they are combined
-   * under `OR`. Normalization resolves property metadata from the database, as search and downloads do.
+   * Normalization resolves property metadata from the database, as search and downloads do.
    *
-   * @param {string[]} expressionIds Root ids of the rule's active expressions; at least one.
+   * @param {string} expressionId Root id of the rule's active expression.
    * @returns {Promise<NormalizedExpressionTree>} Expression tree ready for SQL generation.
    * @memberof SubmissionUploadSecurityService
    */
-  private async readSecurityRuleExpression(expressionIds: string[]): Promise<NormalizedExpressionTree> {
-    const trees = await Promise.all(
-      expressionIds.map((expressionId) => this.expressionTreeService.readExpressionTree(expressionId))
-    );
-
-    const expression: ExpressionTree =
-      trees.length === 1 ? trees[0] : { type: 'expression', operator: 'OR', clauses: trees };
+  private async readSecurityRuleExpression(expressionId: string): Promise<NormalizedExpressionTree> {
+    const expression = await this.expressionTreeService.readExpressionTree(expressionId);
 
     return optimizeExpression(await this.expressionTreeNormalizationService.normalize(expression));
   }

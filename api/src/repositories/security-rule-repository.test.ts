@@ -15,10 +15,10 @@ describe('SecurityRuleRepository', () => {
   });
 
   describe('getScreenableSecurityRules', () => {
-    it('returns active rules with their current expression ids', async () => {
+    it('returns active rules with their current expression id', async () => {
       const rows = [
-        { security_rule_id: 1, name: 'rule-a', expression_ids: ['2b7d1f7c-5d0f-4a46-a2c9-6f1f3a5d8e10'] },
-        { security_rule_id: 2, name: 'rule-b', expression_ids: [] }
+        { security_rule_id: 1, name: 'rule-a', expression_id: '2b7d1f7c-5d0f-4a46-a2c9-6f1f3a5d8e10' },
+        { security_rule_id: 2, name: 'rule-b', expression_id: null }
       ];
       const sql = sinon.stub().resolves({ rowCount: 2, rows });
       const repo = new SecurityRuleRepository(getMockDBConnection({ sql }));
@@ -29,7 +29,6 @@ describe('SecurityRuleRepository', () => {
       expect(text).to.include('sr.is_active = true');
       expect(text).to.include('sr.record_end_date IS NULL');
       expect(text).to.include('sc.record_end_date IS NULL');
-      expect(text).to.include('sre.record_end_date IS NULL');
       expect(text).to.include('e.record_end_date IS NULL');
       expect(result).to.eql(rows);
     });

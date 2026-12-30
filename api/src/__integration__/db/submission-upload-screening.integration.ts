@@ -44,6 +44,16 @@ function allOf(...predicates: ExpressionTreePredicate[]): ExpressionTree {
   return { type: 'expression', operator: 'AND', clauses: predicates };
 }
 
+/**
+ * Wrap predicates in an OR expression.
+ *
+ * @param {ExpressionTreePredicate[]} predicates Predicates of which a match must satisfy at least one.
+ * @returns {ExpressionTree} Expression tree.
+ */
+function anyOf(...predicates: ExpressionTreePredicate[]): ExpressionTree {
+  return { type: 'expression', operator: 'OR', clauses: predicates };
+}
+
 // Screening evaluates pending (unapproved) upload features. Every fixture, including the seeded rules this suite
 // deactivates so that only its own rules are screened, is rolled back after each test.
 describe('Submission upload security screening (integration)', function () {
@@ -119,24 +129,24 @@ describe('Submission upload security screening (integration)', function () {
   }
 
   /**
-   * Create a security rule linked to each given expression.
+   * Create a security rule that points to the given expression.
    *
-   * @param {ExpressionTree[]} expressions Expressions linked to the rule; empty for a rule with none.
+   * @param {ExpressionTree | null} expression The rule's expression; null for a rule with none.
    * @param {boolean} [isActive=true] Whether the rule takes part in screening.
    * @returns {Promise<number>} The new security_rule_id.
    */
-  async function createRule(expressions: ExpressionTree[], isActive = true) {
+  async function createRule(expression: ExpressionTree | null, isActive = true) {
     const rule = await new SecurityRuleRepository(connection).insertSecurityRule({
       name: `Screening test ${randomUUID()}`,
       description: 'Screening test rule',
       security_category_id: securityCategoryId,
       is_active: isActive
     });
-    for (const expression of expressions) {
+    if (expression) {
       const { expression_id } = await new ExpressionTreeService(connection).writeExpressionTree(expression);
       await connection.sql(SQL`
-        INSERT INTO security_rule_expression (security_rule_id, expression_id)
-        VALUES (${rule.security_rule_id}, ${expression_id}::uuid)
+        UPDATE security_rule SET expression_id = ${expression_id}::uuid
+        WHERE security_rule_id = ${rule.security_rule_id}
       `);
     }
     return rule.security_rule_id;
@@ -192,7 +202,7 @@ describe('Submission upload security screening (integration)', function () {
     await addValue(matchId, property.assignmentId, 'sensitive');
     await addValue(otherValueId, property.assignmentId, 'ordinary');
     await addValue(otherUploadMatchId, property.assignmentId, 'sensitive');
-    const ruleId = await createRule([allOf(equals(property.featurePropertyId, 'sensitive'))]);
+    const ruleId = await createRule(allOf(equals(property.featurePropertyId, 'sensitive')));
 
     await screen();
 
@@ -247,7 +257,7 @@ describe('Submission upload security screening (integration)', function () {
         allOf(equals(region.featurePropertyId, 'south'), equals(species.featurePropertyId, 'owl'))
       ]
     };
-    await createRule([expression]);
+    await createRule(expression);
 
     await screen();
 
@@ -275,15 +285,20 @@ describe('Submission upload security screening (integration)', function () {
     const featureId = await insertFeature(submissionUploadId, 'survey');
     await addValue(featureId, property.assignmentId, 'sensitive');
     const matching = allOf(equals(property.featurePropertyId, 'sensitive'));
-    const activeRuleId = await createRule([matching]);
-    await createRule([]);
-    await createRule([matching], false);
-    const endedRuleId = await createRule([matching]);
+    const activeRuleId = await createRule(matching);
+    await createRule(null);
+    await createRule(matching, false);
+    const endedRuleId = await createRule(matching);
     await connection.sql(SQL`UPDATE security_rule SET record_end_date = now() WHERE security_rule_id = ${endedRuleId}`);
-    const endedLinkRuleId = await createRule([matching]);
-    await connection.sql(
-      SQL`UPDATE security_rule_expression SET record_end_date = now() WHERE security_rule_id = ${endedLinkRuleId}`
+    // Equal expressions share one row, so this rule needs its own: it matches the feature too, but ending it leaves
+    // the active rule's expression current.
+    const endedExpressionRuleId = await createRule(
+      anyOf(equals(property.featurePropertyId, 'sensitive'), equals(property.featurePropertyId, 'restricted'))
     );
+    await connection.sql(SQL`
+      UPDATE expression SET record_end_date = now()
+      WHERE expression_id = (SELECT expression_id FROM security_rule WHERE security_rule_id = ${endedExpressionRuleId})
+    `);
 
     await screen();
 
@@ -304,8 +319,8 @@ describe('Submission upload security screening (integration)', function () {
     await addValue(firstId, property.assignmentId, 'sensitive');
     await addValue(secondId, property.assignmentId, 'sensitive');
     const matching = allOf(equals(property.featurePropertyId, 'sensitive'));
-    const firstRuleId = await createRule([matching]);
-    const secondRuleId = await createRule([matching]);
+    const firstRuleId = await createRule(matching);
+    const secondRuleId = await createRule(matching);
 
     await screen();
 
@@ -324,7 +339,7 @@ describe('Submission upload security screening (integration)', function () {
     });
   });
 
-  it('assigns a rule to features matching any of its current expressions', async () => {
+  it('assigns a rule to features matching either condition of its OR expression', async () => {
     const property = await createStringProperty('survey');
     const firstId = await insertFeature(submissionUploadId, 'survey');
     const secondId = await insertFeature(submissionUploadId, 'survey');
@@ -332,10 +347,12 @@ describe('Submission upload security screening (integration)', function () {
     await addValue(firstId, property.assignmentId, 'first');
     await addValue(secondId, property.assignmentId, 'second');
     await addValue(thirdId, property.assignmentId, 'third');
-    await createRule([
-      allOf(equals(property.featurePropertyId, 'first')),
-      allOf(equals(property.featurePropertyId, 'second'))
-    ]);
+    // The shape the migration gives a rule that had several expressions: an OR of whole expressions.
+    await createRule({
+      type: 'expression',
+      operator: 'OR',
+      clauses: [allOf(equals(property.featurePropertyId, 'first')), allOf(equals(property.featurePropertyId, 'second'))]
+    });
 
     await screen();
 
@@ -350,7 +367,7 @@ describe('Submission upload security screening (integration)', function () {
     for (const featureId of [reviewedId, expiredId, newId]) {
       await addValue(featureId, property.assignmentId, 'sensitive');
     }
-    const ruleId = await createRule([allOf(equals(property.featurePropertyId, 'sensitive'))]);
+    const ruleId = await createRule(allOf(equals(property.featurePropertyId, 'sensitive')));
     const review = await new SubmissionUploadReviewService(connection).insertSubmissionUploadReview(submissionId, {
       submission_upload_id: submissionUploadId,
       name: 'Manual review',
@@ -405,12 +422,12 @@ describe('Submission upload security screening (integration)', function () {
     const surveyId = await insertFeature(submissionUploadId, 'survey');
     const owlId = await insertFeature(submissionUploadId, 'species_observation', surveyId);
     await addValue(owlId, species.assignmentId, 'owl');
-    const securedByRuleId = await createRule([]);
+    const securedByRuleId = await createRule(null);
     await connection.sql(SQL`
       INSERT INTO submission_feature_security (submission_feature_id, security_rule_id, record_effective_date)
       VALUES (${owlId}, ${securedByRuleId}, now())
     `);
-    const ruleId = await createRule([allOf(equals(species.featurePropertyId, 'owl'))]);
+    const ruleId = await createRule(allOf(equals(species.featurePropertyId, 'owl')));
 
     await screen();
 

@@ -7,7 +7,7 @@ import {
   SecurityRule,
   SecurityRuleAndCategory,
   SecurityRuleFilters,
-  SecurityRuleWithExpressions,
+  SecurityRuleWithExpression,
   SecurityRuleWithFeatureCount,
   UpdateSecurityRule
 } from '../models/security-rule';
@@ -23,37 +23,30 @@ import { BaseRepository } from './base-repository';
  */
 export class SecurityRuleRepository extends BaseRepository {
   /**
-   * Gets security rules eligible for automatic screening, each with the ids of its active expressions.
+   * Gets security rules eligible for automatic screening, each with the id of its active expression.
    *
    * A rule is screenable when it is active (`is_active = true`) and neither it nor its category is
-   * soft-deleted, which is the same availability manual assignment requires. An expression counts when
-   * both its `security_rule_expression` link and the expression itself are current; a rule with none
-   * has an empty `expression_ids`.
+   * soft-deleted, which is the same availability manual assignment requires. `expression_id` is null for
+   * a rule with no expression, or whose expression is soft-deleted.
    *
-   * @return {Promise<SecurityRuleWithExpressions[]>} Screenable rules ordered by id.
+   * @return {Promise<SecurityRuleWithExpression[]>} Screenable rules ordered by id.
    * @memberof SecurityRuleRepository
    */
-  async getScreenableSecurityRules(): Promise<SecurityRuleWithExpressions[]> {
+  async getScreenableSecurityRules(): Promise<SecurityRuleWithExpression[]> {
     const sql = SQL`
-      SELECT sr.security_rule_id, sr.name, expressions.expression_ids
+      SELECT sr.security_rule_id, sr.name, e.expression_id
       FROM security_rule sr
       JOIN security_category sc
         ON sc.security_category_id = sr.security_category_id
         AND sc.record_end_date IS NULL
-      CROSS JOIN LATERAL (
-        SELECT COALESCE(array_agg(sre.expression_id ORDER BY sre.expression_id), '{}') AS expression_ids
-        FROM security_rule_expression sre
-        JOIN expression e
-          ON e.expression_id = sre.expression_id
-          AND e.record_end_date IS NULL
-        WHERE sre.security_rule_id = sr.security_rule_id
-          AND sre.record_end_date IS NULL
-      ) expressions
+      LEFT JOIN expression e
+        ON e.expression_id = sr.expression_id
+        AND e.record_end_date IS NULL
       WHERE sr.record_end_date IS NULL
         AND sr.is_active = true
       ORDER BY sr.security_rule_id;
     `;
-    const response = await this.connection.sql(sql, SecurityRuleWithExpressions);
+    const response = await this.connection.sql(sql, SecurityRuleWithExpression);
     return response.rows;
   }
 

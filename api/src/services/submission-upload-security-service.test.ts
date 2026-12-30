@@ -35,26 +35,27 @@ function storedExpression(value: string): ExpressionTree {
 }
 
 /**
- * Build a normalized expression of string equality predicates on one property.
+ * Build the normalized form of `storedExpression`.
  *
- * @param {'AND' | 'OR'} operator Logical operator joining the predicates.
- * @param {string[]} values One predicate per value.
+ * @param {string} value Value the predicate compares against.
  * @returns {NormalizedExpressionTree} Normalized expression tree.
  */
-function normalizedExpression(operator: 'AND' | 'OR', values: string[]): NormalizedExpressionTree {
+function normalizedExpression(value: string): NormalizedExpressionTree {
   return {
     type: 'expression',
-    operator,
-    clauses: values.map((value) => ({
-      type: 'predicate',
-      feature_property_id: 5,
-      blueprint_feature_type_property_id: null,
-      operator: 'Equals',
-      value,
-      feature_property_type_id: 1,
-      feature_property_type_name: FEATURE_PROPERTY_TYPE.STRING,
-      internal_predicate: { type: 'string', operator: 'Equals', value }
-    }))
+    operator: 'AND',
+    clauses: [
+      {
+        type: 'predicate',
+        feature_property_id: 5,
+        blueprint_feature_type_property_id: null,
+        operator: 'Equals',
+        value,
+        feature_property_type_id: 1,
+        feature_property_type_name: FEATURE_PROPERTY_TYPE.STRING,
+        internal_predicate: { type: 'string', operator: 'Equals', value }
+      }
+    ]
   };
 }
 
@@ -82,17 +83,16 @@ describe('SubmissionUploadSecurityService', () => {
         .stub(SubmissionUploadSecurityRepository.prototype, 'updateSubmissionUploadSecurityStatus')
         .resolves();
       const getRules = sinon.stub(SecurityRuleService.prototype, 'getScreenableSecurityRules').resolves([
-        { security_rule_id: 1, name: 'Single expression', expression_ids: ['expression-1'] },
-        { security_rule_id: 2, name: 'No expression', expression_ids: [] },
-        { security_rule_id: 3, name: 'Two expressions', expression_ids: ['expression-2', 'expression-3'] }
+        { security_rule_id: 1, name: 'First expression', expression_id: 'expression-1' },
+        { security_rule_id: 2, name: 'No expression', expression_id: null },
+        { security_rule_id: 3, name: 'Second expression', expression_id: 'expression-2' }
       ]);
       const readTree = sinon.stub(ExpressionTreeService.prototype, 'readExpressionTree');
       readTree.withArgs('expression-1').resolves(storedExpression('a'));
       readTree.withArgs('expression-2').resolves(storedExpression('b'));
-      readTree.withArgs('expression-3').resolves(storedExpression('c'));
       const normalize = sinon.stub(ExpressionTreeNormalizationService.prototype, 'normalize');
-      normalize.onFirstCall().resolves(normalizedExpression('AND', ['a']));
-      normalize.onSecondCall().resolves(normalizedExpression('OR', ['b', 'c']));
+      normalize.onFirstCall().resolves(normalizedExpression('a'));
+      normalize.onSecondCall().resolves(normalizedExpression('b'));
       const insertAssignments = sinon
         .stub(SubmissionFeatureSecurityRepository.prototype, 'insertScreenedSubmissionFeatureSecurity')
         .resolves({ matched_feature_count: 3, inserted_count: 2 });
@@ -109,17 +109,13 @@ describe('SubmissionUploadSecurityService', () => {
       });
       expect(insertEvent).to.have.been.calledOnceWith('upload-uuid-1', 'job-uuid-1', 'review-1');
       expect(normalize.firstCall.args[0]).to.eql(storedExpression('a'));
-      expect(normalize.secondCall.args[0]).to.eql({
-        type: 'expression',
-        operator: 'OR',
-        clauses: [storedExpression('b'), storedExpression('c')]
-      });
+      expect(normalize.secondCall.args[0]).to.eql(storedExpression('b'));
       expect(insertAssignments).to.have.been.calledOnceWith({
         submissionId: 1,
         submissionUploadId: 'upload-uuid-1',
         rules: [
-          { securityRuleId: 1, expression: optimizeExpression(normalizedExpression('AND', ['a'])) },
-          { securityRuleId: 3, expression: optimizeExpression(normalizedExpression('OR', ['b', 'c'])) }
+          { securityRuleId: 1, expression: optimizeExpression(normalizedExpression('a')) },
+          { securityRuleId: 3, expression: optimizeExpression(normalizedExpression('b')) }
         ],
         submissionUploadSecurityId: 99
       });
@@ -144,8 +140,8 @@ describe('SubmissionUploadSecurityService', () => {
         .stub(SubmissionUploadSecurityRepository.prototype, 'updateSubmissionUploadSecurityStatus')
         .resolves();
       sinon.stub(SecurityRuleService.prototype, 'getScreenableSecurityRules').resolves([
-        { security_rule_id: 1, name: 'First', expression_ids: [] },
-        { security_rule_id: 2, name: 'Second', expression_ids: [] }
+        { security_rule_id: 1, name: 'First', expression_id: null },
+        { security_rule_id: 2, name: 'Second', expression_id: null }
       ]);
       const readTree = sinon.stub(ExpressionTreeService.prototype, 'readExpressionTree');
       const insertAssignments = sinon
@@ -180,7 +176,7 @@ describe('SubmissionUploadSecurityService', () => {
       );
       sinon
         .stub(SecurityRuleService.prototype, 'getScreenableSecurityRules')
-        .resolves([{ security_rule_id: 1, name: 'Stale expression', expression_ids: ['expression-1'] }]);
+        .resolves([{ security_rule_id: 1, name: 'Stale expression', expression_id: 'expression-1' }]);
       sinon.stub(ExpressionTreeService.prototype, 'readExpressionTree').resolves(storedExpression('a'));
       const failure = new Error('Feature property not found');
       sinon.stub(ExpressionTreeNormalizationService.prototype, 'normalize').rejects(failure);
