@@ -99,6 +99,34 @@ describe('ExpressionRepository', () => {
     });
   });
 
+  describe('getExpressionFeatureProperties', () => {
+    it('returns the feature properties of the provided expressions', async () => {
+      const featurePropertyRow = { expression_id: expressionRow.expression_id, feature_property_id: 1 };
+      const knexStub = sinon.stub().resolves(mockQueryResult([featurePropertyRow], 1));
+      const repository = new ExpressionRepository(getMockDBConnection({ knex: knexStub }));
+
+      const result = await repository.getExpressionFeatureProperties([
+        expressionRow.expression_id,
+        expressionRow.expression_id
+      ]);
+
+      expect(result).to.eql([featurePropertyRow]);
+      expect(knexStub.callCount).to.equal(1);
+      // The ids are bound as one array, without repeats.
+      expect(knexStub.firstCall.args[0].toSQL().bindings).to.eql([[expressionRow.expression_id]]);
+    });
+
+    it('returns an empty list without querying when no ids are provided', async () => {
+      const knexStub = sinon.stub();
+      const repository = new ExpressionRepository(getMockDBConnection({ knex: knexStub }));
+
+      const result = await repository.getExpressionFeatureProperties([]);
+
+      expect(result).to.eql([]);
+      expect(knexStub.callCount).to.equal(0);
+    });
+  });
+
   describe('getExpressionsByIds', () => {
     it('returns active expression rows in caller-provided id order', async () => {
       const secondExpressionRow = {

@@ -22,3 +22,13 @@ export const ResolvedExpressionAnchor = Expression.extend({
 });
 
 export type ResolvedExpressionAnchor = z.infer<typeof ResolvedExpressionAnchor>;
+
+/**
+ * One feature property an expression uses, at any level of nesting.
+ */
+export const ExpressionFeatureProperty = z.object({
+  expression_id: z.guid(),
+  feature_property_id: z.number()
+});
+
+export type ExpressionFeatureProperty = z.infer<typeof ExpressionFeatureProperty>;

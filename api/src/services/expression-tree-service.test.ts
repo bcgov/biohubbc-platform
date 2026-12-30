@@ -3,7 +3,7 @@ import { describe } from 'mocha';
 import sinon from 'sinon';
 import { getMockDBConnection } from '../__mocks__/db';
 import { ApiGeneralError, ApiValidationError } from '../errors/api-error';
-import { Expression, ResolvedExpressionAnchor } from '../models/expression';
+import { Expression, ExpressionFeatureProperty, ResolvedExpressionAnchor } from '../models/expression';
 import { ExpressionClause } from '../models/expression-clause';
 import { ExpressionTree, ExpressionTreeClause, ExpressionTreePredicate } from '../models/expression-tree';
 import {
@@ -764,6 +764,24 @@ describe('ExpressionTreeService', () => {
       } catch (error) {
         expect(error).to.be.instanceOf(ApiGeneralError);
       }
+    });
+  });
+
+  describe('getExpressionFeatureProperties', () => {
+    it('returns the feature properties the repository finds for the given expressions', async () => {
+      const featureProperties: ExpressionFeatureProperty[] = [
+        { expression_id: 'expr-1', feature_property_id: 1 },
+        { expression_id: 'expr-2', feature_property_id: 2 }
+      ];
+      const getExpressionFeaturePropertiesStub = sinon
+        .stub(ExpressionRepository.prototype, 'getExpressionFeatureProperties')
+        .resolves(featureProperties);
+
+      const service = new ExpressionTreeService(getMockDBConnection());
+      const result = await service.getExpressionFeatureProperties(['expr-1', 'expr-2']);
+
+      expect(result).to.eql(featureProperties);
+      expect(getExpressionFeaturePropertiesStub.args).to.eql([[['expr-1', 'expr-2']]]);
     });
   });
 });

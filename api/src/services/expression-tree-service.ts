@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { IDBConnection } from '../database/db';
 import { ApiGeneralError } from '../errors/api-error';
-import type { Expression } from '../models/expression';
+import type { Expression, ExpressionFeatureProperty } from '../models/expression';
 import type { CreateExpressionClause, ExpressionClause } from '../models/expression-clause';
 import type { InternalTypedPredicate } from '../models/expression-predicate';
 import { ExpressionTreePredicate, type ExpressionTree, type ExpressionTreeClause } from '../models/expression-tree';
@@ -120,6 +120,23 @@ export class ExpressionTreeService extends DBService {
    */
   async readExpressionTree(expressionId: string): Promise<ExpressionTree> {
     return this.reconstructExpressionTreeFromStorage(expressionId, new Set<string>());
+  }
+
+  /**
+   * Find the feature properties that stored expressions use, at any level of nesting.
+   *
+   * A property used several times in one expression is returned once, and no ids
+   * returns an empty list. Ids are not checked: an unknown id returns no rows, the
+   * same as an expression with no active clauses, and an ended expression is still
+   * read. A caller that relies on an expression using no properties must check
+   * first that the id exists.
+   *
+   * @param {string[]} expressionIds - Root expression identifiers.
+   * @return {Promise<ExpressionFeatureProperty[]>} Feature properties, each with the root expression id that uses it.
+   * @memberof ExpressionTreeService
+   */
+  async getExpressionFeatureProperties(expressionIds: string[]): Promise<ExpressionFeatureProperty[]> {
+    return this.expressionRepository.getExpressionFeatureProperties(expressionIds);
   }
 
   /**
