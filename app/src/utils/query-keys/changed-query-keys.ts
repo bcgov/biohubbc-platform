@@ -324,12 +324,12 @@ const series = () => [seriesQueryKeys.all(), teamQueryKeys.lists()];
 /**
  * A submission filed in, moved between or taken out of a series: the series lists, which count each series'
  * submissions, the submission list of each series, the search for submissions to file, which shows the series each is
- * in, the series shown on the submission's own page, the public series pages, and what a feature search limited to a
- * series finds.
+ * in, the series shown on the submission's own page, the public series pages, what a feature search limited to a
+ * series finds, and the public feature details, which carry the series path of each feature's submission.
  *
  * @returns The keys to refresh.
  */
-const seriesSubmission = () => [seriesQueryKeys.all(), searchQueryKeys.features()];
+const seriesSubmission = () => [seriesQueryKeys.all(), searchQueryKeys.features(), submissionQueryKeys.allFeatures()];
 
 /**
  * The cached queries each kind of change makes out of date, beyond the query the change is written to. Pass them to

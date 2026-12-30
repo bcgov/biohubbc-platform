@@ -3,6 +3,7 @@ import { createTestQueryClient } from 'test-helpers/query-client';
 import { act, renderHook, waitFor } from 'test-helpers/test-utils';
 import { searchQueryKeys } from 'utils/query-keys/search-query-keys';
 import { seriesQueryKeys } from 'utils/query-keys/series-query-keys';
+import { submissionQueryKeys } from 'utils/query-keys/submission-query-keys';
 import { Mock } from 'vitest';
 import { useAddSeriesSubmissionMutation } from './useAddSeriesSubmissionMutation';
 
@@ -10,6 +11,7 @@ vi.mock('hooks/useApi', () => ({ useApi: vi.fn() }));
 
 const submissionsKey = seriesQueryKeys.adminSubmissions(3, { page: 1, limit: 10 });
 const seriesSearchKey = searchQueryKeys.featureCount('survey', undefined, null, 3);
+const featureKey = submissionQueryKeys.featureDetail(2);
 
 describe('useAddSeriesSubmissionMutation', () => {
   const updateSubmissionSeries = vi.fn();
@@ -19,11 +21,12 @@ describe('useAddSeriesSubmissionMutation', () => {
     (useApi as Mock).mockReturnValue({ series: { updateSubmissionSeries } });
   });
 
-  it('files the submission in the series and drops the cached series queries and feature searches', async () => {
+  it('files the submission in the series and drops the cached series queries, feature searches and public feature details', async () => {
     updateSubmissionSeries.mockResolvedValue(undefined);
     const queryClient = createTestQueryClient();
     queryClient.setQueryData(submissionsKey, 'old');
     queryClient.setQueryData(seriesSearchKey, 'old');
+    queryClient.setQueryData(featureKey, 'old');
     const { result } = renderHook(() => useAddSeriesSubmissionMutation(3), { queryClient });
 
     act(() => result.current.mutation.mutate(12));
@@ -32,6 +35,7 @@ describe('useAddSeriesSubmissionMutation', () => {
     expect(updateSubmissionSeries.mock.calls).toEqual([[12, 3]]);
     expect(queryClient.getQueryData(submissionsKey)).toBeUndefined();
     expect(queryClient.getQueryData(seriesSearchKey)).toBeUndefined();
+    expect(queryClient.getQueryData(featureKey)).toBeUndefined();
   });
 
   it('keeps the cache and reports the error when the save fails', async () => {
@@ -41,6 +45,7 @@ describe('useAddSeriesSubmissionMutation', () => {
     const queryClient = createTestQueryClient();
     queryClient.setQueryData(submissionsKey, 'old');
     queryClient.setQueryData(seriesSearchKey, 'old');
+    queryClient.setQueryData(featureKey, 'old');
     const { result } = renderHook(() => useAddSeriesSubmissionMutation(3), { queryClient });
 
     act(() => result.current.mutation.mutate(12));
@@ -48,6 +53,7 @@ describe('useAddSeriesSubmissionMutation', () => {
     await waitFor(() => expect(result.current.mutation.error?.message).toBe('Series belongs to another contributor'));
     expect(queryClient.getQueryData(submissionsKey)).toBe('old');
     expect(queryClient.getQueryData(seriesSearchKey)).toBe('old');
+    expect(queryClient.getQueryData(featureKey)).toBe('old');
   });
 
   it('reports an add as in flight from the moment it starts until it settles', async () => {

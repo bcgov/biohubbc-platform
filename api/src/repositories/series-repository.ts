@@ -14,6 +14,7 @@ import {
   SeriesWithAccessiblePath,
   SeriesWithCounts,
   SeriesWithPath,
+  SubmissionFeatureSeriesPath,
   SubmissionWithSeriesPath,
   SubmissionWithUploadCount,
   Subseries
@@ -626,6 +627,42 @@ export class SeriesRepository extends BaseRepository {
     const response = await this.connection.sql(sqlStatement, Subseries);
 
     return response.rows;
+  }
+
+  /**
+   * Find the public series path of the submission a feature belongs to.
+   *
+   * A feature that exists always yields one row, whatever its lifecycle: who may read the feature is decided by the
+   * endpoint that serves it. The path is null when the submission is in no series or that series is not public.
+   *
+   * @param {number} submissionFeatureId - The feature whose submission's series path is read.
+   * @return {Promise<SubmissionFeatureSeriesPath | undefined>} The path, or undefined when no feature has the id.
+   * @memberof SeriesRepository
+   */
+  async findPublicSeriesPathBySubmissionFeatureId(
+    submissionFeatureId: number
+  ): Promise<SubmissionFeatureSeriesPath | undefined> {
+    // The public predicate and the path subquery are raw, zero-placeholder SQL and must be appended as text.
+    const sqlStatement = SQL`
+      SELECT CASE WHEN `
+      .append(buildSeriesIsPublicPredicate('s.series_id'))
+      .append(
+        SQL` THEN sp.path ELSE NULL END AS series_path
+      FROM submission_feature sf
+      JOIN submission s
+        ON s.submission_id = sf.submission_id
+      JOIN LATERAL `
+      )
+      .append(buildSeriesPathSubquery('s.series_id'))
+      .append(
+        SQL` sp ON true
+      WHERE sf.submission_feature_id = ${submissionFeatureId};
+    `
+      );
+
+    const response = await this.connection.sql(sqlStatement, SubmissionFeatureSeriesPath);
+
+    return response.rows[0];
   }
 
   /**

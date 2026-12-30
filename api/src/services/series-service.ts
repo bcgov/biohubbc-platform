@@ -10,6 +10,7 @@ import {
   MatchedSeries,
   PublicSeriesWithSubseries,
   SeriesListFilters,
+  SeriesPathItem,
   SeriesRecord,
   SeriesWithCounts,
   SeriesWithPath,
@@ -404,5 +405,20 @@ export class SeriesService extends DBService {
     const subseries = await this.seriesRepository.getPublicSubseries(seriesId);
 
     return { series, subseries };
+  }
+
+  /**
+   * Find the public series path of the submission a feature belongs to: the series the submission is filed in and its
+   * ancestors, the root first.
+   *
+   * @param {number} submissionFeatureId - The feature whose submission's series path is read.
+   * @return {Promise<SeriesPathItem[] | null>} The path, or null when the submission is in no series, its series is not
+   * public, or no feature has the id.
+   * @memberof SeriesService
+   */
+  async findPublicSeriesPathBySubmissionFeatureId(submissionFeatureId: number): Promise<SeriesPathItem[] | null> {
+    const row = await this.seriesRepository.findPublicSeriesPathBySubmissionFeatureId(submissionFeatureId);
+
+    return row?.series_path ?? null;
   }
 }

@@ -12,6 +12,7 @@ import {
   SeriesWithAccessiblePath,
   SeriesWithCounts,
   SeriesWithPath,
+  SubmissionFeatureSeriesPath,
   SubmissionWithSeriesPath,
   SubmissionWithUploadCount,
   Subseries
@@ -657,6 +658,42 @@ describe('SeriesRepository', () => {
       );
       expect(statement.values).to.deep.equal([7]);
       expect(sqlStub.firstCall.args[1]).to.equal(Subseries);
+    });
+  });
+
+  describe('findPublicSeriesPathBySubmissionFeatureId', () => {
+    it("reads the path of the series the feature's submission is in, only when that series is public", async () => {
+      const row: SubmissionFeatureSeriesPath = {
+        series_path: [
+          { series_id: 3, name: 'Moose' },
+          { series_id: 7, name: '2025' }
+        ]
+      };
+      const sqlStub = sinon.stub().resolves(mockQueryResult([row]));
+      const repository = new SeriesRepository(getMockDBConnection({ sql: sqlStub }));
+
+      const result = await repository.findPublicSeriesPathBySubmissionFeatureId(42);
+
+      expect(result).to.equal(row);
+      const statement = sqlStub.firstCall.args[0];
+      expect(toSingleLine(statement.text)).to.equal(
+        `SELECT CASE WHEN ${toSingleLine(buildSeriesIsPublicPredicate('s.series_id'))} ` +
+          'THEN sp.path ELSE NULL END AS series_path FROM submission_feature sf ' +
+          'JOIN submission s ON s.submission_id = sf.submission_id ' +
+          `JOIN LATERAL ${toSingleLine(buildSeriesPathSubquery('s.series_id'))} sp ON true ` +
+          'WHERE sf.submission_feature_id = $1;'
+      );
+      expect(statement.values).to.deep.equal([42]);
+      expect(sqlStub.firstCall.args[1]).to.equal(SubmissionFeatureSeriesPath);
+    });
+
+    it('resolves undefined when no feature has the id', async () => {
+      const sqlStub = sinon.stub().resolves(mockQueryResult([]));
+      const repository = new SeriesRepository(getMockDBConnection({ sql: sqlStub }));
+
+      const result = await repository.findPublicSeriesPathBySubmissionFeatureId(42);
+
+      expect(result).to.be.undefined;
     });
   });
 });

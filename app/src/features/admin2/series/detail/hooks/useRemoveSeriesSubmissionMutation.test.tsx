@@ -5,6 +5,7 @@ import { createTestQueryClient } from 'test-helpers/query-client';
 import { act, renderHook, waitFor } from 'test-helpers/test-utils';
 import { searchQueryKeys } from 'utils/query-keys/search-query-keys';
 import { seriesQueryKeys } from 'utils/query-keys/series-query-keys';
+import { submissionQueryKeys } from 'utils/query-keys/submission-query-keys';
 import { Mock } from 'vitest';
 import { useRemoveSeriesSubmissionMutation } from './useRemoveSeriesSubmissionMutation';
 
@@ -70,19 +71,25 @@ describe('useRemoveSeriesSubmissionMutation', () => {
   it.each([
     ['succeeds', () => Promise.resolve()],
     ['fails', () => Promise.reject(new Error('Submission not found'))]
-  ])('drops the cached series queries and feature searches when a removal %s', async (_outcome, respond) => {
-    updateSubmissionSeries.mockImplementation(respond);
-    const queryClient = createTestQueryClient();
-    const submissionsKey = seriesQueryKeys.adminSubmissions(3, { page: 1, limit: 10 });
-    const seriesSearchKey = searchQueryKeys.featureCount('survey', undefined, null, 3);
-    queryClient.setQueryData(submissionsKey, 'old');
-    queryClient.setQueryData(seriesSearchKey, 'old');
-    const { result } = renderHook(() => useRemoveSeriesSubmissionMutation(3), { queryClient });
+  ])(
+    'drops the cached series queries, feature searches and public feature details when a removal %s',
+    async (_outcome, respond) => {
+      updateSubmissionSeries.mockImplementation(respond);
+      const queryClient = createTestQueryClient();
+      const submissionsKey = seriesQueryKeys.adminSubmissions(3, { page: 1, limit: 10 });
+      const seriesSearchKey = searchQueryKeys.featureCount('survey', undefined, null, 3);
+      const featureKey = submissionQueryKeys.featureDetail(2);
+      queryClient.setQueryData(submissionsKey, 'old');
+      queryClient.setQueryData(seriesSearchKey, 'old');
+      queryClient.setQueryData(featureKey, 'old');
+      const { result } = renderHook(() => useRemoveSeriesSubmissionMutation(3), { queryClient });
 
-    act(() => result.current.mutate(submission));
+      act(() => result.current.mutate(submission));
 
-    await waitFor(() => expect(setSnackbar).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(queryClient.getQueryData(submissionsKey)).toBeUndefined());
-    expect(queryClient.getQueryData(seriesSearchKey)).toBeUndefined();
-  });
+      await waitFor(() => expect(setSnackbar).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(queryClient.getQueryData(submissionsKey)).toBeUndefined());
+      expect(queryClient.getQueryData(seriesSearchKey)).toBeUndefined();
+      expect(queryClient.getQueryData(featureKey)).toBeUndefined();
+    }
+  );
 });

@@ -1,4 +1,5 @@
 import { OpenAPIV3 } from 'openapi-types';
+import { SeriesPathSchema } from '../openapi/schemas/series';
 
 export const GetSubmissionFeatureSchema: OpenAPIV3.SchemaObject = {
   type: 'object',
@@ -86,6 +87,25 @@ export const GetSubmissionFeatureSchema: OpenAPIV3.SchemaObject = {
             "Distinct active security rule names applied across this feature's closure ancestry; empty when the feature is not effectively secured."
         }
       }
+    }
+  }
+};
+
+/**
+ * Response of the public feature route: the feature as {@link GetSubmissionFeatureSchema} declares it, and beside it
+ * the public series path of the feature's submission.
+ */
+export const GetPublicSubmissionFeatureSchema: OpenAPIV3.SchemaObject = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['feature', 'series_path'],
+  properties: {
+    ...GetSubmissionFeatureSchema.properties,
+    series_path: {
+      ...SeriesPathSchema,
+      nullable: true,
+      description:
+        "The series the feature's submission is filed in and its ancestors, root first. Null when the submission is in no series or the series is not public."
     }
   }
 };

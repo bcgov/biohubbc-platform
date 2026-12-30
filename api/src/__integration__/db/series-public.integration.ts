@@ -1,4 +1,5 @@
 // Integration tests for the public series read: which series anyone can open, and the path and public subseries it shows.
+// They also cover the series path a feature page shows, which is that path when the feature's series is public.
 //
 // A feature with no closure reads as secured, so every fixture that must be open computes the closure itself: pg-boss is
 // not running, and the jobs that build it are stubs. Each test runs in one transaction that is rolled back.
@@ -15,8 +16,9 @@ import SQL from 'sql-template-strings';
 import { MAX_INTEGER_ID } from '../../constants/database';
 import { defaultPoolConfig, getAPIUserDBConnection, IDBConnection, initDBPool } from '../../database/db';
 import { ApiNotFoundError } from '../../errors/api-error';
-import { PublicSeriesWithSubseries, SeriesRecord } from '../../models/series';
+import { PublicSeriesWithSubseries, SeriesPathItem, SeriesRecord } from '../../models/series';
 import { SearchFeatureRepository } from '../../repositories/search-feature-repository';
+import { SeriesRepository } from '../../repositories/series-repository';
 import { SecurityScopeService } from '../../services/access-policy/security-scope-service';
 import { SubmissionUploadReconciliationService } from '../../services/reconciliation/submission-upload-reconciliation-service';
 import { SeriesService } from '../../services/series-service';
@@ -192,6 +194,20 @@ async function expectSeriesNotFound(connection: IDBConnection, seriesId: number)
   expect(rejection).to.be.instanceOf(ApiNotFoundError);
   expect((rejection as ApiNotFoundError).message).to.equal('Series not found');
   expect(await countFoundFeatures(connection, seriesId)).to.equal(0);
+}
+
+/**
+ * Read the public series path of the submission a feature belongs to.
+ *
+ * @param {IDBConnection} connection - The open connection the path is read on.
+ * @param {number} submissionFeatureId - The feature.
+ * @return {Promise<SeriesPathItem[] | null>} The path, or null when there is none to show.
+ */
+function findFeatureSeriesPath(
+  connection: IDBConnection,
+  submissionFeatureId: number
+): Promise<SeriesPathItem[] | null> {
+  return new SeriesService(connection).findPublicSeriesPathBySubmissionFeatureId(submissionFeatureId);
 }
 
 describe('Public series (integration)', function () {
@@ -414,6 +430,105 @@ describe('Public series (integration)', function () {
       await createTestFeature(connection, submissionId, 'survey', { name: 'no closure' });
 
       await expectSeriesNotFound(connection, root.series_id);
+    });
+  });
+
+  describe('feature series path', () => {
+    it('returns the path root first for a feature filed three levels deep', async () => {
+      const year = await createSubseries(root, '2025');
+      const season = await createSubseries(year, 'Winter');
+      const submissionId = await createSubmissionInSeries(connection, season.series_id);
+      const featureId = await createTestFeature(connection, submissionId, 'survey', { name: 'Winter survey' });
+      await rebuildClosure(connection, submissionId);
+
+      const path = await findFeatureSeriesPath(connection, featureId);
+
+      expect(path).to.deep.equal([
+        { series_id: root.series_id, name: root.name },
+        { series_id: year.series_id, name: '2025' },
+        { series_id: season.series_id, name: 'Winter' }
+      ]);
+      const publicSeason = await expectSeriesPublic(connection, season.series_id, 1);
+      expect(path).to.deep.equal(publicSeason.series.path);
+    });
+
+    it('returns null for an open feature whose submission is in no series', async () => {
+      const submissionId = await createTestSubmission(connection);
+      const featureId = await createTestFeature(connection, submissionId, 'survey', { name: 'open' });
+      await rebuildClosure(connection, submissionId);
+
+      expect(await findFeatureSeriesPath(connection, featureId)).to.be.null;
+    });
+
+    it('returns null for an open feature whose series has ended', async () => {
+      const submissionId = await createSubmissionInSeries(connection, root.series_id);
+      const featureId = await createTestFeature(connection, submissionId, 'survey', { name: 'open' });
+      await rebuildClosure(connection, submissionId);
+      const path = [{ series_id: root.series_id, name: root.name }];
+      expect(await findFeatureSeriesPath(connection, featureId)).to.deep.equal(path);
+
+      await endTestSeries(connection, root.series_id);
+
+      expect(await findFeatureSeriesPath(connection, featureId)).to.be.null;
+      await expectSeriesNotFound(connection, root.series_id);
+    });
+
+    it('returns null for a feature whose series holds only secured features, though the parent is public', async () => {
+      const child = await createSubseries(root);
+      await createOpenSubmissionInSeries(connection, root.series_id);
+      const submissionId = await createSubmissionInSeries(connection, child.series_id);
+      const featureId = await createTestFeature(connection, submissionId, 'survey', { name: 'secured' });
+      await secureFeature(connection, featureId);
+      await rebuildClosure(connection, submissionId);
+
+      expect(await findFeatureSeriesPath(connection, featureId)).to.be.null;
+      await expectSeriesPublic(connection, root.series_id, 1);
+      await expectSeriesNotFound(connection, child.series_id);
+    });
+
+    it('returns the path for a secured feature whose series also holds an open feature', async () => {
+      const submissionId = await createSubmissionInSeries(connection, root.series_id);
+      const securedId = await createTestFeature(connection, submissionId, 'survey', { name: 'secured' });
+      await createTestFeature(connection, submissionId, 'survey', { name: 'open' });
+      await secureFeature(connection, securedId);
+      await rebuildClosure(connection, submissionId);
+
+      const path = await findFeatureSeriesPath(connection, securedId);
+
+      expect(path).to.deep.equal([{ series_id: root.series_id, name: root.name }]);
+      await expectSeriesPublic(connection, root.series_id, 1);
+    });
+
+    it('returns the path for a superseded feature only while its series is public', async () => {
+      const submissionId = await createSubmissionInSeries(connection, root.series_id);
+      const oldId = await createTestFeature(connection, submissionId, 'survey', { name: 'old' });
+      const newId = await createTestFeature(connection, submissionId, 'survey', { name: 'new' });
+      await connection.sql(SQL`
+        UPDATE submission_feature
+        SET record_end_date = now(), successor_submission_feature_id = ${newId}
+        WHERE submission_feature_id = ${oldId};
+      `);
+      await rebuildClosure(connection, submissionId);
+
+      const path = await findFeatureSeriesPath(connection, oldId);
+
+      expect(path).to.deep.equal([{ series_id: root.series_id, name: root.name }]);
+      await expectSeriesPublic(connection, root.series_id, 1);
+
+      await connection.sql(
+        SQL`UPDATE submission_feature SET record_end_date = now() WHERE submission_feature_id = ${newId};`
+      );
+      await rebuildClosure(connection, submissionId);
+
+      expect(await findFeatureSeriesPath(connection, oldId)).to.be.null;
+      await expectSeriesNotFound(connection, root.series_id);
+    });
+
+    it('resolves no row, and so no path, for an id no feature has', async () => {
+      const row = await new SeriesRepository(connection).findPublicSeriesPathBySubmissionFeatureId(MAX_INTEGER_ID);
+
+      expect(row).to.be.undefined;
+      expect(await findFeatureSeriesPath(connection, MAX_INTEGER_ID)).to.be.null;
     });
   });
 });
