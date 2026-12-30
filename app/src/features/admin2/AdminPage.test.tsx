@@ -31,6 +31,7 @@ describe('AdminPage', () => {
     expect(getByRole('link', { name: 'Tickets' })).toHaveAttribute('href', '/admin/tickets');
     expect(getByRole('link', { name: 'Users' })).toHaveAttribute('href', '/admin/users');
     expect(getByRole('link', { name: 'Submissions' })).toHaveAttribute('href', '/admin/submissions');
+    expect(getByRole('link', { name: 'Series' })).toHaveAttribute('href', '/admin/series');
     expect(getByRole('link', { name: 'Security' })).toHaveAttribute('href', '/admin/security');
     expect(getByRole('link', { name: 'Data Requests' })).toHaveAttribute('href', '/admin/data-requests');
     expect(getByRole('link', { name: 'Configuration' })).toHaveAttribute('href', '/admin/configuration');
@@ -47,7 +48,16 @@ describe('AdminPage', () => {
     expect(links.map((link) => link.getAttribute('href'))).toEqual([
       '/admin/security',
       '/admin/submissions',
+      '/admin/series',
       '/admin/data-requests'
     ]);
+  });
+
+  it('shows a user with no administrative role none of the sections', () => {
+    mockUseAuthStateContext.mockReturnValue({ biohubUserWrapper: { roleNames: [] } });
+
+    const { queryAllByRole } = renderContainer();
+
+    expect(queryAllByRole('link').map((link) => link.getAttribute('href'))).toEqual([]);
   });
 });

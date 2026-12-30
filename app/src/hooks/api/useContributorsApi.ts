@@ -1,4 +1,4 @@
-import { AxiosInstance } from 'axios';
+import { AxiosInstance, AxiosRequestConfig } from 'axios';
 import {
   IContributor,
   IContributorCodeset,
@@ -25,13 +25,18 @@ export const useContributorsApi = (axios: AxiosInstance) => {
    * List contributors.
    * @param filters - Domain filters.
    * @param pagination - Requested page.
+   * @param options - Request cancellation.
    * @returns API result.
    */
   const listContributors = async (
     filters: IContributorFilters,
-    pagination: ApiPaginationRequestOptions
+    pagination: ApiPaginationRequestOptions,
+    options?: Pick<AxiosRequestConfig, 'signal'>
   ): Promise<IContributorsResponse> => {
-    const { data } = await axios.get(`/api/administrative/contributors`, { params: { ...filters, ...pagination } });
+    const { data } = await axios.get(`/api/administrative/contributors`, {
+      params: { ...filters, ...pagination },
+      ...options
+    });
     return data;
   };
   /**

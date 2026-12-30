@@ -13,6 +13,7 @@ export const QUERY_KEY_ROOT = {
   POLICY: 'policy',
   SECURITY: 'security',
   SEARCH: 'search',
+  SERIES: 'series',
   SUBMISSION: 'submission',
   SUBMISSION_UPLOAD: 'submission-upload',
   SUBMISSION_UPLOAD_REVIEW: 'submission-upload-review',

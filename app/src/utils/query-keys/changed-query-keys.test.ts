@@ -3,6 +3,7 @@ import { refreshChangedQueries } from 'utils/query-client';
 import { changedQueryKeys } from './changed-query-keys';
 import { downloadQueryKeys } from './download-query-keys';
 import { searchQueryKeys } from './search-query-keys';
+import { seriesQueryKeys } from './series-query-keys';
 import { submissionQueryKeys } from './submission-query-keys';
 import { tagQueryKeys } from './tag-query-keys';
 import { ticketQueryKeys } from './ticket-query-keys';
@@ -85,6 +86,28 @@ describe('changedQueryKeys', () => {
     expect(client.getQueryData(changedRules)).toBeUndefined();
     expect(client.getQueryData(otherRules)).toBe('old');
     expect(client.getQueryData(ticketTags)).toBeUndefined();
+    client.clear();
+  });
+
+  it('refreshes every series query and the teams lists after a series is created, and leaves other resources alone', async () => {
+    expect(changedQueryKeys.series()).toEqual([['series'], ['team', 'list']]);
+
+    const client = createTestQueryClient();
+    const page = { keyword: '', page: 1, limit: 10 };
+    const rootList = seriesQueryKeys.adminList(null, page);
+    const subseriesList = seriesQueryKeys.adminList(7, page);
+    const submissionList = submissionQueryKeys.adminLists();
+    for (const key of [rootList, subseriesList, submissionList]) {
+      client.setQueryData(key, 'old');
+    }
+
+    await refreshChangedQueries(client, changedQueryKeys.series());
+
+    expect([rootList, subseriesList, submissionList].map((key) => client.getQueryData(key))).toEqual([
+      undefined,
+      undefined,
+      'old'
+    ]);
     client.clear();
   });
 });

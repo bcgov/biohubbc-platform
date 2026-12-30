@@ -16,6 +16,8 @@ interface IServerPaginatedDataGridProps<T extends GridValidRowModel> {
   dataTestId: string;
   noRowsMessage: string;
   rowCount: number;
+  /** Whether the first page is still loading. The grid then shows skeleton rows in place of its no-rows message. */
+  loading?: boolean;
   paginationModel: GridPaginationModel;
   setPaginationModel: (model: GridPaginationModel) => void;
   sortModel: GridSortModel;
@@ -47,6 +49,7 @@ export const ServerPaginatedDataGrid = <T extends GridValidRowModel>({
   dataTestId,
   noRowsMessage,
   rowCount,
+  loading,
   paginationModel,
   setPaginationModel,
   sortModel,
@@ -75,6 +78,7 @@ export const ServerPaginatedDataGrid = <T extends GridValidRowModel>({
       sortModel={sortModel}
       onSortModelChange={setSortModel}
       rowCount={rowCount}
+      loading={loading}
       noRowsMessage={noRowsMessage}
       localeText={{ noRowsLabel: noRowsMessage }}
       disableRowSelectionOnClick

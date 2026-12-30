@@ -1,6 +1,7 @@
 import { QUERY_KEY_ROOT } from 'constants/query-keys';
 import { ITicketReference } from 'interfaces/useTicketsApi.interface';
 import { searchQueryKeys } from './search-query-keys';
+import { seriesQueryKeys } from './series-query-keys';
 import { submissionQueryKeys } from './submission-query-keys';
 import { teamPolicyQueryKeys } from './team-policy-query-keys';
 import { teamQueryKeys } from './team-query-keys';
@@ -283,6 +284,15 @@ const boardSwimlane = (boardId: string) => [
 ];
 
 /**
+ * A new series: any series list can gain a row or show a new subseries count.
+ *
+ * The series comes with its own team, which joins the teams lists.
+ *
+ * @returns The keys to refresh.
+ */
+const series = () => [seriesQueryKeys.all(), teamQueryKeys.lists()];
+
+/**
  * The cached queries each kind of change makes out of date, beyond the query the change is written to. Pass them to
  * `refreshChangedQueries`; this module is the one place that records which pages show which data.
  */
@@ -314,5 +324,6 @@ export const changedQueryKeys = {
   tagRuleApplied,
   board,
   boardTag,
-  boardSwimlane
+  boardSwimlane,
+  series
 };
