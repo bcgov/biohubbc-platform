@@ -16,6 +16,7 @@ import {
 } from '../models/submission-feature-security';
 import { ApiPaginationOptions } from '../zod-schema/pagination';
 import { BaseRepository } from './base-repository';
+import { mergeIntoSecurityAssignmentBitmap } from './sql-fragments';
 import { buildSubmissionUploadFeatureIdsSubquery } from './submission-upload-feature-search';
 
 export class SubmissionFeatureSecurityRepository extends BaseRepository {
@@ -26,32 +27,71 @@ export class SubmissionFeatureSecurityRepository extends BaseRepository {
    * classification. Assignment provenance and expiry are preserved. Existing successor assignments
    * and all predecessor assignments are left unchanged, making this operation retry-safe.
    *
+   * Also writes the successor upload's assignment bitmaps (`submission_upload_security_assignment`), in the
+   * same statement: the rows and the bitmaps are written on one snapshot from one evaluation of the selection,
+   * so each bitmap gains exactly the features whose row this statement copied, under the rule and source the
+   * copied row carries. Bitmaps are stored run-optimised; a row's dates merge as the earliest effective
+   * date, and no end date if any merged row has none, otherwise the latest. A retry copies no row and so
+   * rewrites no bitmap row.
+   *
    * @param {string} submissionUploadId Pending successor upload identifier.
    * @returns {Promise<void>} Resolves after copying assignments.
    * @memberof SubmissionFeatureSecurityRepository
    */
   async copySubmissionFeatureSecurityToSuccessors(submissionUploadId: string): Promise<void> {
     const sqlStatement = SQL`
-      INSERT INTO submission_feature_security
-        (submission_feature_id, security_rule_id, submission_upload_review_id, submission_upload_security_id, record_effective_date, record_end_date)
+      WITH copied AS (
+        INSERT INTO submission_feature_security
+          (submission_feature_id, security_rule_id, submission_upload_review_id, submission_upload_security_id, record_effective_date, record_end_date)
+        SELECT
+          incoming.submission_feature_id,
+          predecessor_security.security_rule_id,
+          predecessor_security.submission_upload_review_id,
+          predecessor_security.submission_upload_security_id,
+          now(),
+          predecessor_security.record_end_date
+        FROM submission_feature incoming
+        JOIN submission_feature_security predecessor_security
+          ON predecessor_security.submission_feature_id = incoming.baseline_submission_feature_id
+        WHERE incoming.submission_upload_id = ${submissionUploadId}::uuid
+          AND incoming.reconciliation IS NOT NULL
+          AND incoming.record_effective_date IS NULL
+          AND incoming.record_end_date IS NULL
+          AND predecessor_security.record_effective_date <= now()
+          AND (predecessor_security.record_end_date IS NULL OR now() < predecessor_security.record_end_date)
+        ON CONFLICT (submission_feature_id, security_rule_id) DO NOTHING
+        -- Copied rows only: a successor row that already exists is in its bitmap already.
+        RETURNING
+          submission_feature_id,
+          security_rule_id,
+          submission_upload_review_id,
+          submission_upload_security_id,
+          record_effective_date,
+          record_end_date
+      )
+      INSERT INTO submission_upload_security_assignment AS t (
+        submission_upload_id,
+        security_rule_id,
+        submission_upload_review_id,
+        submission_upload_security_id,
+        assigned_feature_ids,
+        record_effective_date,
+        record_end_date
+      )
       SELECT
-        incoming.submission_feature_id,
-        predecessor_security.security_rule_id,
-        predecessor_security.submission_upload_review_id,
-        predecessor_security.submission_upload_security_id,
-        now(),
-        predecessor_security.record_end_date
-      FROM submission_feature incoming
-      JOIN submission_feature_security predecessor_security
-        ON predecessor_security.submission_feature_id = incoming.baseline_submission_feature_id
-      WHERE incoming.submission_upload_id = ${submissionUploadId}::uuid
-        AND incoming.reconciliation IS NOT NULL
-        AND incoming.record_effective_date IS NULL
-        AND incoming.record_end_date IS NULL
-        AND predecessor_security.record_effective_date <= now()
-        AND (predecessor_security.record_end_date IS NULL OR now() < predecessor_security.record_end_date)
-      ON CONFLICT (submission_feature_id, security_rule_id) DO NOTHING;
-    `;
+        ${submissionUploadId}::uuid,
+        copied.security_rule_id,
+        copied.submission_upload_review_id,
+        copied.submission_upload_security_id,
+        rb_runoptimize(rb_build_agg(copied.submission_feature_id)),
+        min(copied.record_effective_date),
+        CASE
+          WHEN bool_or(copied.record_end_date IS NULL) THEN NULL
+          ELSE max(copied.record_end_date)
+        END
+      FROM copied
+      GROUP BY copied.security_rule_id, copied.submission_upload_review_id, copied.submission_upload_security_id
+    `.append(mergeIntoSecurityAssignmentBitmap('t'));
 
     await this.connection.sql(sqlStatement);
   }
@@ -205,8 +245,17 @@ export class SubmissionFeatureSecurityRepository extends BaseRepository {
    * reactivated assignments receive the review provenance and clear legacy screening-event provenance.
    * The review orchestrator validates rule/category availability before invoking the mutation service.
    *
+   * Also writes the review's assignment bitmaps (`submission_upload_security_assignment`), in the same
+   * statement: the rows and the bitmaps are written on one snapshot from one evaluation of the selection,
+   * so the bitmap gains exactly the features whose row this statement inserted or reactivated. A feature
+   * another source already holds is left in that source's bitmap; a reactivated one leaves its old source's
+   * bitmap for the review's. Bitmaps are stored run-optimised; a row's dates merge as the earliest effective
+   * date, and no end date if any merged row has none, otherwise the latest. A repeat rewrites no bitmap row.
+   * A bitmap row left empty stays until {@link deleteEmptySubmissionUploadSecurityAssignments} runs.
+   *
    * @param {NormalizedInsertSubmissionFeatureSecurity} input Normalized scope, requested rules, and required review ID.
    * @returns {Promise<void>} Resolves after inserting or reactivating assignments.
+   * @memberof SubmissionFeatureSecurityRepository
    */
   async insertSubmissionFeatureSecurity(input: NormalizedInsertSubmissionFeatureSecurity): Promise<void> {
     const knex = getKnex();
@@ -217,19 +266,73 @@ export class SubmissionFeatureSecurityRepository extends BaseRepository {
     );
     const query = knex.raw(
       `
-      INSERT INTO submission_feature_security
-        (submission_feature_id, security_rule_id, submission_upload_review_id, record_effective_date)
-      SELECT DISTINCT features.submission_feature_id, rules.security_rule_id, ?::uuid, now()
-      FROM (?) AS features
-      CROSS JOIN unnest(?::integer[]) AS rules(security_rule_id)
-      ON CONFLICT (submission_feature_id, security_rule_id)
-      DO UPDATE SET record_effective_date = now(), record_end_date = NULL,
-        submission_upload_review_id = EXCLUDED.submission_upload_review_id,
-        submission_upload_security_id = NULL
-      WHERE submission_feature_security.record_effective_date > now()
-        OR submission_feature_security.record_end_date <= now()
+      WITH inserted AS (
+        INSERT INTO submission_feature_security
+          (submission_feature_id, security_rule_id, submission_upload_review_id, record_effective_date)
+        SELECT DISTINCT features.submission_feature_id, rules.security_rule_id, ?::uuid, now()
+        FROM (?) AS features
+        CROSS JOIN unnest(?::integer[]) AS rules(security_rule_id)
+        ON CONFLICT (submission_feature_id, security_rule_id)
+        DO UPDATE SET record_effective_date = now(), record_end_date = NULL,
+          submission_upload_review_id = EXCLUDED.submission_upload_review_id,
+          submission_upload_security_id = NULL
+        WHERE submission_feature_security.record_effective_date > now()
+          OR submission_feature_security.record_end_date <= now()
+        -- Inserted and reactivated rows only: the rows that now name this review.
+        RETURNING submission_feature_id, security_rule_id, record_effective_date, record_end_date
+      ), own AS (
+        SELECT
+          inserted.security_rule_id,
+          rb_build_agg(inserted.submission_feature_id) AS feature_ids,
+          min(inserted.record_effective_date) AS record_effective_date,
+          CASE
+            WHEN bool_or(inserted.record_end_date IS NULL) THEN NULL
+            ELSE max(inserted.record_end_date)
+          END AS record_end_date
+        FROM inserted
+        GROUP BY inserted.security_rule_id
+      ), moved AS (
+        -- A reactivated feature leaves every other source's bitmap for the rule.
+        -- Assumes no remove of the same feature and rule runs concurrently: that remove reads bitmaps from a
+        -- snapshot taken before this move and can leave the id in this source's bitmap with no row (it secures
+        -- more, never less). Only an ended or future-dated row is reactivated, and no writer creates one today.
+        UPDATE submission_upload_security_assignment other
+        SET assigned_feature_ids = rb_runoptimize(rb_andnot(other.assigned_feature_ids, own.feature_ids))
+        FROM own
+        WHERE other.submission_upload_id = ?::uuid
+          AND other.security_rule_id = own.security_rule_id
+          AND other.submission_upload_review_id IS DISTINCT FROM ?::uuid
+          AND rb_intersect(other.assigned_feature_ids, own.feature_ids)
+      )
+      INSERT INTO submission_upload_security_assignment AS t (
+        submission_upload_id,
+        security_rule_id,
+        submission_upload_review_id,
+        submission_upload_security_id,
+        assigned_feature_ids,
+        record_effective_date,
+        record_end_date
+      )
+      SELECT
+        ?::uuid,
+        own.security_rule_id,
+        ?::uuid,
+        NULL,
+        rb_runoptimize(own.feature_ids),
+        own.record_effective_date,
+        own.record_end_date
+      FROM own
+      ${mergeIntoSecurityAssignmentBitmap('t')}
     `,
-      [input.submissionUploadReviewId, featureIds, input.securityRuleIds]
+      [
+        input.submissionUploadReviewId,
+        featureIds,
+        input.securityRuleIds,
+        input.submissionUploadId,
+        input.submissionUploadReviewId,
+        input.submissionUploadId,
+        input.submissionUploadReviewId
+      ]
     );
 
     await this.connection.knex(query);
@@ -241,6 +344,14 @@ export class SubmissionFeatureSecurityRepository extends BaseRepository {
    * relationships, needs neither approval nor published closure, and applies no access filtering. Current
    * assignments retain their provenance; reactivated assignments receive the screening provenance and clear review
    * provenance. All rules are evaluated and written in one statement, so the matched count is distinct across rules.
+   *
+   * Also writes the screening event's assignment bitmaps (`submission_upload_security_assignment`), in the same
+   * statement: the rows and the bitmaps are written on one snapshot from one evaluation of the selection,
+   * so the bitmap gains exactly the features whose row this statement inserted or reactivated. A feature
+   * another source already holds is left in that source's bitmap; a reactivated one leaves its old source's
+   * bitmap for the event's. Bitmaps are stored run-optimised; a row's dates merge as the earliest effective
+   * date, and no end date if any merged row has none, otherwise the latest. A repeat rewrites no bitmap row.
+   * A bitmap row left empty stays until {@link deleteEmptySubmissionUploadSecurityAssignments} runs.
    *
    * @param {NormalizedInsertScreenedSubmissionFeatureSecurity} input Upload boundary, rule expressions, and screening event.
    * @returns {Promise<SubmissionFeatureSecurityScreeningResult>} Distinct matched features and inserted or reactivated assignments.
@@ -279,12 +390,63 @@ export class SubmissionFeatureSecurityRepository extends BaseRepository {
           submission_upload_review_id = NULL
         WHERE submission_feature_security.record_effective_date > now()
           OR submission_feature_security.record_end_date <= now()
-        RETURNING submission_feature_id
+        -- Inserted and reactivated rows only: the rows that now name this screening event.
+        RETURNING submission_feature_id, security_rule_id, record_effective_date, record_end_date
+      ), own AS (
+        SELECT
+          inserted.security_rule_id,
+          rb_build_agg(inserted.submission_feature_id) AS feature_ids,
+          min(inserted.record_effective_date) AS record_effective_date,
+          CASE
+            WHEN bool_or(inserted.record_end_date IS NULL) THEN NULL
+            ELSE max(inserted.record_end_date)
+          END AS record_end_date
+        FROM inserted
+        GROUP BY inserted.security_rule_id
+      ), moved AS (
+        -- A reactivated feature leaves every other source's bitmap for the rule.
+        -- Assumes no remove of the same feature and rule runs concurrently: that remove reads bitmaps from a
+        -- snapshot taken before this move and can leave the id in this source's bitmap with no row (it secures
+        -- more, never less). Only an ended or future-dated row is reactivated, and no writer creates one today.
+        UPDATE submission_upload_security_assignment other
+        SET assigned_feature_ids = rb_runoptimize(rb_andnot(other.assigned_feature_ids, own.feature_ids))
+        FROM own
+        WHERE other.submission_upload_id = ?::uuid
+          AND other.security_rule_id = own.security_rule_id
+          AND other.submission_upload_security_id IS DISTINCT FROM ?::integer
+          AND rb_intersect(other.assigned_feature_ids, own.feature_ids)
+      ), upserted AS (
+        INSERT INTO submission_upload_security_assignment AS t (
+          submission_upload_id,
+          security_rule_id,
+          submission_upload_review_id,
+          submission_upload_security_id,
+          assigned_feature_ids,
+          record_effective_date,
+          record_end_date
+        )
+        SELECT
+          ?::uuid,
+          own.security_rule_id,
+          NULL,
+          ?::integer,
+          rb_runoptimize(own.feature_ids),
+          own.record_effective_date,
+          own.record_end_date
+        FROM own
+        ${mergeIntoSecurityAssignmentBitmap('t')}
       )
       SELECT (SELECT count(DISTINCT submission_feature_id) FROM matches)::integer AS matched_feature_count,
         (SELECT count(*) FROM inserted)::integer AS inserted_count
     `,
-      [matches, input.submissionUploadSecurityId]
+      [
+        matches,
+        input.submissionUploadSecurityId,
+        input.submissionUploadId,
+        input.submissionUploadSecurityId,
+        input.submissionUploadId,
+        input.submissionUploadSecurityId
+      ]
     );
 
     const response = await this.connection.knex(query, SubmissionFeatureSecurityScreeningResult);
@@ -295,8 +457,15 @@ export class SubmissionFeatureSecurityRepository extends BaseRepository {
    * Remove requested rules from current upload features, including assignments to ended rules/categories.
    * Empty rule IDs remove nothing.
    *
+   * Also takes the deleted features out of the upload's assignment bitmaps
+   * (`submission_upload_security_assignment`) for each rule, whatever the bitmap's source, in the same
+   * statement: the rows and the bitmaps are written on one snapshot from one evaluation of the selection,
+   * so the bitmaps lose exactly the features whose row this statement deleted. A bitmap row left empty
+   * stays until {@link deleteEmptySubmissionUploadSecurityAssignments} runs.
+   *
    * @param {NormalizedDeleteSubmissionFeatureSecurityRules} input Normalized scope and requested rule IDs.
    * @returns {Promise<void>} Resolves after removing matching assignments.
+   * @memberof SubmissionFeatureSecurityRepository
    */
   async deleteSubmissionFeatureSecurityRules(input: NormalizedDeleteSubmissionFeatureSecurityRules): Promise<void> {
     const knex = getKnex();
@@ -305,10 +474,28 @@ export class SubmissionFeatureSecurityRepository extends BaseRepository {
       input.submissionUploadId,
       input.featureScope
     );
-    const query = knex('submission_feature_security')
-      .whereIn('submission_feature_id', featureIds)
-      .whereIn('security_rule_id', input.securityRuleIds)
-      .delete();
+    const query = knex.raw(
+      `
+      WITH deleted AS (
+        DELETE FROM submission_feature_security
+        WHERE submission_feature_id IN (?)
+          AND security_rule_id = ANY(?::integer[])
+        RETURNING submission_feature_id, security_rule_id
+      ), gone AS (
+        SELECT deleted.security_rule_id, rb_build_agg(deleted.submission_feature_id) AS feature_ids
+        FROM deleted
+        GROUP BY deleted.security_rule_id
+      )
+      UPDATE submission_upload_security_assignment t
+      SET assigned_feature_ids = rb_runoptimize(rb_andnot(t.assigned_feature_ids, gone.feature_ids))
+      FROM gone
+      WHERE t.submission_upload_id = ?::uuid
+        AND t.security_rule_id = gone.security_rule_id
+        -- Skip bitmaps that hold none of the deleted ids.
+        AND rb_intersect(t.assigned_feature_ids, gone.feature_ids)
+    `,
+      [featureIds, input.securityRuleIds, input.submissionUploadId]
+    );
 
     await this.connection.knex(query);
   }
@@ -316,8 +503,15 @@ export class SubmissionFeatureSecurityRepository extends BaseRepository {
   /**
    * Clear all direct assignments from current upload features without changing ancestor assignments outside scope.
    *
+   * Also takes the deleted features out of the upload's assignment bitmaps
+   * (`submission_upload_security_assignment`) for every rule, whatever the bitmap's source, in the same
+   * statement: the rows and the bitmaps are written on one snapshot from one evaluation of the selection,
+   * so the bitmaps lose exactly the features whose row this statement deleted. A bitmap row left empty
+   * stays until {@link deleteEmptySubmissionUploadSecurityAssignments} runs.
+   *
    * @param {NormalizedDeleteSubmissionFeatureSecurity} input Upload boundary and normalized feature scope.
    * @returns {Promise<void>} Resolves after removing matching assignments.
+   * @memberof SubmissionFeatureSecurityRepository
    */
   async deleteSubmissionFeatureSecurity(input: NormalizedDeleteSubmissionFeatureSecurity): Promise<void> {
     const knex = getKnex();
@@ -326,9 +520,49 @@ export class SubmissionFeatureSecurityRepository extends BaseRepository {
       input.submissionUploadId,
       input.featureScope
     );
-    const query = knex('submission_feature_security').whereIn('submission_feature_id', featureIds).delete();
+    const query = knex.raw(
+      `
+      WITH deleted AS (
+        DELETE FROM submission_feature_security
+        WHERE submission_feature_id IN (?)
+        RETURNING submission_feature_id, security_rule_id
+      ), gone AS (
+        SELECT deleted.security_rule_id, rb_build_agg(deleted.submission_feature_id) AS feature_ids
+        FROM deleted
+        GROUP BY deleted.security_rule_id
+      )
+      UPDATE submission_upload_security_assignment t
+      SET assigned_feature_ids = rb_runoptimize(rb_andnot(t.assigned_feature_ids, gone.feature_ids))
+      FROM gone
+      WHERE t.submission_upload_id = ?::uuid
+        AND t.security_rule_id = gone.security_rule_id
+        -- Skip bitmaps that hold none of the deleted ids.
+        AND rb_intersect(t.assigned_feature_ids, gone.feature_ids)
+    `,
+      [featureIds, input.submissionUploadId]
+    );
 
     await this.connection.knex(query);
+  }
+
+  /**
+   * Delete an upload's assignment bitmap rows (`submission_upload_security_assignment`) that hold no
+   * feature. Deleting no row is a normal result.
+   *
+   * Its own statement because the statement that empties a bitmap row cannot also delete it.
+   *
+   * @param {string} submissionUploadId Upload whose empty rows are deleted.
+   * @returns {Promise<void>}
+   * @memberof SubmissionFeatureSecurityRepository
+   */
+  async deleteEmptySubmissionUploadSecurityAssignments(submissionUploadId: string): Promise<void> {
+    const sqlStatement = SQL`
+      DELETE FROM submission_upload_security_assignment
+      WHERE submission_upload_id = ${submissionUploadId}::uuid
+        AND rb_is_empty(assigned_feature_ids);
+    `;
+
+    await this.connection.sql(sqlStatement);
   }
 
   /**

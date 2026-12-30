@@ -100,6 +100,8 @@ export class SubmissionUploadSecurityService extends DBService {
       rules: ruleExpressions,
       submissionUploadSecurityId: event.submission_upload_security_id
     });
+    // A second statement: the write above can empty a bitmap row but cannot also delete it.
+    await this.submissionFeatureSecurityRepository.deleteEmptySubmissionUploadSecurityAssignments(submissionUploadId);
     const metadata: SubmissionUploadSecurityMetadata = {
       evaluatedRuleCount: ruleExpressions.length,
       skippedRuleCount: rules.length - ruleExpressions.length,

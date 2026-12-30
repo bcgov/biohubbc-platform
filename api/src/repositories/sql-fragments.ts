@@ -453,3 +453,33 @@ export function activeTicketTagsJson(ticketIdExpr: string): string {
     )
   `;
 }
+
+/**
+ * `ON CONFLICT` clause that merges an upserted `submission_upload_security_assignment` row into the row that
+ * already exists for its upload, rule and source.
+ *
+ * The existing row gains the new feature ids. Its dates only widen: the earlier effective date, and an end date only
+ * when both rows have one (then the later), so a bitmap row is never in effect for less time than one of its
+ * members. The write is skipped when it would change nothing.
+ *
+ * @param alias SQL alias the `INSERT` gives `submission_upload_security_assignment`.
+ * @returns SQL clause with zero placeholders, to follow the `INSERT ... SELECT`.
+ */
+export function mergeIntoSecurityAssignmentBitmap(alias: string): string {
+  const mergedEffectiveDate = `LEAST(${alias}.record_effective_date, EXCLUDED.record_effective_date)`;
+  const mergedEndDate = `CASE
+        WHEN ${alias}.record_end_date IS NULL OR EXCLUDED.record_end_date IS NULL THEN NULL
+        ELSE GREATEST(${alias}.record_end_date, EXCLUDED.record_end_date)
+      END`;
+
+  return `
+    ON CONFLICT (submission_upload_id, security_rule_id, submission_upload_review_id, submission_upload_security_id)
+    DO UPDATE SET
+      assigned_feature_ids = rb_runoptimize(rb_or(${alias}.assigned_feature_ids, EXCLUDED.assigned_feature_ids)),
+      record_effective_date = ${mergedEffectiveDate},
+      record_end_date = ${mergedEndDate}
+    WHERE NOT rb_contains(${alias}.assigned_feature_ids, EXCLUDED.assigned_feature_ids)
+      OR ${alias}.record_effective_date IS DISTINCT FROM ${mergedEffectiveDate}
+      OR ${alias}.record_end_date IS DISTINCT FROM ${mergedEndDate}
+  `;
+}
