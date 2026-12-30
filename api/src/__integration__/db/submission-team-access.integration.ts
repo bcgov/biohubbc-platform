@@ -45,7 +45,7 @@ describe('submission team access (integration)', function () {
   afterEach(async () => {
     sinon.restore();
     await connection.rollback();
-    connection.release();
+    await connection.release();
   });
 
   /**
@@ -88,7 +88,8 @@ describe('submission team access (integration)', function () {
         name: 'Pending team access integration test',
         description: 'Submission before feature ingestion completes.',
         comment: 'Integration test',
-        default_blueprint_id: null
+        default_blueprint_id: null,
+        series_id: null
       },
       [firstSubmitterSystemUserId, requestorSystemUserId, secondSubmitterSystemUserId, firstSubmitterSystemUserId]
     );
@@ -195,7 +196,8 @@ describe('submission team access (integration)', function () {
           name: 'Append team membership integration test',
           description: 'Appending does not change the submission team.',
           comment: 'Integration test',
-          default_blueprint_id: null
+          default_blueprint_id: null,
+          series_id: null
         },
         [otherMemberSystemUserId]
       );
@@ -559,7 +561,8 @@ describe('submission team access (integration)', function () {
           name: 'Other submission',
           description: 'The caller belongs to this submission only.',
           comment: 'Integration test',
-          default_blueprint_id: null
+          default_blueprint_id: null,
+          series_id: null
         });
 
         await expectDeleteForbidden();

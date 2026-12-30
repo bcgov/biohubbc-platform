@@ -1,10 +1,11 @@
 import { Knex } from 'knex';
 import SQL from 'sql-template-strings';
-import { MAX_ASSIGNABLE_SUBMISSION_RESULTS, MAX_SERIES_DEPTH } from '../constants/series';
+import { MAX_ASSIGNABLE_SUBMISSION_RESULTS, MAX_SERIES_DEPTH, MAX_SERIES_SEARCH_RESULTS } from '../constants/series';
 import { getKnex } from '../database/db';
 import { CountResult } from '../models/count';
 import {
   CreateSeriesWithTeam,
+  MatchedSeries,
   SeriesListFilters,
   SeriesRecord,
   SeriesWithCounts,
@@ -326,6 +327,38 @@ export class SeriesRepository extends BaseRepository {
       );
 
     const response = await this.connection.sql(sqlStatement, SubmissionWithSeriesPath);
+
+    return response.rows;
+  }
+
+  /**
+   * Get the active series of a contributor whose path contains a keyword, in path order.
+   *
+   * The keyword is matched, ignoring case, against the names of the path joined by `SERIES_PATH_SEPARATOR`, so a series
+   * is found by an ancestor's name as well as its own. An empty keyword matches every series. Rows are ordered by the
+   * lower-cased names of the path, so a series comes directly before its subseries.
+   *
+   * @param {number} contributorId - The contributor whose series are searched.
+   * @param {string} keyword - Text the series path must contain.
+   * @return {Promise<MatchedSeries[]>} At most `MAX_SERIES_SEARCH_RESULTS` series, each with its path.
+   * @memberof SeriesRepository
+   */
+  async getMatchedSeries(contributorId: number, keyword: string): Promise<MatchedSeries[]> {
+    const sqlStatement = SQL`
+      SELECT
+        s.series_id,
+        s.name,
+        sp.path
+      FROM series s
+      JOIN LATERAL `.append(buildSeriesPathSubquery('s.series_id')).append(SQL` sp ON true
+      WHERE s.contributor_id = ${contributorId}
+        AND s.record_end_date IS NULL
+        AND sp.path_text ILIKE '%' || ${keyword} || '%'
+      ORDER BY sp.path_names, s.series_id
+      LIMIT ${MAX_SERIES_SEARCH_RESULTS};
+    `);
+
+    const response = await this.connection.sql(sqlStatement, MatchedSeries);
 
     return response.rows;
   }

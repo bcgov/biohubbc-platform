@@ -1,5 +1,5 @@
 import { OpenAPIV3 } from 'openapi-types';
-import { SYSTEM_IDENTITY_SOURCE } from '../../constants/database';
+import { MAX_INTEGER_ID, SYSTEM_IDENTITY_SOURCE } from '../../constants/database';
 import {
   RequestedSubmissionUploadDecision,
   SubmissionUploadDecision,
@@ -85,6 +85,14 @@ export const CreateSubmissionUploadRequestSchema: OpenAPIV3.SchemaObject = {
       type: 'integer',
       description:
         'Optional Blueprint to index this upload against. Must be currently available or be the submission default Blueprint. Defaults to the submission default Blueprint, or the system default Blueprint for a new submission.'
+    },
+    seriesId: {
+      type: 'integer',
+      minimum: 1,
+      maximum: MAX_INTEGER_ID,
+      nullable: true,
+      description:
+        'Optional series to file the new submission in. Must be an active series of the contributor that owns the submission. Omitted or null files the submission in no series.'
     }
   }
 };

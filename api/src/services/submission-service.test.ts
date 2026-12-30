@@ -3,7 +3,7 @@ import { describe } from 'mocha';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import { getMockDBConnection } from '../__mocks__/db';
-import { ApiConflictError, ApiNotFoundError } from '../errors/api-error';
+import { ApiConflictError, ApiNotFoundError, ApiValidationError } from '../errors/api-error';
 import { HTTP400 } from '../errors/http-error';
 import { Blueprint } from '../models/blueprint';
 import { PolicyEffect } from '../models/policy-statement';
@@ -12,6 +12,7 @@ import { SubmissionSummary } from '../models/submission';
 import { BlueprintRepository } from '../repositories/blueprint-repository';
 import { SECURITY_APPLIED_STATUS } from '../repositories/security-repository';
 import {
+  ICreateSubmission,
   ISubmissionModel,
   SUBMISSION_MESSAGE_TYPE,
   SUBMISSION_STATUS_TYPE,
@@ -30,6 +31,46 @@ import { SubmissionFeatureService } from './submission-feature-service';
 import { SubmissionService } from './submission-service';
 
 chai.use(sinonChai);
+
+/**
+ * Build the submitted fields of a submission of contributor 1 that is filed in no series.
+ *
+ * @param {Partial<ICreateSubmission>} [overrides] - Fields to change.
+ * @return {ICreateSubmission} The submission to insert.
+ */
+function buildCreateSubmission(overrides: Partial<ICreateSubmission> = {}): ICreateSubmission {
+  return {
+    uuid: 'submission-uuid',
+    system_user_id: 1,
+    contributor_id: 1,
+    name: 'name',
+    description: 'description',
+    comment: 'comment',
+    default_blueprint_id: 4,
+    series_id: null,
+    ...overrides
+  };
+}
+
+/**
+ * Build series 12, a root series.
+ *
+ * @param {number} contributorId - The contributor that owns the series.
+ * @return {SeriesWithPath} The series.
+ */
+function buildSeriesWithPath(contributorId: number): SeriesWithPath {
+  return {
+    series_id: 12,
+    parent_series_id: null,
+    contributor_id: contributorId,
+    contributor_name: 'SIMS',
+    name: 'Moose',
+    description: null,
+    depth: 1,
+    can_have_subseries: true,
+    path: [{ series_id: 12, name: 'Moose' }]
+  };
+}
 
 describe('SubmissionService', () => {
   afterEach(() => {
@@ -52,6 +93,29 @@ describe('SubmissionService', () => {
       })
     });
 
+    /**
+     * Stub the writes of a submission insert, and the series lookup that precedes them.
+     *
+     * @param {SeriesWithPath} [series] - The active series the lookup finds; none by default.
+     * @return The stubs of the series lookup, the team insert and the submission insert.
+     */
+    const stubSubmissionInsert = (series?: SeriesWithPath) => {
+      stubPolicyCreation();
+
+      return {
+        findSeries: sinon.stub(SeriesService.prototype, 'findSeries').resolves(series),
+        createTeam: sinon.stub(TeamService.prototype, 'createTeam').resolves({
+          team_id: teamId,
+          name: 'Submission Team',
+          description: null,
+          member_count: 1
+        }),
+        insertRecord: sinon
+          .stub(SubmissionRepository.prototype, 'insertSubmissionRecord')
+          .resolves({ submission_id: 7 })
+      };
+    };
+
     it("grants the submission's team an approved policy over every feature in the submission", async () => {
       const submissionService = new SubmissionService(getMockDBConnection());
       sinon.stub(TeamService.prototype, 'createTeam').resolves({
@@ -70,7 +134,8 @@ describe('SubmissionService', () => {
         name: 'name',
         contributor_id: 1,
         system_user_id: 1,
-        default_blueprint_id: 4
+        default_blueprint_id: 4,
+        series_id: null
       });
 
       expect(createPolicy).to.have.been.calledOnceWithExactly(sinon.match({ status: 'approved' }), [
@@ -101,7 +166,8 @@ describe('SubmissionService', () => {
           name: 'name',
           contributor_id: 1,
           system_user_id: 1,
-          default_blueprint_id: 4
+          default_blueprint_id: 4,
+          series_id: null
         },
         [2, 1]
       );
@@ -119,6 +185,64 @@ describe('SubmissionService', () => {
       );
       expect(repo).to.be.calledOnce;
       expect(response).to.be.eql({ submission_id: 1 });
+    });
+
+    it('files the submission in a series of its own contributor', async () => {
+      const { findSeries, createTeam, insertRecord } = stubSubmissionInsert(buildSeriesWithPath(1));
+      const submission = buildCreateSubmission({ series_id: 12 });
+
+      await new SubmissionService(getMockDBConnection()).insertSubmissionRecord(submission);
+
+      expect(findSeries).to.have.been.calledOnceWithExactly(12);
+      expect(insertRecord).to.have.been.calledOnce;
+      expect(insertRecord.firstCall.args[0]).to.deep.equal({ ...submission, team_id: teamId });
+      expect(createTeam).to.have.been.calledAfter(findSeries);
+    });
+
+    it('answers 400 for a series that is missing or has ended, before a team is created', async () => {
+      const { createTeam, insertRecord } = stubSubmissionInsert();
+
+      try {
+        await new SubmissionService(getMockDBConnection()).insertSubmissionRecord(
+          buildCreateSubmission({ series_id: 12 })
+        );
+        expect.fail('Expected a missing series to be rejected');
+      } catch (error) {
+        expect(error).to.be.instanceOf(ApiValidationError);
+        expect((error as ApiValidationError).message).to.equal('Series not found');
+      }
+
+      expect(createTeam).to.have.callCount(0);
+      expect(insertRecord).to.have.callCount(0);
+    });
+
+    it('answers 409 for a series of another contributor, before a team is created', async () => {
+      const { createTeam, insertRecord } = stubSubmissionInsert(buildSeriesWithPath(2));
+
+      try {
+        await new SubmissionService(getMockDBConnection()).insertSubmissionRecord(
+          buildCreateSubmission({ series_id: 12 })
+        );
+        expect.fail('Expected a series of another contributor to be rejected');
+      } catch (error) {
+        expect(error).to.be.instanceOf(ApiConflictError);
+        expect((error as ApiConflictError).message).to.equal('Series belongs to another contributor');
+      }
+
+      expect(createTeam).to.have.callCount(0);
+      expect(insertRecord).to.have.callCount(0);
+    });
+
+    it('files a submission that names no series in no series', async () => {
+      const { findSeries, insertRecord } = stubSubmissionInsert();
+
+      await new SubmissionService(getMockDBConnection()).insertSubmissionRecord(
+        buildCreateSubmission({ series_id: null })
+      );
+
+      expect(findSeries).to.have.callCount(0);
+      expect(insertRecord).to.have.been.calledOnce;
+      expect(insertRecord.firstCall.args[0].series_id).to.be.null;
     });
   });
 

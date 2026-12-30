@@ -1,6 +1,6 @@
 import { SYSTEM_ROLE } from '../constants/roles';
 import { IDBConnection } from '../database/db';
-import { ApiNotFoundError } from '../errors/api-error';
+import { ApiConflictError, ApiNotFoundError, ApiValidationError } from '../errors/api-error';
 import { HTTP400, HTTP403 } from '../errors/http-error';
 import { Blueprint } from '../models/blueprint';
 import { PolicyEffect } from '../models/policy-statement';
@@ -26,6 +26,7 @@ import {
   SubmissionRepository
 } from '../repositories/submission-repository';
 import { makePaginationResponse } from '../utils/pagination';
+import { getUnique } from '../utils/unique';
 import { ApiPaginationOptions } from '../zod-schema/pagination';
 import { PolicyService } from './access-policy/policy-service';
 import { TeamPolicyService } from './access-policy/team-policy-service';
@@ -109,19 +110,36 @@ export class SubmissionService extends DBService {
    * its uploads and features, and upload to it. Search, downloads and the public feature routes do not read team
    * membership, so an approved policy linked to the team grants it the submission's secured features there.
    *
+   * A submission that names a series is filed in it. The series must be active and belong to the submission's
+   * contributor, which is checked before the submission's team is created.
+   *
    * @param {ICreateSubmission} submissionData
    * @param {number[]} [additionalSystemUserIds] Additional users to add to the submission team
    * @returns {Promise<{ submission_id: number }>}
+   * @throws {ApiValidationError} If the series does not exist or has ended.
+   * @throws {ApiConflictError} If the series belongs to another contributor.
    * @memberof SubmissionService
    */
   async insertSubmissionRecord(
     submissionData: ICreateSubmission,
     additionalSystemUserIds: number[] = []
   ): Promise<{ submission_id: number }> {
+    if (submissionData.series_id !== null) {
+      const series = await this.seriesService.findSeries(submissionData.series_id);
+
+      if (!series) {
+        throw new ApiValidationError('Series not found');
+      }
+
+      if (series.contributor_id !== submissionData.contributor_id) {
+        throw new ApiConflictError('Series belongs to another contributor');
+      }
+    }
+
     const team = await this.teamService.createTeam({
       name: `Submission Team ${submissionData.uuid}`,
       description: `Auto-generated upload-creation team for submission ${submissionData.uuid}.`,
-      system_user_ids: [...new Set([submissionData.system_user_id, ...additionalSystemUserIds])]
+      system_user_ids: getUnique([submissionData.system_user_id, ...additionalSystemUserIds])
     });
 
     const submission = await this.submissionRepository.insertSubmissionRecord({

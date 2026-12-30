@@ -3,7 +3,7 @@ import { describe } from 'mocha';
 import { QueryResult } from 'pg';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
-import { getMockDBConnection } from '../__mocks__/db';
+import { getMockDBConnection, mockQueryResult } from '../__mocks__/db';
 import { ApiExecuteSQLError, ApiGeneralError, ApiNotFoundError } from '../errors/api-error';
 import { SubmissionFeatureRepository } from './submission-feature-repository';
 import {
@@ -87,7 +87,8 @@ describe('SubmissionRepository', () => {
           contributor_id: 1,
           system_user_id: 1,
           team_id: '11111111-1111-1111-1111-111111111111',
-          default_blueprint_id: 4
+          default_blueprint_id: 4,
+          series_id: null
         });
         expect.fail();
       } catch (actualError) {
@@ -112,10 +113,45 @@ describe('SubmissionRepository', () => {
         contributor_id: 1,
         system_user_id: 1,
         team_id: '11111111-1111-1111-1111-111111111111',
-        default_blueprint_id: 1
+        default_blueprint_id: 1,
+        series_id: 12
       });
 
       expect(response.submission_id).to.equal(1);
+    });
+
+    it('writes the series the submission is filed in', async () => {
+      const sqlStub = sinon.stub().resolves(mockQueryResult([{ submission_id: 1 }]));
+      const submissionRepository = new SubmissionRepository(getMockDBConnection({ sql: sqlStub }));
+
+      await submissionRepository.insertSubmissionRecord({
+        uuid: 'uuid',
+        comment: 'comment',
+        description: 'description',
+        name: 'name',
+        contributor_id: 2,
+        system_user_id: 3,
+        team_id: '11111111-1111-1111-1111-111111111111',
+        default_blueprint_id: 4,
+        series_id: 12
+      });
+
+      const statement = sqlStub.firstCall.args[0];
+      expect(statement.text.replace(/\s+/g, ' ').trim()).to.equal(
+        'INSERT INTO submission ( uuid, system_user_id, team_id, contributor_id, name, description, comment, ' +
+          'default_blueprint_id, series_id ) VALUES ( $1, $2, $3, $4, $5, $6, $7, $8, $9 ) RETURNING submission_id;'
+      );
+      expect(statement.values).to.deep.equal([
+        'uuid',
+        3,
+        '11111111-1111-1111-1111-111111111111',
+        2,
+        'name',
+        'description',
+        'comment',
+        4,
+        12
+      ]);
     });
   });
 

@@ -46,7 +46,7 @@ describe('multiple contributor memberships (integration)', function () {
   afterEach(async () => {
     sinon.restore();
     await connection.rollback();
-    connection.release();
+    await connection.release();
   });
 
   it('authorizes the same user independently for two contributors', async () => {
@@ -82,7 +82,8 @@ describe('multiple contributor memberships (integration)', function () {
       name: 'Independent authorization checks',
       description: 'Selected contributor and submission-team access are independent.',
       comment: 'Integration test',
-      default_blueprint_id: null
+      default_blueprint_id: null,
+      series_id: null
     });
     await contributorSystemUserService.ensureContributorSystemUser(secondContributorId, systemUserId);
 
@@ -129,7 +130,8 @@ describe('multiple contributor memberships (integration)', function () {
       name: 'Contributor revocation',
       description: 'Retained unrelated membership',
       comment: 'Integration test',
-      default_blueprint_id: null
+      default_blueprint_id: null,
+      series_id: null
     });
     const uploads = new SubmissionUploadService(connection);
     const ingestion = new UploadIngestionService(connection);
@@ -203,7 +205,8 @@ describe('multiple contributor memberships (integration)', function () {
       name: 'Owner membership',
       description: 'Owner authorization',
       comment: 'Integration test',
-      default_blueprint_id: null
+      default_blueprint_id: null,
+      series_id: null
     });
     await contributorSystemUserService.ensureContributorSystemUser(firstContributorId, systemUserId);
     await submissionService.assertSubmissionContributorWriteAccess(submissionUuid);

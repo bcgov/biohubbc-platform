@@ -7,6 +7,7 @@ import { MAX_SERIES_DEPTH } from '../constants/series';
 import { ApiConflictError, ApiNotFoundError, ApiValidationError } from '../errors/api-error';
 import {
   CreateSeries,
+  MatchedSeries,
   SeriesRecord,
   SeriesWithCounts,
   SeriesWithPath,
@@ -532,6 +533,26 @@ describe('SeriesService', () => {
       const error = await captureRejection(service.getSeriesOwnedByContributor(10, 1));
 
       expect(error).to.equal(failure);
+    });
+  });
+
+  describe('getMatchedSeries', () => {
+    it('searches the contributor with the keyword trimmed', async () => {
+      const rows: MatchedSeries[] = [{ series_id: 12, name: 'Moose', path: [{ series_id: 12, name: 'Moose' }] }];
+      const search = sinon.stub(SeriesRepository.prototype, 'getMatchedSeries').resolves(rows);
+
+      const result = await service.getMatchedSeries(7, '  moose alpha  ');
+
+      expect(result).to.equal(rows);
+      expect(search).to.have.been.calledOnceWithExactly(7, 'moose alpha');
+    });
+
+    it('lists the contributor by path when the keyword is blank', async () => {
+      const search = sinon.stub(SeriesRepository.prototype, 'getMatchedSeries').resolves([]);
+
+      await service.getMatchedSeries(7, '   ');
+
+      expect(search).to.have.been.calledOnceWithExactly(7, '');
     });
   });
 });

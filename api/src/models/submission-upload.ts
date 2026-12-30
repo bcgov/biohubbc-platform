@@ -186,6 +186,8 @@ export interface CreateSubmissionArchiveUploadInput {
   comment: string;
   submitters?: SubmissionUploadSubmitter[];
   blueprintId?: number | null;
+  /** Series to file the new submission in; omitted or null for none. */
+  seriesId?: number | null;
 }
 
 /** Request fields for appending an archive to an existing submission. */

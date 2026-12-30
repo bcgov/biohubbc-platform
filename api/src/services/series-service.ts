@@ -4,6 +4,7 @@ import { IDBConnection } from '../database/db';
 import { ApiConflictError, ApiNotFoundError, ApiValidationError } from '../errors/api-error';
 import {
   CreateSeries,
+  MatchedSeries,
   SeriesListFilters,
   SeriesRecord,
   SeriesWithCounts,
@@ -291,5 +292,18 @@ export class SeriesService extends DBService {
     }
 
     return series;
+  }
+
+  /**
+   * Get the active series of a contributor whose path contains a keyword, in path order.
+   *
+   * @param {number} contributorId - The contributor whose series are searched.
+   * @param {string} keyword - Text the series path must contain, ignoring case and surrounding whitespace. A blank
+   * keyword lists the contributor's first series by path.
+   * @return {Promise<MatchedSeries[]>} At most `MAX_SERIES_SEARCH_RESULTS` series, each with its path.
+   * @memberof SeriesService
+   */
+  getMatchedSeries(contributorId: number, keyword: string): Promise<MatchedSeries[]> {
+    return this.seriesRepository.getMatchedSeries(contributorId, keyword.trim());
   }
 }

@@ -6,6 +6,7 @@ import {
   CreateSubmissionUploadRequestSchema,
   CreateSubmissionUploadResponseSchema
 } from '../../../../openapi/schemas/upload';
+import { resolveContributorClientId } from '../../../../request-handlers/contributor-client';
 import { authorizeRequestHandler } from '../../../../request-handlers/security/authorization';
 import { UploadIngestionService } from '../../../../services/upload/upload-ingestion-service';
 import { getLogger } from '../../../../utils/logger';
@@ -13,11 +14,9 @@ import { getLogger } from '../../../../utils/logger';
 const defaultLog = getLogger('paths/submission/upload/archive');
 
 export const POST: Operation = [
-  authorizeRequestHandler((req) => {
-    const tokenClientId = req.keycloak_token?.clientId ?? req.keycloak_token?.azp ?? '';
-    const clientId = req.body.client_id === undefined ? tokenClientId : req.body.client_id;
-    return { or: [{ discriminator: 'Contributor', clientId }] };
-  }),
+  authorizeRequestHandler((req) => ({
+    or: [{ discriminator: 'Contributor', clientId: resolveContributorClientId(req, req.body.client_id) }]
+  })),
   startUpload()
 ];
 
@@ -47,7 +46,7 @@ POST.apiDoc = {
 };
 
 /**
- * Returns presigned upload URL resources for a new submission archive
+ * Returns presigned upload URL resources for a new submission archive, filed in the requested series when one is named.
  *
  * @returns {RequestHandler}
  */
@@ -69,7 +68,8 @@ export function startUpload(): RequestHandler {
         description: req.body.description,
         comment: req.body.comment,
         submitters: req.body.submitters,
-        blueprintId: req.body.blueprint_id
+        blueprintId: req.body.blueprint_id,
+        seriesId: req.body.seriesId
       });
 
       await connection.commit();
@@ -80,7 +80,7 @@ export function startUpload(): RequestHandler {
       await connection.rollback();
       throw error;
     } finally {
-      connection.release();
+      await connection.release();
     }
   };
 }
