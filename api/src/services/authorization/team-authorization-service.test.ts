@@ -184,6 +184,40 @@ describe('TeamAuthorizationService', () => {
         expect(repositoryStub).to.have.been.calledOnceWith(1, submissionUuid);
       });
     });
+
+    describe('entity: series', () => {
+      it('authorizes a member of the series team', async () => {
+        const find = sinon
+          .stub(TeamAuthorizationRepository.prototype, 'findTeamMembershipBySeriesId')
+          .resolves({ series_id: 10, record_end_date: null });
+
+        const service = new TeamAuthorizationService(getMockDBConnection());
+        const result = await service.isUserAuthorizedForTeamEntity(1, { entity: 'series', seriesId: 10 });
+
+        expect(result).to.be.true;
+        expect(find).to.have.been.calledOnceWithExactly(1, 10);
+      });
+
+      it('refuses a user with no membership of the series team', async () => {
+        sinon.stub(TeamAuthorizationRepository.prototype, 'findTeamMembershipBySeriesId').resolves(null);
+
+        const service = new TeamAuthorizationService(getMockDBConnection());
+        const result = await service.isUserAuthorizedForTeamEntity(1, { entity: 'series', seriesId: 10 });
+
+        expect(result).to.be.false;
+      });
+
+      it('refuses a membership that has ended', async () => {
+        sinon
+          .stub(TeamAuthorizationRepository.prototype, 'findTeamMembershipBySeriesId')
+          .resolves({ series_id: 10, record_end_date: '2020-01-01T00:00:00.000Z' });
+
+        const service = new TeamAuthorizationService(getMockDBConnection());
+        const result = await service.isUserAuthorizedForTeamEntity(1, { entity: 'series', seriesId: 10 });
+
+        expect(result).to.be.false;
+      });
+    });
   });
 
   describe('isSubmissionFeatureAccessibleToUser', () => {

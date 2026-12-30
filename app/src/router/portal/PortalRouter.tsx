@@ -6,6 +6,8 @@ import { PortalApiKeysPage } from 'features/portal/api-keys/PortalApiKeysPage';
 import { PortalDataRequestsPage } from 'features/portal/data-requests/PortalDataRequestsPage';
 import { PortalDownloadsPage } from 'features/portal/downloads/PortalDownloadsPage';
 import { PortalPage } from 'features/portal/PortalPage';
+import { PortalSeriesPage } from 'features/portal/series/PortalSeriesPage';
+import { PortalSeriesDetailPage } from 'features/portal/series/detail/PortalSeriesDetailPage';
 import { PortalSubmissionsPage } from 'features/portal/submissions/PortalSubmissionsPage';
 import { PortalSubmissionDetailPage } from 'features/portal/submissions/detail/PortalSubmissionDetailPage';
 import { PortalSubmissionFeaturePage } from 'features/portal/submissions/detail/feature/PortalSubmissionFeaturePage';
@@ -136,6 +138,25 @@ export const PortalRouter = () => {
           <>
             <PageTitle title="Submission Upload" description="View the features of a submission upload" />
             <PortalSubmissionUploadPage />
+          </>
+        }
+      />
+
+      <Route
+        path="/series"
+        element={
+          <>
+            <PageTitle title="My Series" description="View the series whose team you are on" />
+            <PortalSeriesPage />
+          </>
+        }
+      />
+      <Route
+        path="/series/:seriesId"
+        element={
+          <>
+            <PageTitle title="Series Details" description="View a series, its subseries and its submissions" />
+            <PortalSeriesDetailPage />
           </>
         }
       />

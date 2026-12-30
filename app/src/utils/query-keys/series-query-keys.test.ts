@@ -50,4 +50,10 @@ describe('seriesQueryKeys', () => {
   it('keys the series of a submission by the submission', () => {
     expect(seriesQueryKeys.submissionSeries(7)).toEqual(['series', 'submission', 7]);
   });
+
+  it("nests each page of the user's series list under the lists prefix, and keys a series' Portal page by the series", () => {
+    expect(seriesQueryKeys.userLists()).toEqual(['series', 'user', 'list']);
+    expect(seriesQueryKeys.userList(params)).toEqual(['series', 'user', 'list', params]);
+    expect(seriesQueryKeys.userDetail(7)).toEqual(['series', 'user', 'detail', 7]);
+  });
 });

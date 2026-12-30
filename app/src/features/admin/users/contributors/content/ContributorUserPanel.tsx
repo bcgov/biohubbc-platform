@@ -9,6 +9,7 @@ import { useApi } from 'hooks/useApi';
 import { useServerPaginatedGridState } from 'hooks/useServerPaginatedGridState';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { refreshChangedQueries } from 'utils/query-client';
+import { changedQueryKeys } from 'utils/query-keys/changed-query-keys';
 import { IContributor, IContributorUser } from 'interfaces/useContributorsApi.interface';
 import { useState } from 'react';
 import { ContributorUserDialog } from '../dialog/ContributorUserDialog';
@@ -36,11 +37,12 @@ export const ContributorUserPanel = ({ contributor }: { contributor: IContributo
   });
 
   /**
-   * Refresh this contributor's relationships after administrative changes.
+   * Refresh the contributor pages, this contributor's relationships included, the Portal's reads of a user's
+   * contributors and a contributor's members, series and submissions after administrative changes.
    *
    * @returns Resolves after mounted relationship lists refresh.
    */
-  const refresh = () => refreshChangedQueries(queryClient, [scopeKey]);
+  const refresh = () => refreshChangedQueries(queryClient, changedQueryKeys.contributor());
   const columns: GridColDef<IContributorUser>[] = [
     {
       field: 'system_user_id',

@@ -11,6 +11,14 @@ vi.mock('features/portal/submissions/PortalSubmissionsPage', () => ({
   PortalSubmissionsPage: () => <div data-testid="portal-submissions-page">Portal Submissions</div>
 }));
 
+vi.mock('features/portal/series/PortalSeriesPage', () => ({
+  PortalSeriesPage: () => <div data-testid="portal-series-page">Portal Series</div>
+}));
+
+vi.mock('features/portal/series/detail/PortalSeriesDetailPage', () => ({
+  PortalSeriesDetailPage: () => <div data-testid="portal-series-detail-page">Portal Series Detail</div>
+}));
+
 vi.mock('features/portal/downloads/PortalDownloadsPage', () => ({
   PortalDownloadsPage: () => <div data-testid="portal-downloads-page">Portal Downloads</div>
 }));
@@ -68,7 +76,9 @@ describe('PortalRouter routes', () => {
     ['/portal/download', 'portal-downloads-page'],
     ['/portal/data-request', 'portal-data-requests-page'],
     ['/portal/ticket', 'portal-tickets-page'],
-    ['/portal/api-key', 'portal-api-keys-page']
+    ['/portal/api-key', 'portal-api-keys-page'],
+    ['/portal/series', 'portal-series-page'],
+    ['/portal/series/7', 'portal-series-detail-page']
   ])('renders %s', async (path, testId) => {
     const { getByTestId } = renderPortalRouter(path);
 

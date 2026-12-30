@@ -66,6 +66,29 @@ export class ContributorRepository extends BaseRepository {
   }
 
   /**
+   * Get the active contributors a user is an active member of, by client id.
+   *
+   * @param {number} systemUserId - The user whose contributors are read.
+   * @returns {Promise<Contributor[]>} The contributors, ordered by client id ignoring case.
+   * @memberof ContributorRepository
+   */
+  async getContributorsBySystemUserId(systemUserId: number): Promise<Contributor[]> {
+    const sqlStatement = SQL`
+      SELECT c.contributor_id, c.client_id
+      FROM contributor c
+      JOIN contributor_system_user csu ON csu.contributor_id = c.contributor_id
+      WHERE csu.system_user_id = ${systemUserId}
+        AND csu.record_end_date IS NULL
+        AND c.record_end_date IS NULL
+      ORDER BY lower(c.client_id);
+    `;
+
+    const response = await this.connection.sql(sqlStatement, Contributor);
+
+    return response.rows;
+  }
+
+  /**
    * Find an active contributor by client ID together with the caller's active membership.
    *
    * @param {string} clientId - Effective client ID for submission attribution.

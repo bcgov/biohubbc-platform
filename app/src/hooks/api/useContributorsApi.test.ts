@@ -1,6 +1,10 @@
 import axios from 'axios';
 import MockAdapter from 'axios-mock-adapter';
-import { IContributorsResponse } from 'interfaces/useContributorsApi.interface';
+import {
+  IContributorsResponse,
+  IContributorSubmittersResponse,
+  IMyContributorsResponse
+} from 'interfaces/useContributorsApi.interface';
 import { useContributorsApi } from './useContributorsApi';
 
 describe('useContributorsApi', () => {
@@ -31,5 +35,27 @@ describe('useContributorsApi', () => {
 
     expect(result).toEqual(response);
     expect(mock.history.get[0].signal).toBe(controller.signal);
+  });
+
+  it('listMyContributors reads the contributors the signed-in user is a member of', async () => {
+    const { signal } = new AbortController();
+    const response: IMyContributorsResponse = { contributors: [{ contributor_id: 3, client_id: 'SIMS' }] };
+    mock.onGet('/api/contributor').reply(200, response);
+
+    expect(await useContributorsApi(axios).listMyContributors({ signal })).toEqual(response);
+    expect(mock.history.get[0].signal).toBe(signal);
+  });
+
+  it('listContributorSubmitters reads the members of the contributor it names', async () => {
+    const { signal } = new AbortController();
+    const response: IContributorSubmittersResponse = {
+      submitters: [
+        { user_guid: 'g1', user_identifier: 'aperson', identity_source: 'IDIR', display_name: 'Alpha Person' }
+      ]
+    };
+    mock.onGet('/api/contributor/submitter', { params: { clientId: 'SIMS' } }).reply(200, response);
+
+    expect(await useContributorsApi(axios).listContributorSubmitters('SIMS', { signal })).toEqual(response);
+    expect(mock.history.get[0].signal).toBe(signal);
   });
 });

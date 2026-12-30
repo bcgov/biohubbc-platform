@@ -9,6 +9,7 @@ import { useApi } from 'hooks/useApi';
 import { useServerPaginatedGridState } from 'hooks/useServerPaginatedGridState';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { refreshChangedQueries } from 'utils/query-client';
+import { changedQueryKeys } from 'utils/query-keys/changed-query-keys';
 import { IContributor } from 'interfaces/useContributorsApi.interface';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -36,11 +37,12 @@ export const ContributorPanel = () => {
   });
 
   /**
-   * Refresh contributor lists after administrative changes.
+   * Refresh contributor lists, the Portal's contributor reads, series and submissions after administrative
+   * changes.
    *
    * @returns Resolves after mounted contributor lists refresh.
    */
-  const refresh = () => refreshChangedQueries(queryClient, [['administration', 'contributors']]);
+  const refresh = () => refreshChangedQueries(queryClient, changedQueryKeys.contributor());
   const columns: GridColDef<IContributor>[] = [
     { field: 'contributor_id', headerName: 'Contributor ID', width: 140 },
     {

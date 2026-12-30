@@ -75,3 +75,27 @@ export interface IContributorCodesetCodesResponse {
   codes: IContributorCodesetCode[];
   pagination: ApiPaginationResponseParams;
 }
+
+/** A contributor the signed-in user is a member of. */
+export interface IMyContributor {
+  contributor_id: number;
+  client_id: string;
+}
+
+/** The contributors the signed-in user is a member of, by client id. */
+export interface IMyContributorsResponse {
+  contributors: IMyContributor[];
+}
+
+/** A member of a contributor, with the identity claims that name them as a submitter. */
+export interface IContributorSubmitter {
+  user_guid: string;
+  user_identifier: string;
+  identity_source: string;
+  display_name: string | null;
+}
+
+/** The other members of a contributor who can be named as submitters, by display name. */
+export interface IContributorSubmittersResponse {
+  submitters: IContributorSubmitter[];
+}

@@ -2,6 +2,9 @@ import { AxiosInstance, AxiosRequestConfig } from 'axios';
 import {
   IAssignableSubmissionsResponse,
   ICreateAdminSeries,
+  ICreateSeries,
+  IPortalSeriesListResponse,
+  IPortalSeriesResponse,
   ISeriesDetailResponse,
   ISeriesListParams,
   ISeriesListResponse,
@@ -173,6 +176,48 @@ export const useSeriesApi = (axios: AxiosInstance) => {
     return data;
   };
 
+  /**
+   * Get one page of the series whose team the signed-in user is on, optionally filtered by text in their path.
+   *
+   * @param {ISeriesListParams} params Path search, page and sort.
+   * @param {Pick<AxiosRequestConfig, 'signal'>} [options] Request cancellation.
+   * @return {*} {Promise<IPortalSeriesListResponse>} The page of series with server pagination totals.
+   */
+  const getSeriesList = async (
+    params: ISeriesListParams,
+    options?: Pick<AxiosRequestConfig, 'signal'>
+  ): Promise<IPortalSeriesListResponse> => {
+    const { data } = await axios.get<IPortalSeriesListResponse>('/api/series', { params, ...options });
+    return data;
+  };
+
+  /**
+   * Get a series whose team the signed-in user is on, with the subseries and submissions they can open.
+   *
+   * @param {number} seriesId The series.
+   * @param {Pick<AxiosRequestConfig, 'signal'>} [options] Request cancellation.
+   * @return {*} {Promise<IPortalSeriesResponse>} The series, its subseries and its submissions.
+   */
+  const getSeries = async (
+    seriesId: number,
+    options?: Pick<AxiosRequestConfig, 'signal'>
+  ): Promise<IPortalSeriesResponse> => {
+    const { data } = await axios.get<IPortalSeriesResponse>(`/api/series/${seriesId}`, options);
+    return data;
+  };
+
+  /**
+   * Create a series for a contributor the signed-in user is a member of: a root series, or a subseries of the given
+   * parent.
+   *
+   * @param {ICreateSeries} series The contributor, name, description, parent and submitters of the new series.
+   * @return {*} {Promise<ISeriesDetailResponse>} The created series.
+   */
+  const createSeries = async (series: ICreateSeries): Promise<ISeriesDetailResponse> => {
+    const { data } = await axios.post<ISeriesDetailResponse>('/api/series', series);
+    return data;
+  };
+
   return {
     getAdminSeriesList,
     createAdminSeries,
@@ -182,6 +227,9 @@ export const useSeriesApi = (axios: AxiosInstance) => {
     searchAssignableSubmissions,
     updateSubmissionSeries,
     searchSeries,
-    getAdminSubmissionSeries
+    getAdminSubmissionSeries,
+    getSeriesList,
+    getSeries,
+    createSeries
   };
 };

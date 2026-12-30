@@ -32,3 +32,12 @@ export enum SYSTEM_IDENTITY_SOURCE {
    */
   DATABASE = 'DATABASE'
 }
+
+/**
+ * The identity sources of the people who can be named as submitters. Machine users cannot.
+ */
+export const SUBMITTER_IDENTITY_SOURCES = [
+  SYSTEM_IDENTITY_SOURCE.IDIR,
+  SYSTEM_IDENTITY_SOURCE.BCEID_BASIC,
+  SYSTEM_IDENTITY_SOURCE.BCEID_BUSINESS
+];

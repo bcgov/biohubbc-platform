@@ -1,5 +1,6 @@
 import { useApi } from 'hooks/useApi';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
+import { createTestQueryClient, spyOnInvalidatedQueryKeys } from 'test-helpers/query-client';
 import { fireEvent, render, screen, waitFor, within } from 'test-helpers/test-utils';
 import { ContributorDetailPage } from './ContributorDetailPage';
 
@@ -7,6 +8,7 @@ vi.mock('hooks/useApi');
 const get = vi.fn();
 const list = vi.fn();
 const listCodesets = vi.fn();
+const update = vi.fn();
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -16,7 +18,8 @@ beforeEach(() => {
     contributors: {
       getContributor: get,
       listContributorUsers: list,
-      listContributorCodesets: listCodesets
+      listContributorCodesets: listCodesets,
+      updateContributor: update
     }
   } as unknown as ReturnType<typeof useApi>);
 });
@@ -86,4 +89,32 @@ it('shows a recoverable error for a missing contributor', async () => {
   expect(await screen.findByRole('alert')).toHaveTextContent('Unable to load contributor');
   expect(screen.getByRole('button', { name: 'Retry' })).toBeVisible();
   expect(list).not.toHaveBeenCalled();
+});
+
+it("refreshes the contributor pages, the Portal's contributor reads, series and submissions when the client id is edited", async () => {
+  const contributor = { contributor_id: 7, client_id: 'SIMS', description: null, record_end_date: null };
+  get.mockResolvedValueOnce(contributor).mockResolvedValue({ ...contributor, client_id: 'SIMS2' });
+  update.mockResolvedValue({});
+  const queryClient = createTestQueryClient();
+  const invalidatedQueryKeys = spyOnInvalidatedQueryKeys(queryClient);
+  render(
+    <MemoryRouter initialEntries={['/admin/users/contributor/7']}>
+      <Routes>
+        <Route path="/admin/users/contributor/:contributorId" element={<ContributorDetailPage />} />
+      </Routes>
+    </MemoryRouter>,
+    { queryClient }
+  );
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+  fireEvent.change(await screen.findByLabelText(/Client ID/), { target: { value: 'SIMS2' } });
+  fireEvent.click(screen.getByTestId('edit-dialog-save-button'));
+
+  expect(await screen.findByRole('heading', { name: 'SIMS2' })).toBeVisible();
+  expect(update.mock.calls).toEqual([[7, { clientId: 'SIMS2', description: null }]]);
+  expect(invalidatedQueryKeys()).toEqual([
+    ['administration', 'contributors'],
+    ['contributor'],
+    ['series'],
+    ['submission']
+  ]);
 });

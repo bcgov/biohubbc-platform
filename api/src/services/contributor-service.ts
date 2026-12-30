@@ -99,6 +99,17 @@ export class ContributorService extends DBService {
   }
 
   /**
+   * Get the active contributors a user is an active member of, by client id.
+   *
+   * @param {number} systemUserId - The user whose contributors are read.
+   * @return {Promise<Contributor[]>} The contributors, ordered by client id ignoring case.
+   * @memberof ContributorService
+   */
+  getContributorsBySystemUserId(systemUserId: number): Promise<Contributor[]> {
+    return this.contributorRepository.getContributorsBySystemUserId(systemUserId);
+  }
+
+  /**
    * List contributors and pagination metadata for administration.
    * @param filters - Contributor filters.
    * @param pagination - Bounded pagination.

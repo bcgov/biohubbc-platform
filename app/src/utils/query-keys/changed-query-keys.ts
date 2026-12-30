@@ -1,5 +1,6 @@
 import { QUERY_KEY_ROOT } from 'constants/query-keys';
 import { ITicketReference } from 'interfaces/useTicketsApi.interface';
+import { contributorQueryKeys } from './contributor-query-keys';
 import { searchQueryKeys } from './search-query-keys';
 import { seriesQueryKeys } from './series-query-keys';
 import { submissionQueryKeys } from './submission-query-keys';
@@ -64,7 +65,8 @@ const ticketLists = () => [ticketQueryKeys.lists('admin'), ticketQueryKeys.lists
 const ticketDetails = () => [ticketQueryKeys.details('admin'), ticketQueryKeys.details('user')];
 
 /**
- * Reads whose visibility or security state depends on the viewer's current roles and team access.
+ * Reads whose visibility or security state depends on the viewer's current roles and team access. Team membership also
+ * decides which series the Portal lists and opens.
  *
  * @returns The permission-sensitive query prefixes to refresh after an access change.
  */
@@ -72,7 +74,8 @@ const access = () => [
   searchQueryKeys.features(),
   [QUERY_KEY_ROOT.SUBMISSION],
   [QUERY_KEY_ROOT.DOWNLOAD],
-  ticketQueryKeys.all('user')
+  ticketQueryKeys.all('user'),
+  [QUERY_KEY_ROOT.SERIES]
 ];
 
 /**
@@ -166,12 +169,33 @@ const submissionSecurity = (submissionId: number) => [
 const submissionCreated = () => [[QUERY_KEY_ROOT.SUBMISSION], seriesQueryKeys.all(), ...ticketLists()];
 
 /**
- * The system users list, the user pickers that search it, and the signed-in user's own record, whose roles decide
- * which pages they can open when the changed user is them.
+ * The system users list, the user pickers that search it, the signed-in user's own record, whose roles decide which
+ * pages they can open when the changed user is them, and the submitter options of the series dialog, which show each
+ * member's name and leave out ended users.
  *
  * @returns The keys to refresh.
  */
-const systemUser = () => [userQueryKeys.lists(), userQueryKeys.availableAll(), userQueryKeys.selfAll(), ...access()];
+const systemUser = () => [
+  userQueryKeys.lists(),
+  userQueryKeys.availableAll(),
+  userQueryKeys.selfAll(),
+  contributorQueryKeys.all(),
+  ...access()
+];
+
+/**
+ * A contributor or one of its memberships created, changed or ended: the administrative contributor pages, the
+ * Portal's reads of the signed-in user's own contributors and of a contributor's members, and the series and submission
+ * lists and pages, which show the client id of the contributor each series or submission belongs to.
+ *
+ * @returns The keys to refresh.
+ */
+const contributor = () => [
+  ['administration', 'contributors'],
+  contributorQueryKeys.all(),
+  seriesQueryKeys.all(),
+  [QUERY_KEY_ROOT.SUBMISSION]
+];
 
 /**
  * The teams tables, which show each team's member count, and reads whose visibility depends on membership.
@@ -323,6 +347,7 @@ export const changedQueryKeys = {
   submissionSecurity,
   submissionCreated,
   systemUser,
+  contributor,
   teamMembership,
   download,
   downloadExport,

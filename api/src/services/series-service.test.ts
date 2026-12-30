@@ -6,13 +6,16 @@ import { getMockDBConnection } from '../__mocks__/db';
 import { MAX_SERIES_DEPTH } from '../constants/series';
 import { ApiConflictError, ApiNotFoundError, ApiValidationError } from '../errors/api-error';
 import {
+  AccessibleSeries,
   CreateSeries,
   MatchedSeries,
   SeriesRecord,
+  SeriesWithAccessiblePath,
   SeriesWithCounts,
   SeriesWithPath,
   SubmissionWithSeriesPath,
-  SubmissionWithUploadCount
+  SubmissionWithUploadCount,
+  Subseries
 } from '../models/series';
 import { SubmissionUploadSubmitter } from '../models/submission-upload';
 import { Team } from '../models/team';
@@ -596,6 +599,88 @@ describe('SeriesService', () => {
 
       expect(error).to.be.instanceOf(ApiNotFoundError);
       expect((error as ApiNotFoundError).message).to.equal('Submission not found');
+    });
+  });
+
+  describe('getAccessibleSeriesList', () => {
+    const row: AccessibleSeries = {
+      series_id: 7,
+      name: 'Moose',
+      create_date: '2026-12-24T00:00:00.000Z',
+      contributor_name: 'SIMS',
+      path: [{ series_id: 7, name: 'Moose' }]
+    };
+
+    it('returns the page and its pagination', async () => {
+      const list = sinon.stub(SeriesRepository.prototype, 'getAccessibleSeriesList').resolves([row]);
+      const count = sinon.stub(SeriesRepository.prototype, 'getAccessibleSeriesCount').resolves(4);
+      const pagination: ApiPaginationOptions = { page: 2, limit: 2, sort: 'path', order: 'asc' };
+
+      const result = await service.getAccessibleSeriesList(5, { keyword: 'moose' }, pagination);
+
+      expect(result).to.deep.equal({
+        series: [row],
+        pagination: { total: 4, per_page: 2, current_page: 2, last_page: 2, sort: 'path', order: 'asc' }
+      });
+      expect(list).to.have.been.calledOnceWithExactly(5, { keyword: 'moose' }, pagination);
+      expect(count).to.have.been.calledOnceWithExactly(5, { keyword: 'moose' });
+    });
+
+    for (const { label, keyword, expected } of [
+      { label: 'trims the keyword', keyword: '  moose ', expected: 'moose' },
+      { label: 'lists every series for a blank keyword', keyword: '   ', expected: undefined }
+    ]) {
+      it(label, async () => {
+        const list = sinon.stub(SeriesRepository.prototype, 'getAccessibleSeriesList').resolves([row]);
+        const count = sinon.stub(SeriesRepository.prototype, 'getAccessibleSeriesCount').resolves(1);
+        const pagination: ApiPaginationOptions = { page: 1, limit: 25 };
+
+        await service.getAccessibleSeriesList(5, { keyword }, pagination);
+
+        expect(list).to.have.been.calledOnceWithExactly(5, { keyword: expected }, pagination);
+        expect(count).to.have.been.calledOnceWithExactly(5, { keyword: expected });
+      });
+    }
+  });
+
+  describe('getAccessibleSeries', () => {
+    it('returns the series with the subseries and submissions the user can open', async () => {
+      const series: SeriesWithAccessiblePath = {
+        series_id: 7,
+        contributor_id: 1,
+        contributor_name: 'SIMS',
+        name: '2025',
+        description: null,
+        depth: 1,
+        can_have_subseries: true,
+        path: [{ series_id: 7, name: '2025', is_accessible: true }]
+      };
+      const subseries: Subseries[] = [{ series_id: 9, name: 'Spring', description: null }];
+      const find = sinon.stub(SeriesRepository.prototype, 'findSeriesWithAccessiblePath').resolves(series);
+      const readSubseries = sinon.stub(SeriesRepository.prototype, 'getAccessibleSubseries').resolves(subseries);
+      const readSubmissions = sinon
+        .stub(SeriesRepository.prototype, 'getAccessibleSeriesSubmissions')
+        .resolves([mockSubmission]);
+
+      const result = await service.getAccessibleSeries(7, 5);
+
+      expect(result).to.deep.equal({ series, subseries, submissions: [mockSubmission] });
+      expect(find).to.have.been.calledOnceWithExactly(7, 5);
+      expect(readSubseries).to.have.been.calledOnceWithExactly(7, 5);
+      expect(readSubmissions).to.have.been.calledOnceWithExactly(7, 5);
+    });
+
+    it('answers not found when no active series has the id, before reading its contents', async () => {
+      sinon.stub(SeriesRepository.prototype, 'findSeriesWithAccessiblePath').resolves(undefined);
+      const readSubseries = sinon.stub(SeriesRepository.prototype, 'getAccessibleSubseries');
+      const readSubmissions = sinon.stub(SeriesRepository.prototype, 'getAccessibleSeriesSubmissions');
+
+      const error = await captureRejection(service.getAccessibleSeries(7, 5));
+
+      expect(error).to.be.instanceOf(ApiNotFoundError);
+      expect((error as ApiNotFoundError).message).to.equal('Series not found');
+      expect(readSubseries).to.have.callCount(0);
+      expect(readSubmissions).to.have.callCount(0);
     });
   });
 });

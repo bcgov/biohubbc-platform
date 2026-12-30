@@ -90,6 +90,30 @@ const options = (clientId: string, keyword: string) => [...all(), 'options', { c
 const submissionSeries = (submissionId: number) => [...all(), 'submission', submissionId] as const;
 
 /**
+ * Key prefix of every page of the signed-in user's series list.
+ *
+ * @returns The user series lists key prefix.
+ */
+const userLists = () => [...all(), 'user', 'list'] as const;
+
+/**
+ * Key of one page of the signed-in user's series list.
+ *
+ * @param {ISeriesListParams} params The path search, page and sort sent.
+ * @returns The user series list key.
+ */
+const userList = (params: ISeriesListParams) => [...userLists(), params] as const;
+
+/**
+ * Key of one series as its Portal page shows it: the series with the subseries and submissions the signed-in user can
+ * open.
+ *
+ * @param {number} seriesId The series.
+ * @returns The user series detail key.
+ */
+const userDetail = (seriesId: number) => [...all(), 'user', 'detail', seriesId] as const;
+
+/**
  * Query keys for series, ordered from broad to narrow so that each prefix names the set of queries a change
  * invalidates.
  */
@@ -103,5 +127,8 @@ export const seriesQueryKeys = {
   adminSubmissions,
   assignableSubmissions,
   options,
-  submissionSeries
+  submissionSeries,
+  userLists,
+  userList,
+  userDetail
 };

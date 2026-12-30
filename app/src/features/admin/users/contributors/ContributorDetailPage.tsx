@@ -4,6 +4,7 @@ import { useApi } from 'hooks/useApi';
 import { AdminPageLayout } from 'layouts/AdminPageLayout';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { refreshChangedQueries } from 'utils/query-client';
+import { changedQueryKeys } from 'utils/query-keys/changed-query-keys';
 import { useState } from 'react';
 import { Link as RouterLink, useParams, useSearchParams } from 'react-router-dom';
 import { ContributorAbout } from './content/ContributorAbout';
@@ -36,11 +37,12 @@ export const ContributorDetailPage = () => {
   const contributor = query.data;
 
   /**
-   * Refresh the contributor detail and cached lists after a metadata change.
+   * Refresh the contributor detail, cached lists, the Portal's contributor reads, series and submissions
+   * after a metadata change.
    *
    * @returns Resolves after mounted contributor queries refresh.
    */
-  const handleRefresh = () => refreshChangedQueries(queryClient, [['administration', 'contributors']]);
+  const handleRefresh = () => refreshChangedQueries(queryClient, changedQueryKeys.contributor());
   const handleEdit = () => setIsEditing(true);
   const handleClose = () => setIsEditing(false);
   return (

@@ -3,6 +3,9 @@ import MockAdapter from 'axios-mock-adapter';
 import {
   IAssignableSubmissionsResponse,
   ICreateAdminSeries,
+  ICreateSeries,
+  IPortalSeriesListResponse,
+  IPortalSeriesResponse,
   ISeriesDetailResponse,
   ISeriesListResponse,
   ISeriesSearchResponse,
@@ -170,6 +173,80 @@ describe('useSeriesApi', () => {
     expect(await useSeriesApi(axios).getAdminSubmissionSeries(7)).toEqual(response);
   });
 
+  it("getSeriesList reads one page of the signed-in user's series with the path search", async () => {
+    const params = { keyword: 'moose', page: 2, limit: 10, sort: 'create_date', order: 'desc' } as const;
+    const response: IPortalSeriesListResponse = {
+      series: [
+        {
+          series_id: 8,
+          name: '2025',
+          contributor_name: 'SIMS',
+          create_date: '2026-10-01',
+          path: [
+            { series_id: 7, name: 'Moose Monitoring' },
+            { series_id: 8, name: '2025' }
+          ]
+        }
+      ],
+      pagination: { total: 11, current_page: 2, last_page: 2, per_page: 10 }
+    };
+    mock.onGet('/api/series', { params }).reply(200, response);
+
+    expect(await useSeriesApi(axios).getSeriesList(params)).toEqual(response);
+  });
+
+  it('getSeries reads one series as its Portal page shows it', async () => {
+    const response: IPortalSeriesResponse = {
+      series: {
+        series_id: 7,
+        contributor_id: 3,
+        contributor_name: 'SIMS',
+        name: 'Moose Monitoring',
+        description: null,
+        depth: 1,
+        can_have_subseries: true,
+        path: [{ series_id: 7, name: 'Moose Monitoring', is_accessible: true }]
+      },
+      subseries: [{ series_id: 8, name: '2025', description: 'Second year' }],
+      submissions: [
+        { submission_id: 12, name: 'Moose 2025', submitted_timestamp: '2026-10-01T00:00:00.000Z', upload_count: 2 }
+      ]
+    };
+    mock.onGet('/api/series/7').reply(200, response);
+
+    expect(await useSeriesApi(axios).getSeries(7)).toEqual(response);
+  });
+
+  it('createSeries posts the contributor, the fields, the parent and the submitters', async () => {
+    const series: ICreateSeries = {
+      clientId: 'SIMS',
+      name: '2025',
+      description: null,
+      parentSeriesId: 7,
+      submitters: [{ guid: 'g1', identifier: 'aperson', identitySource: 'IDIR' }]
+    };
+    const response: ISeriesDetailResponse = {
+      series: {
+        series_id: 8,
+        parent_series_id: 7,
+        contributor_id: 3,
+        contributor_name: 'SIMS',
+        name: '2025',
+        description: null,
+        depth: 2,
+        can_have_subseries: true,
+        path: [
+          { series_id: 7, name: 'Moose Monitoring' },
+          { series_id: 8, name: '2025' }
+        ]
+      }
+    };
+    mock.onPost('/api/series').reply(201, response);
+
+    expect(await useSeriesApi(axios).createSeries(series)).toEqual(response);
+    expect(mock.history.post.map((request) => JSON.parse(request.data))).toEqual([series]);
+  });
+
   it('passes the cancellation signal to each read of series data', async () => {
     const { signal } = new AbortController();
     const page = { page: 1, limit: 10 };
@@ -182,9 +259,11 @@ describe('useSeriesApi', () => {
     await api.searchAssignableSubmissions(3, '', { signal });
     await api.searchSeries({ keyword: '' }, { signal });
     await api.getAdminSubmissionSeries(7, { signal });
+    await api.getSeriesList(page, { signal });
+    await api.getSeries(7, { signal });
 
     const requests = [...mock.history.get, ...mock.history.post];
-    expect(requests).toHaveLength(6);
+    expect(requests).toHaveLength(8);
     expect(requests.every((request) => request.signal === signal)).toBe(true);
   });
 

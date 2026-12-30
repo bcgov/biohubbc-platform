@@ -74,6 +74,10 @@ export type TeamAuthorizationEntity =
   | {
       entity: 'submission';
       submissionUuid: string;
+    }
+  | {
+      entity: 'series';
+      seriesId: number;
     };
 
 export type AuthorizeByTeam = TeamAuthorizationEntity & {

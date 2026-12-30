@@ -2,6 +2,7 @@ import { Knex } from 'knex';
 import { getKnex } from '../../database/db';
 import {
   DataRequestRecord,
+  SeriesTeamRecord,
   SubmissionRecord,
   SubmissionUploadRecord,
   TicketRecord
@@ -174,6 +175,35 @@ export class TeamAuthorizationRepository extends BaseRepository {
       .limit(1);
 
     const response = await this.connection.knex(query, SubmissionRecord);
+    return response.rows[0] ?? null;
+  }
+
+  /**
+   * Find a user's active membership of a series' own team.
+   *
+   * The teams of the series' parent, of its subseries and of the submissions filed in it do not count.
+   *
+   * @param {number} systemUserId
+   * @param {number} seriesId Series database ID.
+   * @return {Promise<SeriesTeamRecord | null>}
+   * @memberof TeamAuthorizationRepository
+   */
+  async findTeamMembershipBySeriesId(systemUserId: number, seriesId: number): Promise<SeriesTeamRecord | null> {
+    const knex = getKnex();
+    const query = knex
+      .queryBuilder()
+      .select('s.series_id', 'tm.record_end_date')
+      .from('series as s')
+      .join('team as team', 'team.team_id', 's.team_id')
+      .join('team_member as tm', 'tm.team_id', 's.team_id')
+      .where('s.series_id', seriesId)
+      .where('tm.system_user_id', systemUserId)
+      .whereNull('s.record_end_date')
+      .whereNull('team.record_end_date')
+      .whereNull('tm.record_end_date')
+      .limit(1);
+
+    const response = await this.connection.knex(query, SeriesTeamRecord);
     return response.rows[0] ?? null;
   }
 

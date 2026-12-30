@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildAdminSeriesPath,
   buildFeatureSearchString,
+  buildPortalSeriesPath,
   buildSearchReturnPath,
   buildSubmissionPropertyValuePathResolvers,
   buildSubmissionCodePath,
@@ -121,5 +122,11 @@ describe('search return path', () => {
 describe('buildAdminSeriesPath', () => {
   it("builds the path of a series' administrative page", () => {
     expect(buildAdminSeriesPath(7)).toBe('/admin/series/7');
+  });
+});
+
+describe('buildPortalSeriesPath', () => {
+  it("builds the path of a series' Portal page", () => {
+    expect(buildPortalSeriesPath(7)).toBe('/portal/series/7');
   });
 });

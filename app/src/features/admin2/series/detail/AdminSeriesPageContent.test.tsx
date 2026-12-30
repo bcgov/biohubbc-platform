@@ -4,7 +4,7 @@ import { useDialogContext } from 'hooks/useContext';
 import { ISeriesDetail, ISeriesDetailResponse } from 'interfaces/useSeriesApi.interface';
 import { createTestQueryClient } from 'test-helpers/query-client';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { render, screen, waitFor } from 'test-helpers/test-utils';
+import { render, screen, waitFor, within } from 'test-helpers/test-utils';
 import { Mock } from 'vitest';
 import { AdminSeriesPageContent } from './AdminSeriesPageContent';
 
@@ -107,6 +107,15 @@ describe('AdminSeriesPageContent', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'Calving' })).toBeVisible();
     expect(screen.getByText('SIMS')).toBeVisible();
     expect(screen.getByText('Calving surveys')).toBeVisible();
+  });
+
+  it('marks the series as the current page in its breadcrumbs', async () => {
+    renderContent();
+    await screen.findByRole('heading', { level: 1, name: 'Calving' });
+
+    const breadcrumbs = screen.getByRole('navigation', { name: 'breadcrumb' });
+    expect(within(breadcrumbs).getByText('Calving')).toHaveAttribute('aria-current', 'page');
+    expect(within(breadcrumbs).getByText('2025')).not.toHaveAttribute('aria-current');
   });
 
   it('mounts the content of the selected tab alone, and hands the series to the Subseries tab', async () => {

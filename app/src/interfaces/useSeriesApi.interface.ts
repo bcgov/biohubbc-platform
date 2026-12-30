@@ -18,7 +18,7 @@ export interface ISeriesListItem {
   submission_count: number;
 }
 
-/** The name search, page and sort of an administrative series list request. */
+/** The text search, page and sort of a series list request. */
 export interface ISeriesListParams extends ApiPaginationRequestOptions {
   keyword?: string;
 }
@@ -102,4 +102,71 @@ export interface ISubmissionWithSeriesPath {
   series_id: number | null;
   /** The path of the submission's series, from the root series down; null when it is in no series. */
   series_path: ISeriesPathItem[] | null;
+}
+
+/** A series in the Portal list: one whose team the signed-in user is on. */
+export interface IPortalSeriesListItem {
+  series_id: number;
+  name: string;
+  /** The client id of the contributor that owns the series. */
+  contributor_name: string;
+  create_date: string;
+  path: ISeriesPathItem[];
+}
+
+/** One page of the series whose team the signed-in user is on. */
+export interface IPortalSeriesListResponse {
+  series: IPortalSeriesListItem[];
+  pagination: ApiPaginationResponseParams;
+}
+
+/** One entry of a series path, flagged with whether the signed-in user is on that series' team. */
+export interface IPortalSeriesPathItem extends ISeriesPathItem {
+  is_accessible: boolean;
+}
+
+/** A series as its Portal page shows it, with its depth (1 for a root series) and its path from the root series down. */
+export interface IPortalSeries {
+  series_id: number;
+  contributor_id: number;
+  /** The client id of the contributor that owns the series. */
+  contributor_name: string;
+  name: string;
+  description: string | null;
+  depth: number;
+  /** Whether a subseries can be created under the series. */
+  can_have_subseries: boolean;
+  path: IPortalSeriesPathItem[];
+}
+
+/** A direct child of a series. */
+export interface ISubseries {
+  series_id: number;
+  name: string;
+  description: string | null;
+}
+
+/** A series with the subseries and the submissions the signed-in user can open. */
+export interface IPortalSeriesResponse {
+  series: IPortalSeries;
+  subseries: ISubseries[];
+  submissions: ISeriesSubmission[];
+}
+
+/** A person added to a new series' team, named by their identity claims. */
+export interface ISeriesSubmitter {
+  guid: string;
+  identifier: string;
+  identitySource: string;
+}
+
+/** The body of a create series request made by a member of the contributor. */
+export interface ICreateSeries {
+  clientId: string;
+  name: string;
+  description: string | null;
+  /** The series the new series is nested under; null for a root series. */
+  parentSeriesId: number | null;
+  /** The people added to the new series' team beside its creator. */
+  submitters: ISeriesSubmitter[];
 }
