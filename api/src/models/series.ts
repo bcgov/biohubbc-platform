@@ -70,3 +70,56 @@ export const CreateSeriesWithTeam = SeriesRecord.pick({
   team_id: true
 });
 export type CreateSeriesWithTeam = z.infer<typeof CreateSeriesWithTeam>;
+
+/**
+ * The filters of an administrative series list: the roots of every contributor, or the children of one series.
+ */
+export interface SeriesListFilters {
+  /** The series whose direct subseries are listed; null lists root series. */
+  parentSeriesId: number | null;
+  /** Text the series name must contain, ignoring case. */
+  keyword?: string;
+}
+
+/**
+ * A series with its contributor's name and the numbers of its direct subseries and submissions.
+ */
+export const SeriesWithCounts = SeriesRecord.pick({
+  series_id: true,
+  name: true,
+  description: true,
+  contributor_id: true
+}).extend({ contributor_name: z.string(), subseries_count: z.number(), submission_count: z.number() });
+export type SeriesWithCounts = z.infer<typeof SeriesWithCounts>;
+
+/**
+ * A submission with the number of its active uploads.
+ */
+export const SubmissionWithUploadCount = z.object({
+  submission_id: z.number(),
+  name: z.string(),
+  submitted_timestamp: z.string(),
+  upload_count: z.number()
+});
+export type SubmissionWithUploadCount = z.infer<typeof SubmissionWithUploadCount>;
+
+/**
+ * A submission with the series it is filed in and that series' path; both are null when it is in no series.
+ */
+export const SubmissionWithSeriesPath = z.object({
+  submission_id: z.number(),
+  name: z.string(),
+  series_id: z.number().nullable(),
+  series_path: z.array(SeriesPathItem).nullable()
+});
+export type SubmissionWithSeriesPath = z.infer<typeof SubmissionWithSeriesPath>;
+
+/**
+ * The submission columns a series assignment reads before writing.
+ */
+export const SubmissionSeriesAssignment = z.object({
+  submission_id: z.number(),
+  contributor_id: z.number(),
+  series_id: z.number().nullable()
+});
+export type SubmissionSeriesAssignment = z.infer<typeof SubmissionSeriesAssignment>;

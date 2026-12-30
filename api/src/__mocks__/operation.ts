@@ -56,3 +56,52 @@ export const getRequestBodySchema = (
 
   return schema;
 };
+
+/**
+ * Returns the `application/json` response body schema an operation's OpenAPI document declares for a status code.
+ *
+ * @param {Operation} operation The exported operation (e.g. `GET`, `POST`).
+ * @param {number} status The response status code.
+ * @return {*}  {OpenAPIV3.SchemaObject | OpenAPIV3_1.SchemaObject | OpenAPIV3.ReferenceObject} The JSON response
+ *   body schema.
+ * @throws {Error} If the operation declares no inline JSON response body schema for the status code.
+ */
+export const getResponseBodySchema = (
+  operation: Operation,
+  status: number
+): OpenAPIV3.SchemaObject | OpenAPIV3_1.SchemaObject | OpenAPIV3.ReferenceObject => {
+  const response = operation.apiDoc?.responses?.[status];
+
+  if (!response || '$ref' in response || !('content' in response)) {
+    throw new Error(`Operation declares no inline ${status} response`);
+  }
+
+  const schema = response.content?.['application/json']?.schema;
+
+  if (!schema) {
+    throw new Error(`Operation declares no application/json schema for its ${status} response`);
+  }
+
+  return schema;
+};
+
+/**
+ * Returns the schema an operation's OpenAPI document declares for a query or path parameter.
+ *
+ * @param {Operation} operation The exported operation (e.g. `GET`, `PUT`).
+ * @param {string} name The parameter's name.
+ * @return {*}  {OpenAPIV3.SchemaObject | OpenAPIV3_1.SchemaObject | OpenAPIV3.ReferenceObject} The parameter's schema.
+ * @throws {Error} If the operation declares no inline parameter with the name, or the parameter has no schema.
+ */
+export const getParameterSchema = (
+  operation: Operation,
+  name: string
+): OpenAPIV3.SchemaObject | OpenAPIV3_1.SchemaObject | OpenAPIV3.ReferenceObject => {
+  const parameter = operation.apiDoc?.parameters?.find((item) => 'name' in item && item.name === name);
+
+  if (!parameter || !('schema' in parameter) || !parameter.schema) {
+    throw new Error(`Operation declares no schema for parameter ${name}`);
+  }
+
+  return parameter.schema;
+};

@@ -16,5 +16,15 @@ describe('submission archive format validation', () => {
         );
       });
     }
+
+    for (const field of ['guid', 'identifier']) {
+      it(`${operation} accepts a submitter ${field} of up to 200 characters`, () => {
+        const body = { bytes: 100, name: 'Test', description: 'Test', comment: 'Test' };
+        const submitter = { guid: 'ABC', identifier: 'user', identitySource: 'IDIR' };
+
+        expect(validate({ ...body, submitters: [{ ...submitter, [field]: 'x'.repeat(200) }] })).to.be.true;
+        expect(validate({ ...body, submitters: [{ ...submitter, [field]: 'x'.repeat(201) }] })).to.be.false;
+      });
+    }
   }
 });

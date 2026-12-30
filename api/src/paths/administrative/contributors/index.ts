@@ -16,7 +16,12 @@ import { makePaginationOptionsFromRequest } from '../../../utils/pagination';
 
 export const GET: Operation = [
   authorizeRequestHandler(() => ({
-    and: [{ validSystemRoles: [SYSTEM_ROLE.SYSTEM_ADMIN], discriminator: 'SystemRole' }]
+    and: [
+      {
+        validSystemRoles: [SYSTEM_ROLE.SYSTEM_ADMIN, SYSTEM_ROLE.DATA_ADMINISTRATOR],
+        discriminator: 'SystemRole'
+      }
+    ]
   })),
   listAdministrativeContributors()
 ];

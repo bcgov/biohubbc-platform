@@ -4,6 +4,7 @@ import { IDBConnection } from '../../database/db';
 import { SeriesRecord } from '../../models/series';
 import { ContributorService } from '../../services/contributor-service';
 import { SeriesService } from '../../services/series-service';
+import { SubmissionService } from '../../services/submission-service';
 
 /**
  * Create a contributor with a random client id.
@@ -62,23 +63,21 @@ export async function createTestSeries(
 }
 
 /**
- * File a submission in a series, or take it out of its series.
+ * File a submission in a series, or take it out of its series, through `SubmissionService.updateSubmissionSeries`.
+ *
+ * The submission must be active, and the series must be an active series of the submission's contributor.
  *
  * @param {IDBConnection} connection - The open connection the fixture is written on.
  * @param {number} submissionId - The submission to file.
  * @param {(number | null)} seriesId - The series to file the submission in, or null for no series.
- * @return {Promise<void>}
+ * @return {Promise<void>} Resolves once the submission is filed.
  */
-export async function assignTestSubmissionToSeries(
+export function assignTestSubmissionToSeries(
   connection: IDBConnection,
   submissionId: number,
   seriesId: number | null
 ): Promise<void> {
-  await connection.sql(SQL`
-    UPDATE submission
-    SET series_id = ${seriesId}
-    WHERE submission_id = ${submissionId};
-  `);
+  return new SubmissionService(connection).updateSubmissionSeries(submissionId, seriesId);
 }
 
 /**

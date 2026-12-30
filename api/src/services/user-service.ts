@@ -1,7 +1,8 @@
 import { SYSTEM_ROLE } from '../constants/roles';
 import { IDBConnection } from '../database/db';
-import { ApiExecuteSQLError } from '../errors/api-error';
+import { ApiExecuteSQLError, ApiValidationError } from '../errors/api-error';
 import { HTTP401 } from '../errors/http-error';
+import { SubmissionUploadSubmitter } from '../models/submission-upload';
 import {
   AvailableUser,
   ContributorSystemUserOptionFilters,
@@ -187,6 +188,61 @@ export class UserService extends DBService {
     }
 
     throw new HTTP401('User account is inactive');
+  }
+
+  /**
+   * Check that no submitter named in a request has an inactive account. A submitter who does not exist yet passes.
+   *
+   * An inactive submitter is a fault in the request, so it is reported as one and not as a failure of the caller's own
+   * login.
+   *
+   * @param {SubmissionUploadSubmitter[]} submitters - The identity claims of the people to check.
+   * @return {Promise<void>}
+   * @throws {ApiValidationError} When a named user exists and is inactive.
+   * @memberof UserService
+   */
+  async validateSubmittersActive(submitters: SubmissionUploadSubmitter[]): Promise<void> {
+    const users = await Promise.all(submitters.map(({ guid }) => this.getUserByGuid(guid)));
+
+    if (users.some((user) => user && isSystemUserInactive(user))) {
+      throw new ApiValidationError('Submitter account is inactive');
+    }
+  }
+
+  /**
+   * Get the system users named as submitters, adding each who does not exist yet. A person named more than once,
+   * in any letter case of their identity GUID, is resolved once.
+   *
+   * @param {SubmissionUploadSubmitter[]} submitters - The identity claims of the people to resolve.
+   * @returns {Promise<number[]>} The system user id of each distinct submitter, in the order first named.
+   * @throws {HTTP401} When a named user exists and is inactive.
+   * @memberof UserService
+   */
+  async ensureSystemUsers(submitters: SubmissionUploadSubmitter[]): Promise<number[]> {
+    const resolvedGuids = new Set<string>();
+    const uniqueSubmitters = submitters.filter(({ guid }) => {
+      const normalizedGuid = guid.toLowerCase();
+      if (resolvedGuids.has(normalizedGuid)) {
+        return false;
+      }
+      resolvedGuids.add(normalizedGuid);
+      return true;
+    });
+
+    // Finish all work on the shared connection before the caller can roll back or release it.
+    const results = await Promise.allSettled(
+      uniqueSubmitters.map(async ({ guid, identifier, identitySource }) => {
+        const submitter = await this.ensureSystemUser(guid, identifier, identitySource);
+        return submitter.system_user_id;
+      })
+    );
+
+    return results.map((result) => {
+      if (result.status === 'rejected') {
+        throw result.reason;
+      }
+      return result.value;
+    });
   }
 
   /**

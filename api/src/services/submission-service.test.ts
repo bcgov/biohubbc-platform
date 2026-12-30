@@ -3,10 +3,11 @@ import { describe } from 'mocha';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import { getMockDBConnection } from '../__mocks__/db';
-import { ApiNotFoundError } from '../errors/api-error';
+import { ApiConflictError, ApiNotFoundError } from '../errors/api-error';
 import { HTTP400 } from '../errors/http-error';
 import { Blueprint } from '../models/blueprint';
 import { PolicyEffect } from '../models/policy-statement';
+import { SeriesWithPath } from '../models/series';
 import { SubmissionSummary } from '../models/submission';
 import { BlueprintRepository } from '../repositories/blueprint-repository';
 import { SECURITY_APPLIED_STATUS } from '../repositories/security-repository';
@@ -24,6 +25,7 @@ import { PolicyService } from './access-policy/policy-service';
 import { TeamPolicyService } from './access-policy/team-policy-service';
 import { TeamService } from './access-policy/team-service';
 import { BlueprintService } from './blueprint-service';
+import { SeriesService } from './series-service';
 import { SubmissionFeatureService } from './submission-feature-service';
 import { SubmissionService } from './submission-service';
 
@@ -231,6 +233,113 @@ describe('SubmissionService', () => {
         expect(error).to.be.instanceOf(HTTP400);
       }
       expect(update).not.to.have.been.called;
+    });
+  });
+
+  describe('updateSubmissionSeries', () => {
+    const series: SeriesWithPath = {
+      series_id: 9,
+      parent_series_id: null,
+      contributor_id: 3,
+      contributor_name: 'SIMS',
+      name: 'Moose',
+      description: null,
+      depth: 1,
+      can_have_subseries: true,
+      path: [{ series_id: 9, name: 'Moose' }]
+    };
+    let submissionService: SubmissionService;
+    let find: sinon.SinonStub;
+    let owned: sinon.SinonStub;
+    let update: sinon.SinonStub;
+
+    beforeEach(() => {
+      submissionService = new SubmissionService(getMockDBConnection());
+      find = sinon
+        .stub(SubmissionRepository.prototype, 'findSubmissionSeriesAssignment')
+        .resolves({ submission_id: 7, contributor_id: 3, series_id: null });
+      owned = sinon.stub(SeriesService.prototype, 'getSeriesOwnedByContributor').resolves(series);
+      update = sinon.stub(SubmissionRepository.prototype, 'updateSubmissionSeries').resolves();
+    });
+
+    it('answers not found for a missing or ended submission before reading any series', async () => {
+      find.resolves(undefined);
+
+      try {
+        await submissionService.updateSubmissionSeries(7, 9);
+        expect.fail('Expected ApiNotFoundError');
+      } catch (error) {
+        expect(error).to.be.instanceOf(ApiNotFoundError);
+        expect((error as ApiNotFoundError).message).to.equal('Submission not found');
+      }
+
+      expect(find).to.have.been.calledOnceWithExactly(7);
+      expect(owned).to.have.callCount(0);
+      expect(update).to.have.callCount(0);
+    });
+
+    it("checks the series against the submission's contributor, then files the submission", async () => {
+      await submissionService.updateSubmissionSeries(7, 9);
+
+      expect(owned).to.have.been.calledOnceWithExactly(9, 3);
+      expect(update).to.have.been.calledOnceWithExactly(7, 9);
+      sinon.assert.callOrder(find, owned, update);
+    });
+
+    it('moves a submission that is in another series', async () => {
+      find.resolves({ submission_id: 7, contributor_id: 3, series_id: 4 });
+
+      await submissionService.updateSubmissionSeries(7, 9);
+
+      expect(update).to.have.been.calledOnceWithExactly(7, 9);
+    });
+
+    for (const { name, failure } of [
+      { name: 'a missing series', failure: new ApiNotFoundError('Series not found') },
+      {
+        name: 'a series of another contributor',
+        failure: new ApiConflictError('Series belongs to another contributor')
+      }
+    ]) {
+      it(`passes ${name} through without writing`, async () => {
+        owned.rejects(failure);
+
+        try {
+          await submissionService.updateSubmissionSeries(7, 9);
+          expect.fail('Expected the series check to reject');
+        } catch (error) {
+          expect(error).to.equal(failure);
+        }
+
+        expect(update).to.have.callCount(0);
+      });
+    }
+
+    it('removes a submission from its series without reading any series', async () => {
+      find.resolves({ submission_id: 7, contributor_id: 3, series_id: 9 });
+
+      await submissionService.updateSubmissionSeries(7, null);
+
+      expect(owned).to.have.callCount(0);
+      expect(update).to.have.callCount(1);
+      expect(update.firstCall.args).to.deep.equal([7, null]);
+    });
+
+    it('writes nothing when the submission is already in the series', async () => {
+      find.resolves({ submission_id: 7, contributor_id: 3, series_id: 9 });
+
+      await submissionService.updateSubmissionSeries(7, 9);
+
+      expect(owned).to.have.been.calledOnceWithExactly(9, 3);
+      expect(update).to.have.callCount(0);
+    });
+
+    it('writes nothing when the submission is already in no series', async () => {
+      await submissionService.updateSubmissionSeries(7, null);
+
+      expect(find).to.have.been.calledOnceWithExactly(7);
+      expect(owned).to.have.callCount(0);
+      expect(update).to.have.callCount(0);
     });
   });
 

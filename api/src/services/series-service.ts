@@ -2,11 +2,24 @@ import { v4 } from 'uuid';
 import { MAX_SERIES_DEPTH } from '../constants/series';
 import { IDBConnection } from '../database/db';
 import { ApiConflictError, ApiNotFoundError, ApiValidationError } from '../errors/api-error';
-import { CreateSeries, SeriesRecord, SeriesWithPath } from '../models/series';
+import {
+  CreateSeries,
+  SeriesListFilters,
+  SeriesRecord,
+  SeriesWithCounts,
+  SeriesWithPath,
+  SubmissionWithSeriesPath,
+  SubmissionWithUploadCount
+} from '../models/series';
+import { SubmissionUploadSubmitter } from '../models/submission-upload';
+import { ContributorRepository } from '../repositories/contributor-repository';
 import { SeriesRepository } from '../repositories/series-repository';
+import { makePaginationResponse } from '../utils/pagination';
 import { getUnique } from '../utils/unique';
+import { ApiPaginationOptions, ApiPaginationResults } from '../zod-schema/pagination';
 import { TeamService } from './access-policy/team-service';
 import { DBService } from './db-service';
+import { UserService } from './user-service';
 
 /**
  * Service for series: named groups of submissions that nest up to {@link MAX_SERIES_DEPTH} levels deep.
@@ -18,6 +31,8 @@ import { DBService } from './db-service';
 export class SeriesService extends DBService {
   seriesRepository: SeriesRepository;
   teamService: TeamService;
+  userService: UserService;
+  contributorRepository: ContributorRepository;
 
   /**
    * Creates a SeriesService instance.
@@ -29,6 +44,8 @@ export class SeriesService extends DBService {
     super(connection);
     this.seriesRepository = new SeriesRepository(connection);
     this.teamService = new TeamService(connection);
+    this.userService = new UserService(connection);
+    this.contributorRepository = new ContributorRepository(connection);
   }
 
   /**
@@ -130,6 +147,147 @@ export class SeriesService extends DBService {
 
     if (!series) {
       throw new ApiNotFoundError('Series not found');
+    }
+
+    return series;
+  }
+
+  /**
+   * Create a series for a contributor and return it with its path. The caller and the named submitters become the
+   * members of the series' team. The transaction must be rolled back when this rejects.
+   *
+   * @param {CreateSeries} series - The contributor, the parent (null for a root series), the name and the description.
+   * @param {SubmissionUploadSubmitter[]} submitters - People added to the series' team with the caller.
+   * @return {Promise<SeriesWithPath>} The created series.
+   * @throws {ApiValidationError} If no active contributor has the id, a submitter's account is inactive, or the series
+   * breaks a rule of `insertSeries`.
+   * @throws {ApiConflictError} If the parent belongs to another contributor or the name is taken.
+   * @memberof SeriesService
+   */
+  async createSeries(series: CreateSeries, submitters: SubmissionUploadSubmitter[]): Promise<SeriesWithPath> {
+    const contributor = await this.contributorRepository.findContributorById(series.contributor_id);
+
+    if (!contributor) {
+      throw new ApiValidationError('Contributor not found');
+    }
+
+    await this.userService.validateSubmittersActive(submitters);
+
+    const submitterIds = await this.userService.ensureSystemUsers(submitters);
+    const record = await this.insertSeries(series, [this.connection.systemUserId(), ...submitterIds]);
+
+    return this.getSeries(record.series_id);
+  }
+
+  /**
+   * Get one page of the active root series of every contributor, with the total matching the filters.
+   *
+   * @param {{ keyword?: string }} filters - Optional keyword matched against the series name, ignoring surrounding
+   * whitespace. A blank keyword matches every series.
+   * @param {ApiPaginationOptions} pagination - Page, page size and sort.
+   * @return {Promise<{ series: SeriesWithCounts[]; pagination: ApiPaginationResults }>} The page and its totals.
+   * @memberof SeriesService
+   */
+  async getSeriesList(
+    filters: { keyword?: string },
+    pagination: ApiPaginationOptions
+  ): Promise<{ series: SeriesWithCounts[]; pagination: ApiPaginationResults }> {
+    const listFilters: SeriesListFilters = { parentSeriesId: null, keyword: filters.keyword?.trim() || undefined };
+
+    const [series, total] = await Promise.all([
+      this.seriesRepository.getSeriesList(listFilters, pagination),
+      this.seriesRepository.getSeriesCount(listFilters)
+    ]);
+
+    return { series, pagination: makePaginationResponse(total, pagination) };
+  }
+
+  /**
+   * Get one page of the active direct subseries of a series, with the total matching the filters.
+   *
+   * @param {number} seriesId - The series whose subseries are listed.
+   * @param {{ keyword?: string }} filters - Optional keyword matched against the series name, ignoring surrounding
+   * whitespace. A blank keyword matches every series.
+   * @param {ApiPaginationOptions} pagination - Page, page size and sort.
+   * @return {Promise<{ series: SeriesWithCounts[]; pagination: ApiPaginationResults }>} The page and its totals.
+   * @throws {ApiNotFoundError} If the series does not exist or has ended.
+   * @memberof SeriesService
+   */
+  async getSubseriesList(
+    seriesId: number,
+    filters: { keyword?: string },
+    pagination: ApiPaginationOptions
+  ): Promise<{ series: SeriesWithCounts[]; pagination: ApiPaginationResults }> {
+    await this.getSeries(seriesId);
+
+    const listFilters: SeriesListFilters = {
+      parentSeriesId: seriesId,
+      keyword: filters.keyword?.trim() || undefined
+    };
+
+    const [series, total] = await Promise.all([
+      this.seriesRepository.getSeriesList(listFilters, pagination),
+      this.seriesRepository.getSeriesCount(listFilters)
+    ]);
+
+    return { series, pagination: makePaginationResponse(total, pagination) };
+  }
+
+  /**
+   * Get one page of the active submissions filed directly in a series, with their total.
+   *
+   * @param {number} seriesId - The series whose submissions are listed.
+   * @param {ApiPaginationOptions} pagination - Page, page size and sort.
+   * @return {Promise<{ submissions: SubmissionWithUploadCount[]; pagination: ApiPaginationResults }>} The page and
+   * its totals.
+   * @throws {ApiNotFoundError} If the series does not exist or has ended.
+   * @memberof SeriesService
+   */
+  async getSeriesSubmissionList(
+    seriesId: number,
+    pagination: ApiPaginationOptions
+  ): Promise<{ submissions: SubmissionWithUploadCount[]; pagination: ApiPaginationResults }> {
+    await this.getSeries(seriesId);
+
+    const [submissions, total] = await Promise.all([
+      this.seriesRepository.getSeriesSubmissionList(seriesId, pagination),
+      this.seriesRepository.getSeriesSubmissionCount(seriesId)
+    ]);
+
+    return { submissions, pagination: makePaginationResponse(total, pagination) };
+  }
+
+  /**
+   * Get the submissions that can be added to a series: active submissions of its contributor that are not already
+   * in it and whose id and name, written `<id> <name>`, contain the keyword.
+   *
+   * @param {number} seriesId - The series submissions would be added to.
+   * @param {string} keyword - Text the submission's id and name must contain; surrounding whitespace is ignored.
+   * @return {Promise<SubmissionWithSeriesPath[]>} The matching submissions, each with its current series path.
+   * @throws {ApiNotFoundError} If the series does not exist or has ended.
+   * @memberof SeriesService
+   */
+  async getAssignableSubmissions(seriesId: number, keyword: string): Promise<SubmissionWithSeriesPath[]> {
+    await this.getSeries(seriesId);
+
+    return this.seriesRepository.getAssignableSubmissions(seriesId, keyword.trim());
+  }
+
+  /**
+   * Get an active series that belongs to the given contributor.
+   *
+   * @param {number} seriesId - The series to get.
+   * @param {number} contributorId - The contributor the series must belong to.
+   * @return {Promise<SeriesWithPath>} The series.
+   * @throws {ApiNotFoundError} If the series does not exist or has ended.
+   * @throws {ApiConflictError} If the series belongs to another contributor.
+   * @memberof SeriesService
+   */
+  async getSeriesOwnedByContributor(seriesId: number, contributorId: number): Promise<SeriesWithPath> {
+    const series = await this.getSeries(seriesId);
+
+    if (series.contributor_id !== contributorId) {
+      throw new ApiConflictError('Series belongs to another contributor');
     }
 
     return series;

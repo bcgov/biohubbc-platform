@@ -3,6 +3,7 @@ import { expect } from 'chai';
 import { RequestHandler } from 'express';
 import sinon from 'sinon';
 import { getMockDBConnection, getRequestHandlerMocks } from '../../../__mocks__/db';
+import { getOperationHandler } from '../../../__mocks__/operation';
 import { dbDependencies } from '../../../database/db';
 import { ApiConflictError, ApiExecuteSQLError } from '../../../errors/api-error';
 import { ContributorInputSchema } from '../../../openapi/schemas/contributor-administration';
@@ -23,7 +24,6 @@ import { GET as codesetGet } from './{contributorId}/codesets/{contributorCodese
 import { GET as contributorGet, DELETE, deleteAdministrativeContributor, PUT } from './{contributorId}/index';
 
 const operations = [
-  GET,
   POST,
   contributorGet,
   PUT,
@@ -58,6 +58,28 @@ describe('Contributor administrative endpoints', () => {
       expect(mockNext.called).is.false;
     });
   }
+
+  it('lets system and data administrators list contributors', async () => {
+    const { mockReq, mockRes, mockNext } = getRequestHandlerMocks();
+    sinon.stub(authorizationDependencies, 'authorizeRequest').resolves(true);
+    await getOperationHandler(GET, 0)(mockReq, mockRes, mockNext);
+    expect(mockReq.authorization_scheme).eql({
+      and: [{ validSystemRoles: ['System Administrator', 'Data Administrator'], discriminator: 'SystemRole' }]
+    });
+    expect(mockNext.calledOnce).is.true;
+  });
+
+  it('answers 403 to a caller who is neither when listing contributors', async () => {
+    const { mockReq, mockRes, mockNext } = getRequestHandlerMocks();
+    sinon.stub(authorizationDependencies, 'authorizeRequest').resolves(false);
+    try {
+      await getOperationHandler(GET, 0)(mockReq, mockRes, mockNext);
+      expect.fail();
+    } catch (error) {
+      expect((error as { status: number }).status).equals(403);
+    }
+    expect(mockNext.called).is.false;
+  });
 
   it('returns a paginated list through one service entrypoint and commits', async () => {
     const connection = getMockDBConnection();

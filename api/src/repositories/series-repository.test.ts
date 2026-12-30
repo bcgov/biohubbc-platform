@@ -2,8 +2,15 @@ import chai, { expect } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import { getMockDBConnection, mockQueryResult } from '../__mocks__/db';
-import { MAX_SERIES_DEPTH } from '../constants/series';
-import { SeriesRecord, SeriesWithPath } from '../models/series';
+import { MAX_ASSIGNABLE_SUBMISSION_RESULTS, MAX_SERIES_DEPTH } from '../constants/series';
+import { CountResult } from '../models/count';
+import {
+  SeriesRecord,
+  SeriesWithCounts,
+  SeriesWithPath,
+  SubmissionWithSeriesPath,
+  SubmissionWithUploadCount
+} from '../models/series';
 import { SeriesRepository } from './series-repository';
 import { buildSeriesPathSubquery } from './sql-fragments';
 
@@ -12,6 +19,17 @@ chai.use(sinonChai);
 const SERIES_RECORD_COLUMNS =
   'series_id, parent_series_id, contributor_id, team_id, name, description, record_end_date, create_date, ' +
   'create_user, update_date, update_user, revision_count';
+
+const SERIES_LIST_SELECT =
+  'select "s"."series_id", "s"."name", "s"."description", "s"."contributor_id", "c"."client_id" as "contributor_name", ' +
+  '(SELECT count(*)::integer FROM series child WHERE child.parent_series_id = s.series_id AND child.record_end_date IS NULL) AS subseries_count, ' +
+  '(SELECT count(*)::integer FROM submission sub WHERE sub.series_id = s.series_id AND sub.record_end_date IS NULL) AS submission_count ' +
+  'from "series" as "s" inner join "contributor" as "c" on "c"."contributor_id" = "s"."contributor_id"';
+
+const SERIES_SUBMISSION_LIST_SELECT =
+  'select "sub"."submission_id", "sub"."name", "sub"."submitted_timestamp", ' +
+  '(SELECT count(*)::integer FROM submission_upload su WHERE su.submission_id = sub.submission_id AND su.record_end_date IS NULL) AS upload_count ' +
+  'from "submission" as "sub" where "sub"."series_id" = ? and "sub"."record_end_date" is null';
 
 const mockRecord: SeriesRecord = {
   series_id: 10,
@@ -147,6 +165,169 @@ describe('SeriesRepository', () => {
 
       expect(result).to.be.undefined;
       expect(sqlStub.firstCall.args[0].values).to.eql([1, 10, '2025']);
+    });
+  });
+
+  describe('getSeriesList', () => {
+    it('lists the active root series by name with their direct counts', async () => {
+      const rows: SeriesWithCounts[] = [
+        {
+          series_id: 10,
+          name: 'Moose',
+          description: null,
+          contributor_id: 1,
+          contributor_name: 'SIMS',
+          subseries_count: 2,
+          submission_count: 3
+        }
+      ];
+      const execute = sinon.stub().resolves(mockQueryResult(rows));
+      const repository = new SeriesRepository(getMockDBConnection({ knex: execute }));
+
+      const result = await repository.getSeriesList({ parentSeriesId: null }, { page: 1, limit: 25 });
+
+      expect(result).to.equal(rows);
+      const query = execute.firstCall.args[0].toSQL();
+      expect(query.sql).to.equal(
+        `${SERIES_LIST_SELECT} where "s"."record_end_date" is null and "s"."parent_series_id" is null ` +
+          'order by "name" asc, "s"."series_id" asc limit ?'
+      );
+      expect(query.bindings).to.deep.equal([25]);
+      expect(execute.firstCall.args[1]).to.equal(SeriesWithCounts);
+    });
+
+    it('lists the active subseries of a series matching the keyword, sorted and paged as requested', async () => {
+      const execute = sinon.stub().resolves(mockQueryResult([]));
+      const repository = new SeriesRepository(getMockDBConnection({ knex: execute }));
+
+      await repository.getSeriesList(
+        { parentSeriesId: 7, keyword: 'moose' },
+        { page: 3, limit: 10, sort: 'submission_count', order: 'desc' }
+      );
+
+      const query = execute.firstCall.args[0].toSQL();
+      expect(query.sql).to.equal(
+        `${SERIES_LIST_SELECT} where "s"."record_end_date" is null and "s"."parent_series_id" = ? ` +
+          'and "s"."name" ilike ? order by "submission_count" desc, "s"."series_id" asc limit ? offset ?'
+      );
+      expect(query.bindings).to.deep.equal([7, '%moose%', 10, 20]);
+    });
+  });
+
+  describe('getSeriesCount', () => {
+    it('counts the active root series matching the keyword', async () => {
+      const execute = sinon.stub().resolves(mockQueryResult([{ count: 21 }]));
+      const repository = new SeriesRepository(getMockDBConnection({ knex: execute }));
+
+      const result = await repository.getSeriesCount({ parentSeriesId: null, keyword: 'moose' });
+
+      expect(result).to.equal(21);
+      const query = execute.firstCall.args[0].toSQL();
+      expect(query.sql).to.equal(
+        'select count(*)::integer as count from "series" as "s" where "s"."record_end_date" is null ' +
+          'and "s"."parent_series_id" is null and "s"."name" ilike ?'
+      );
+      expect(query.bindings).to.deep.equal(['%moose%']);
+      expect(execute.firstCall.args[1]).to.equal(CountResult);
+    });
+
+    it('counts the active subseries of a series', async () => {
+      const execute = sinon.stub().resolves(mockQueryResult([{ count: 2 }]));
+      const repository = new SeriesRepository(getMockDBConnection({ knex: execute }));
+
+      const result = await repository.getSeriesCount({ parentSeriesId: 7 });
+
+      expect(result).to.equal(2);
+      const query = execute.firstCall.args[0].toSQL();
+      expect(query.sql).to.equal(
+        'select count(*)::integer as count from "series" as "s" where "s"."record_end_date" is null ' +
+          'and "s"."parent_series_id" = ?'
+      );
+      expect(query.bindings).to.deep.equal([7]);
+    });
+  });
+
+  describe('getSeriesSubmissionList', () => {
+    it('lists the active submissions of the series newest first with their active upload counts', async () => {
+      const rows: SubmissionWithUploadCount[] = [
+        {
+          submission_id: 12,
+          name: 'Moose survey',
+          submitted_timestamp: '2026-10-01T00:00:00.000Z',
+          upload_count: 2
+        }
+      ];
+      const execute = sinon.stub().resolves(mockQueryResult(rows));
+      const repository = new SeriesRepository(getMockDBConnection({ knex: execute }));
+
+      const result = await repository.getSeriesSubmissionList(7, { page: 1, limit: 25 });
+
+      expect(result).to.equal(rows);
+      const query = execute.firstCall.args[0].toSQL();
+      expect(query.sql).to.equal(
+        `${SERIES_SUBMISSION_LIST_SELECT} order by "submitted_timestamp" desc, "sub"."submission_id" desc limit ?`
+      );
+      expect(query.bindings).to.deep.equal([7, 25]);
+      expect(execute.firstCall.args[1]).to.equal(SubmissionWithUploadCount);
+    });
+
+    it('sorts and pages as requested', async () => {
+      const execute = sinon.stub().resolves(mockQueryResult([]));
+      const repository = new SeriesRepository(getMockDBConnection({ knex: execute }));
+
+      await repository.getSeriesSubmissionList(7, { page: 2, limit: 10, sort: 'upload_count', order: 'asc' });
+
+      const query = execute.firstCall.args[0].toSQL();
+      expect(query.sql).to.equal(
+        `${SERIES_SUBMISSION_LIST_SELECT} order by "upload_count" asc, "sub"."submission_id" desc limit ? offset ?`
+      );
+      expect(query.bindings).to.deep.equal([7, 10, 10]);
+    });
+  });
+
+  describe('getSeriesSubmissionCount', () => {
+    it('counts the active submissions of the series', async () => {
+      const execute = sinon.stub().resolves(mockQueryResult([{ count: 11 }]));
+      const repository = new SeriesRepository(getMockDBConnection({ knex: execute }));
+
+      const result = await repository.getSeriesSubmissionCount(7);
+
+      expect(result).to.equal(11);
+      const query = execute.firstCall.args[0].toSQL();
+      expect(query.sql).to.equal(
+        'select count(*)::integer as count from "submission" as "sub" where "sub"."series_id" = ? ' +
+          'and "sub"."record_end_date" is null'
+      );
+      expect(query.bindings).to.deep.equal([7]);
+      expect(execute.firstCall.args[1]).to.equal(CountResult);
+    });
+  });
+
+  describe('getAssignableSubmissions', () => {
+    it("searches the active submissions of the series' contributor that are not in the series", async () => {
+      const rows: SubmissionWithSeriesPath[] = [
+        { submission_id: 12, name: 'Moose survey', series_id: 10, series_path: [{ series_id: 10, name: 'Moose' }] }
+      ];
+      const sqlStub = sinon.stub().resolves(mockQueryResult(rows));
+      const repository = new SeriesRepository(getMockDBConnection({ sql: sqlStub }));
+
+      const result = await repository.getAssignableSubmissions(9, 'moose');
+
+      expect(result).to.equal(rows);
+      const statement = sqlStub.firstCall.args[0];
+      expect(toSingleLine(statement.text)).to.equal(
+        'SELECT sub.submission_id, sub.name, sub.series_id, sp.path AS series_path ' +
+          'FROM series target ' +
+          'JOIN submission sub ON sub.contributor_id = target.contributor_id ' +
+          `JOIN LATERAL ${toSingleLine(buildSeriesPathSubquery('sub.series_id'))} sp ON true ` +
+          'WHERE target.series_id = $1 AND target.record_end_date IS NULL AND sub.record_end_date IS NULL ' +
+          'AND sub.series_id IS DISTINCT FROM target.series_id ' +
+          "AND (sub.submission_id::text || ' ' || sub.name) ILIKE '%' || $2 || '%' " +
+          'ORDER BY (sub.submission_id::text = $3) DESC, lower(sub.name), sub.submission_id ' +
+          'LIMIT $4;'
+      );
+      expect(statement.values).to.deep.equal([9, 'moose', 'moose', MAX_ASSIGNABLE_SUBMISSION_RESULTS]);
+      expect(sqlStub.firstCall.args[1]).to.equal(SubmissionWithSeriesPath);
     });
   });
 });

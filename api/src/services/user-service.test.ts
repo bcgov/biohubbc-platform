@@ -2,11 +2,13 @@ import chai, { expect } from 'chai';
 import { describe } from 'mocha';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
+import { captureRejection } from '../__integration__/helpers/test-rejection-helpers';
 import { getMockDBConnection } from '../__mocks__/db';
 import { SYSTEM_IDENTITY_SOURCE } from '../constants/database';
 import { SYSTEM_ROLE } from '../constants/roles';
-import { ApiError } from '../errors/api-error';
-import { HTTP401 } from '../errors/http-error';
+import { ApiError, ApiValidationError } from '../errors/api-error';
+import { ensureHTTPError, HTTP401 } from '../errors/http-error';
+import { SubmissionUploadSubmitter } from '../models/submission-upload';
 import { SystemRoles, SystemUser, SystemUserExtended } from '../models/system-user';
 import { UserRepository } from '../repositories/user-repository';
 import { IUserProfile, UserService } from './user-service';
@@ -352,6 +354,107 @@ describe('UserService', () => {
       expect(getUserByGuidStub).to.have.been.calledOnce;
       expect(addSystemUserStub).not.to.have.been.called;
       expect(getUserByIdStub).not.to.have.been.called;
+    });
+  });
+
+  describe('validateSubmittersActive', () => {
+    const submitters: SubmissionUploadSubmitter[] = [
+      { guid: 'ABC', identifier: 'first', identitySource: 'IDIR' },
+      { guid: 'DEF', identifier: 'second', identitySource: 'IDIR' }
+    ];
+
+    afterEach(() => {
+      sinon.restore();
+    });
+
+    it('accepts submitters who are active or do not exist yet', async () => {
+      const find = sinon.stub(UserService.prototype, 'getUserByGuid');
+      find.withArgs('ABC').resolves({ system_user_id: 12, record_end_date: null } as SystemUserExtended);
+      find.withArgs('DEF').resolves(null);
+
+      await new UserService(getMockDBConnection()).validateSubmittersActive(submitters);
+
+      expect(find.args).to.deep.equal([['ABC'], ['DEF']]);
+    });
+
+    it('rejects an inactive submitter as a fault in the request', async () => {
+      const find = sinon.stub(UserService.prototype, 'getUserByGuid');
+      find.withArgs('ABC').resolves({ system_user_id: 12, record_end_date: null } as SystemUserExtended);
+      find.withArgs('DEF').resolves({ system_user_id: 13, record_end_date: '2020-01-01' } as SystemUserExtended);
+
+      const error = await captureRejection(new UserService(getMockDBConnection()).validateSubmittersActive(submitters));
+
+      expect(error).to.be.instanceOf(ApiValidationError);
+      expect((error as ApiValidationError).message).to.equal('Submitter account is inactive');
+      expect(ensureHTTPError(error).status).to.equal(400);
+    });
+  });
+
+  describe('ensureSystemUsers', () => {
+    afterEach(() => {
+      sinon.restore();
+    });
+
+    it('resolves each identity GUID once, whatever its letter case, and returns the user ids in the order first named', async () => {
+      const ensure = sinon.stub(UserService.prototype, 'ensureSystemUser');
+      ensure.withArgs('ABC', 'first', 'IDIR').resolves({ system_user_id: 12 } as SystemUserExtended);
+      ensure.withArgs('def', 'second', 'BCEIDBUSINESS').resolves({ system_user_id: 13 } as SystemUserExtended);
+      const userService = new UserService(getMockDBConnection());
+
+      const result = await userService.ensureSystemUsers([
+        { guid: 'ABC', identifier: 'first', identitySource: 'IDIR' },
+        { guid: 'abc', identifier: 'first', identitySource: 'IDIR' },
+        { guid: 'def', identifier: 'second', identitySource: 'BCEIDBUSINESS' }
+      ]);
+
+      expect(result).to.deep.equal([12, 13]);
+      expect(ensure.args).to.deep.equal([
+        ['ABC', 'first', 'IDIR'],
+        ['def', 'second', 'BCEIDBUSINESS']
+      ]);
+    });
+
+    it('waits for every submitter before rejecting with the first failure', async () => {
+      const failure = new HTTP401('User account is inactive');
+      let finishPending!: (value: SystemUserExtended) => void;
+      const pending = new Promise<SystemUserExtended>((resolve) => {
+        finishPending = resolve;
+      });
+      const ensure = sinon.stub(UserService.prototype, 'ensureSystemUser');
+      ensure.onFirstCall().rejects(failure);
+      ensure.onSecondCall().returns(pending);
+      const userService = new UserService(getMockDBConnection());
+      let settled = false;
+      const operation = (async () => {
+        try {
+          await userService.ensureSystemUsers([
+            { guid: 'first', identifier: 'first', identitySource: 'IDIR' },
+            { guid: 'second', identifier: 'second', identitySource: 'IDIR' }
+          ]);
+          return undefined;
+        } catch (error_) {
+          return error_;
+        } finally {
+          settled = true;
+        }
+      })();
+
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const settledBeforePendingFinished = settled;
+      finishPending({ system_user_id: 12 } as SystemUserExtended);
+      const error = await operation;
+
+      expect(settledBeforePendingFinished).to.be.false;
+      expect(error).to.equal(failure);
+    });
+
+    it('returns an empty list when no submitters are named', async () => {
+      const ensure = sinon.stub(UserService.prototype, 'ensureSystemUser');
+
+      const result = await new UserService(getMockDBConnection()).ensureSystemUsers([]);
+
+      expect(result).to.deep.equal([]);
+      expect(ensure).to.have.callCount(0);
     });
   });
 

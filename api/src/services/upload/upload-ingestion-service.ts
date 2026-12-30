@@ -8,8 +8,7 @@ import {
   CreateExistingSubmissionArchiveUploadInput,
   CreateSubmissionArchiveUploadInput,
   StartSubmissionArchiveUploadInput,
-  SubmissionArchiveFormat,
-  SubmissionUploadSubmitter
+  SubmissionArchiveFormat
 } from '../../models/submission-upload';
 import { UploadStatusEnum } from '../../models/upload';
 import { publishMalwareScanJob } from '../../queue/publisher';
@@ -55,7 +54,7 @@ export class UploadIngestionService extends DBService {
    */
   async createSubmissionArchiveUpload(input: CreateSubmissionArchiveUploadInput): Promise<PresignedUploadUrlResponse> {
     const systemUserId = this.connection.systemUserId();
-    const submitterSystemUserIds = await this.resolveSubmissionUploadSubmitters(input.submitters ?? []);
+    const submitterSystemUserIds = await this.userService.ensureSystemUsers(input.submitters ?? []);
     // The Blueprint of a new submission's first upload becomes the default for its later uploads.
     const defaultBlueprintId = await this.submissionUploadService.resolveBlueprintIdForNewSubmission(input.blueprintId);
     const submission: ICreateSubmission = {
@@ -74,39 +73,6 @@ export class UploadIngestionService extends DBService {
       input.blueprintId,
       input.archiveFormat
     );
-  }
-
-  /**
-   * Resolve the additional team members of a new submission or upload once per identity GUID.
-   * @param {SubmissionUploadSubmitter[]} submitters - Requested additional submitters.
-   * @return {Promise<number[]>} System user identifiers of the submitters.
-   * @memberof UploadIngestionService
-   */
-  private async resolveSubmissionUploadSubmitters(submitters: SubmissionUploadSubmitter[]): Promise<number[]> {
-    const resolvedGuids = new Set<string>();
-    const uniqueSubmitters = submitters.filter(({ guid }) => {
-      const normalizedGuid = guid.toLowerCase();
-      if (resolvedGuids.has(normalizedGuid)) {
-        return false;
-      }
-      resolvedGuids.add(normalizedGuid);
-      return true;
-    });
-
-    // Finish all work on the shared connection before the caller can roll back or release it.
-    const results = await Promise.allSettled(
-      uniqueSubmitters.map(async ({ guid, identifier, identitySource }) => {
-        const submitter = await this.userService.ensureSystemUser(guid, identifier, identitySource);
-        return submitter.system_user_id;
-      })
-    );
-
-    return results.map((result) => {
-      if (result.status === 'rejected') {
-        throw result.reason;
-      }
-      return result.value;
-    });
   }
 
   /**
@@ -184,7 +150,7 @@ export class UploadIngestionService extends DBService {
     // access to the whole submission. If a submitter later joins the submission's team, that membership gives them
     // access to all of its uploads. Their upload team memberships still identify the uploads they were involved
     // with, and let them delete those uploads.
-    const submitterSystemUserIds = await this.resolveSubmissionUploadSubmitters(input.submitters ?? []);
+    const submitterSystemUserIds = await this.userService.ensureSystemUsers(input.submitters ?? []);
 
     return this._startArchiveUploadForSubmission({
       bytes,

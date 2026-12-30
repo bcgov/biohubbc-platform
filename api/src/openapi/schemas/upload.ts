@@ -21,11 +21,13 @@ export const SubmitterSchema: OpenAPIV3.SchemaObject = {
     guid: {
       type: 'string',
       minLength: 1,
+      maxLength: 200,
       description: "The submitting user's identity provider GUID."
     },
     identifier: {
       type: 'string',
       minLength: 1,
+      maxLength: 200,
       description: "The submitting user's username (e.g. IDIR or BCeID username)."
     },
     identitySource: {
