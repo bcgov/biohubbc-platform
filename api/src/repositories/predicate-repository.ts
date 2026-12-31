@@ -2,7 +2,7 @@ import type { Knex } from 'knex';
 import { getKnex } from '../database/db';
 import { ApiExecuteSQLError, ApiGeneralError, ApiNotFoundError } from '../errors/api-error';
 import type { InternalTypedPredicate } from '../models/expression-predicate';
-import { Predicate, PredicateResolveInput, ReadPredicateNodeRow, ResolvedPredicateAnchor } from '../models/predicate';
+import { CreatePredicatePayload, Predicate, PredicateResolveInput, ReadPredicateNodeRow } from '../models/predicate';
 import { BaseRepository } from './base-repository';
 
 /**
@@ -10,21 +10,24 @@ import { BaseRepository } from './base-repository';
  */
 export class PredicateRepository extends BaseRepository {
   /**
-   * Insert a predicate anchor by normalized predicate hash.
+   * Insert predicate anchors by normalized predicate hash.
    *
-   * Callers are expected to pre-read by hash and reuse existing anchors. Two concurrent writers can
-   * still both miss that pre-read; `ON CONFLICT DO NOTHING` against the active-hash unique index
-   * makes the loser wait for the winner's commit and then adopt its row (`inserted: false`), rather
-   * than aborting the loser's whole transaction with a unique violation.
+   * A hash that already has an active row is skipped and not returned. `ON CONFLICT DO NOTHING`
+   * against the active-hash unique index makes a writer that races another wait for its commit,
+   * rather than aborting the loser's whole transaction with a unique violation. Rows are inserted in
+   * hash order, so two writers with overlapping hashes wait in the same order instead of deadlocking.
    *
-   * @param {PredicateResolveInput} payload - Predicate attributes including normalized hash.
-   * @return {(Promise<ResolvedPredicateAnchor>)} Resolved predicate row with insert-state flag.
-   * @throws {ApiExecuteSQLError} If neither the insert nor the conflict re-read yields a row.
+   * @param {PredicateResolveInput[]} payloads - Predicate attributes including normalized hash.
+   * @return {Promise<Predicate[]>} Only the rows this call inserted.
    */
-  async insertPredicateAnchor(payload: PredicateResolveInput): Promise<ResolvedPredicateAnchor> {
+  async insertPredicateAnchors(payloads: PredicateResolveInput[]): Promise<Predicate[]> {
+    if (payloads.length === 0) {
+      return [];
+    }
+
     const knex = getKnex();
     const query = knex('predicate')
-      .insert(payload)
+      .insert(payloads.toSorted((a, b) => a.predicate_hash.localeCompare(b.predicate_hash)))
       .onConflict(knex.raw('(predicate_hash) WHERE record_end_date IS NULL'))
       .ignore()
       .returning([
@@ -32,59 +35,11 @@ export class PredicateRepository extends BaseRepository {
         'feature_property_id',
         'blueprint_feature_type_property_id',
         'feature_property_type_id',
-        'predicate_hash',
-        knex.raw('true AS inserted')
-      ]);
-
-    const response = await this.connection.knex(query, ResolvedPredicateAnchor);
-
-    if ((response.rowCount ?? 0) === 1) {
-      return response.rows[0];
-    }
-
-    // A concurrent identical write won the race; its committed row is the anchor to reuse.
-    const existing = await this.findPredicateByHash(payload.predicate_hash);
-
-    if (!existing) {
-      throw new ApiExecuteSQLError('Failed to insert predicate anchor', [
-        'PredicateRepository->insertPredicateAnchor',
-        'insert conflicted but no active row was found for the hash'
-      ]);
-    }
-
-    return { ...existing, inserted: false };
-  }
-
-  /**
-   * Find one active predicate anchor by normalized hash.
-   *
-   * @param {string} predicateHash - Normalized predicate hash.
-   * @return {(Promise<Predicate | null>)} Matching active predicate row, when present.
-   */
-  async findPredicateByHash(predicateHash: string): Promise<Predicate | null> {
-    const knex = getKnex();
-    const query = knex('predicate')
-      .select([
-        'predicate_id',
-        'feature_property_id',
-        'blueprint_feature_type_property_id',
-        'feature_property_type_id',
         'predicate_hash'
-      ])
-      .where('predicate_hash', predicateHash)
-      .whereNull('record_end_date');
+      ]);
 
     const response = await this.connection.knex(query, Predicate);
-    const rowCount = response.rowCount ?? 0;
-
-    if (rowCount > 1) {
-      throw new ApiExecuteSQLError('Unexpected row count', [
-        'PredicateRepository->findPredicateByHash',
-        `expected rowCount=0|1, actual rowCount=${rowCount}`
-      ]);
-    }
-
-    return response.rows[0] ?? null;
+    return response.rows;
   }
 
   /**
@@ -278,122 +233,112 @@ export class PredicateRepository extends BaseRepository {
   }
 
   /**
-   * Build an insert query for string predicate payload rows.
+   * Build a string predicate payload row.
    *
    * `Exists` operators intentionally persist `value = null` to keep payload-row
    * shape consistent with other typed payload tables.
    *
-   * @param {Knex} knex - Knex instance used to build queries.
    * @param {string} predicateId - Base predicate identifier.
    * @param {Extract<InternalTypedPredicate, { type: 'string' }>} predicate - Typed string payload.
-   * @return {Knex.QueryBuilder} Insert query.
+   * @return {Record<string, unknown>} Payload table row.
    */
-  private buildStringPredicateInsert(
-    knex: Knex,
+  private buildStringPredicateRow(
     predicateId: string,
     predicate: Extract<InternalTypedPredicate, { type: 'string' }>
-  ): Knex.QueryBuilder {
+  ): Record<string, unknown> {
     const stringValue = predicate.operator === 'Exists' ? null : predicate.value ?? null;
 
-    return knex('predicate_string').insert({
+    return {
       predicate_id: predicateId,
       operator: predicate.operator,
       value: stringValue
-    });
+    };
   }
 
   /**
-   * Build an insert query for paragraph predicate payload rows.
+   * Build a paragraph predicate payload row.
    *
    * `Exists` operators intentionally persist `value = null` to keep payload-row
    * shape consistent with other typed payload tables.
    *
-   * @param {Knex} knex - Knex instance used to build queries.
    * @param {string} predicateId - Base predicate identifier.
    * @param {Extract<InternalTypedPredicate, { type: 'paragraph' }>} predicate - Typed paragraph payload.
-   * @return {Knex.QueryBuilder} Insert query.
+   * @return {Record<string, unknown>} Payload table row.
    */
-  private buildParagraphPredicateInsert(
-    knex: Knex,
+  private buildParagraphPredicateRow(
     predicateId: string,
     predicate: Extract<InternalTypedPredicate, { type: 'paragraph' }>
-  ): Knex.QueryBuilder {
+  ): Record<string, unknown> {
     const paragraphValue = predicate.operator === 'Exists' ? null : predicate.value ?? null;
 
-    return knex('predicate_paragraph').insert({
+    return {
       predicate_id: predicateId,
       operator: predicate.operator,
       value: paragraphValue
-    });
+    };
   }
 
   /**
-   * Build an insert query for number predicate payload rows.
+   * Build a number predicate payload row.
    *
    * `Exists` operators intentionally persist `value = null`.
    *
-   * @param {Knex} knex - Knex instance used to build queries.
    * @param {string} predicateId - Base predicate identifier.
    * @param {Extract<InternalTypedPredicate, { type: 'number' }>} predicate - Typed number payload.
-   * @return {Knex.QueryBuilder} Insert query.
+   * @return {Record<string, unknown>} Payload table row.
    */
-  private buildNumberPredicateInsert(
-    knex: Knex,
+  private buildNumberPredicateRow(
     predicateId: string,
     predicate: Extract<InternalTypedPredicate, { type: 'number' }>
-  ): Knex.QueryBuilder {
+  ): Record<string, unknown> {
     const numberValue = predicate.operator === 'Exists' ? null : predicate.value ?? null;
 
-    return knex('predicate_number').insert({
+    return {
       predicate_id: predicateId,
       operator: predicate.operator,
       value: numberValue
-    });
+    };
   }
 
   /**
-   * Build an insert query for boolean predicate payload rows.
+   * Build a boolean predicate payload row.
    *
    * `Exists` operators intentionally persist `value = null`.
    *
-   * @param {Knex} knex - Knex instance used to build queries.
    * @param {string} predicateId - Base predicate identifier.
    * @param {Extract<InternalTypedPredicate, { type: 'boolean' }>} predicate - Typed boolean payload.
-   * @return {Knex.QueryBuilder} Insert query.
+   * @return {Record<string, unknown>} Payload table row.
    */
-  private buildBooleanPredicateInsert(
-    knex: Knex,
+  private buildBooleanPredicateRow(
     predicateId: string,
     predicate: Extract<InternalTypedPredicate, { type: 'boolean' }>
-  ): Knex.QueryBuilder {
+  ): Record<string, unknown> {
     const booleanValue = predicate.operator === 'Exists' ? null : predicate.value ?? null;
 
-    return knex('predicate_boolean').insert({
+    return {
       predicate_id: predicateId,
       operator: predicate.operator,
       value: booleanValue
-    });
+    };
   }
 
   /**
-   * Build an insert query for timestamp predicate payload rows.
+   * Build a timestamp predicate payload row.
    *
    * Timestamp payload stores date/time parts separately. For `Exists`, both
    * components are stored as `null`.
    *
-   * @param {Knex} knex - Knex instance used to build queries.
    * @param {string} predicateId - Base predicate identifier.
    * @param {Extract<InternalTypedPredicate, { type: 'timestamp' }>} predicate - Typed timestamp payload.
-   * @return {Knex.QueryBuilder} Insert query.
+   * @return {Record<string, unknown>} Payload table row.
    */
-  private buildTimestampPredicateInsert(
-    knex: Knex,
+  private buildTimestampPredicateRow(
     predicateId: string,
     predicate: Extract<InternalTypedPredicate, { type: 'timestamp' }>
-  ): Knex.QueryBuilder {
+  ): Record<string, unknown> {
     if (predicate.operator !== 'Exists' && predicate.value === undefined) {
       throw new ApiGeneralError('Timestamp predicate value is required', [
-        'PredicateRepository->buildTimestampPredicateInsert',
+        'PredicateRepository->buildTimestampPredicateRow',
         { predicate }
       ]);
     }
@@ -401,47 +346,45 @@ export class PredicateRepository extends BaseRepository {
     const dateValue = predicate.operator === 'Exists' ? null : predicate.value?.date_value ?? null;
     const timeValue = predicate.operator === 'Exists' ? null : predicate.value?.time_value ?? null;
 
-    return knex('predicate_timestamp').insert({
+    return {
       predicate_id: predicateId,
       operator: predicate.operator,
       date_value: dateValue,
       time_value: timeValue
-    });
+    };
   }
 
   /**
-   * Build an insert query for taxon predicate payload rows.
+   * Build a taxon predicate payload row.
    *
    * `Exists` operators intentionally persist `taxon_id = null`.
    *
-   * @param {Knex} knex - Knex instance used to build queries.
    * @param {string} predicateId - Base predicate identifier.
    * @param {Extract<InternalTypedPredicate, { type: 'taxon' }>} predicate - Typed taxon payload.
-   * @return {Knex.QueryBuilder} Insert query.
+   * @return {Record<string, unknown>} Payload table row.
    */
-  private buildTaxonPredicateInsert(
-    knex: Knex,
+  private buildTaxonPredicateRow(
     predicateId: string,
     predicate: Extract<InternalTypedPredicate, { type: 'taxon' }>
-  ): Knex.QueryBuilder {
+  ): Record<string, unknown> {
     if (predicate.operator !== 'Exists' && predicate.value === undefined) {
       throw new ApiGeneralError('Taxon predicate value is required', [
-        'PredicateRepository->buildTaxonPredicateInsert',
+        'PredicateRepository->buildTaxonPredicateRow',
         { predicate }
       ]);
     }
 
     const taxonId = predicate.operator === 'Exists' ? null : predicate.value;
 
-    return knex('predicate_taxon').insert({
+    return {
       predicate_id: predicateId,
       operator: predicate.operator,
       taxon_id: taxonId
-    });
+    };
   }
 
   /**
-   * Build an insert query for geometry predicate payload rows.
+   * Build a geometry predicate payload row.
    *
    * Geometry payload is persisted using `ST_GeomFromGeoJSON` for non-`Exists`
    * operators and `null` otherwise.
@@ -449,87 +392,108 @@ export class PredicateRepository extends BaseRepository {
    * @param {Knex} knex - Knex instance used to build queries.
    * @param {string} predicateId - Base predicate identifier.
    * @param {Extract<InternalTypedPredicate, { type: 'geometry' }>} predicate - Typed geometry payload.
-   * @return {Knex.QueryBuilder} Insert query.
+   * @return {Record<string, unknown>} Payload table row.
    */
-  private buildGeometryPredicateInsert(
+  private buildGeometryPredicateRow(
     knex: Knex,
     predicateId: string,
     predicate: Extract<InternalTypedPredicate, { type: 'geometry' }>
-  ): Knex.QueryBuilder {
+  ): Record<string, unknown> {
     const geometryValue = predicate.operator === 'Exists' ? null : predicate.value ?? null;
-    return knex('predicate_geometry').insert({
+    return {
       predicate_id: predicateId,
       operator: predicate.operator,
       value: geometryValue ? knex.raw('ST_GeomFromGeoJSON(?::json)', [JSON.stringify(geometryValue)]) : null
-    });
+    };
   }
 
   /**
-   * Build an insert query for code predicate payload rows.
+   * Build a code predicate payload row.
    *
    * `Exists` operators intentionally persist code id as `null`.
    *
-   * @param {Knex} knex - Knex instance used to build queries.
    * @param {string} predicateId - Base predicate identifier.
    * @param {Extract<InternalTypedPredicate, { type: 'code' }>} predicate - Typed code payload.
-   * @return {Knex.QueryBuilder} Insert query.
+   * @return {Record<string, unknown>} Payload table row.
    */
-  private buildCodePredicateInsert(
-    knex: Knex,
+  private buildCodePredicateRow(
     predicateId: string,
     predicate: Extract<InternalTypedPredicate, { type: 'code' }>
-  ): Knex.QueryBuilder {
+  ): Record<string, unknown> {
     const contributorCodesetCodeId = predicate.operator === 'Exists' ? null : predicate.value ?? null;
 
-    return knex('predicate_code').insert({
+    return {
       predicate_id: predicateId,
       operator: predicate.operator,
       contributor_codeset_code_id: contributorCodesetCodeId
-    });
+    };
   }
 
   /**
-   * Insert the typed payload row for a predicate subtype.
+   * Build the typed payload row for a predicate subtype.
    *
-   * Exactly one typed payload row should exist for each predicate anchor.
-   * Dispatches to subtype-specific insert builders and asserts a single-row
-   * insert response.
-   *
+   * @param {Knex} knex - Knex instance used to build queries.
    * @param {string} predicateId - Base predicate identifier.
    * @param {InternalTypedPredicate} predicate - Typed predicate payload.
-   * @return {Promise<void>}
-   * @throws {ApiExecuteSQLError} If insert does not affect exactly one row.
+   * @return {Record<string, unknown>} Payload table row.
    */
-  async writePredicatePayload(predicateId: string, predicate: InternalTypedPredicate): Promise<void> {
+  private buildPredicatePayloadRow(
+    knex: Knex,
+    predicateId: string,
+    predicate: InternalTypedPredicate
+  ): Record<string, unknown> {
+    switch (predicate.type) {
+      case 'string':
+        return this.buildStringPredicateRow(predicateId, predicate);
+      case 'paragraph':
+        return this.buildParagraphPredicateRow(predicateId, predicate);
+      case 'number':
+        return this.buildNumberPredicateRow(predicateId, predicate);
+      case 'boolean':
+        return this.buildBooleanPredicateRow(predicateId, predicate);
+      case 'timestamp':
+        return this.buildTimestampPredicateRow(predicateId, predicate);
+      case 'taxon':
+        return this.buildTaxonPredicateRow(predicateId, predicate);
+      case 'geometry':
+        return this.buildGeometryPredicateRow(knex, predicateId, predicate);
+      case 'code':
+        return this.buildCodePredicateRow(predicateId, predicate);
+    }
+  }
+
+  /**
+   * Insert the typed payload rows for predicates of one type.
+   *
+   * Exactly one typed payload row should exist for each predicate anchor. Every
+   * row is built, and so checked, before the insert.
+   *
+   * @param {InternalTypedPredicate['type']} predicateType - Type of every predicate given.
+   * @param {CreatePredicatePayload[]} payloads - Base predicate identifiers with their typed payloads.
+   * @return {Promise<void>}
+   * @throws {ApiExecuteSQLError} If the insert does not affect exactly one row per payload.
+   */
+  async insertPredicatePayloads(
+    predicateType: InternalTypedPredicate['type'],
+    payloads: CreatePredicatePayload[]
+  ): Promise<void> {
+    if (payloads.length === 0) {
+      return;
+    }
+
     const knex = getKnex();
-    const query = (() => {
-      switch (predicate.type) {
-        case 'string':
-          return this.buildStringPredicateInsert(knex, predicateId, predicate);
-        case 'paragraph':
-          return this.buildParagraphPredicateInsert(knex, predicateId, predicate);
-        case 'number':
-          return this.buildNumberPredicateInsert(knex, predicateId, predicate);
-        case 'boolean':
-          return this.buildBooleanPredicateInsert(knex, predicateId, predicate);
-        case 'timestamp':
-          return this.buildTimestampPredicateInsert(knex, predicateId, predicate);
-        case 'taxon':
-          return this.buildTaxonPredicateInsert(knex, predicateId, predicate);
-        case 'geometry':
-          return this.buildGeometryPredicateInsert(knex, predicateId, predicate);
-        case 'code':
-          return this.buildCodePredicateInsert(knex, predicateId, predicate);
-      }
-    })();
+    const rows = payloads.map(({ predicate_id, predicate }) =>
+      this.buildPredicatePayloadRow(knex, predicate_id, predicate)
+    );
 
-    const response = await this.connection.knex(query);
+    // Each predicate type is stored in the payload table named for it.
+    const response = await this.connection.knex(knex(`predicate_${predicateType}`).insert(rows));
 
-    if (response.rowCount !== 1) {
+    if (response.rowCount !== rows.length) {
       throw new ApiExecuteSQLError('Failed to write typed predicate payload', [
-        'PredicateRepository->writePredicatePayload',
-        `rowCount was ${response.rowCount}, expected 1`,
-        { predicateId, predicateType: predicate.type }
+        'PredicateRepository->insertPredicatePayloads',
+        `rowCount was ${response.rowCount}, expected ${rows.length}`,
+        { predicateType }
       ]);
     }
   }

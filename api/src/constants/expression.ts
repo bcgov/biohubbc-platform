@@ -47,3 +47,14 @@ export const OperatorsByPropertyType = {
  * Property types that can be used by expression predicates in this branch.
  */
 export const SupportedExpressionPropertyTypes = new Set<string>(Object.keys(OperatorsByPropertyType));
+
+/**
+ * Property types a calculated property's rules can set a value for.
+ */
+export const SupportedRulePropertyTypes = new Set<string>([
+  FEATURE_PROPERTY_TYPE.STRING,
+  FEATURE_PROPERTY_TYPE.PARAGRAPH,
+  FEATURE_PROPERTY_TYPE.NUMBER,
+  FEATURE_PROPERTY_TYPE.BOOLEAN,
+  FEATURE_PROPERTY_TYPE.TAXON
+]);

@@ -103,6 +103,13 @@ export const FeatureProperty = z.object({
 export type FeatureProperty = z.infer<typeof FeatureProperty>;
 
 /**
+ * Identifies a feature property, without its details.
+ */
+export const FeaturePropertyId = FeatureProperty.pick({ feature_property_id: true });
+
+export type FeaturePropertyId = z.infer<typeof FeaturePropertyId>;
+
+/**
  * A property definition on its own: what a stored value of the property is, independent of any
  * Blueprint assignment. Carries no requiredness, multiplicity or order, since those belong to an
  * assignment.

@@ -2,7 +2,8 @@ import SQL from 'sql-template-strings';
 import { getKnex } from '../database/db';
 import {
   AddItisTaxonRecord,
-  FindTaxonFilters,
+  TaxonLookupMatch,
+  TaxonLookupValues,
   TaxonParentLinkRecord,
   TaxonRankPatchRecord,
   TaxonRecord
@@ -58,36 +59,40 @@ export class TaxonomyRepository extends BaseRepository {
   }
 
   /**
-   * Find active taxon records matching a TSN or scientific name.
+   * Find the active taxa matching many TSNs and scientific names at once.
    *
-   * Supplied values are matched directly against `itis_tsn` or, case-insensitively, against `itis_scientific_name`.
-   * Callers should treat an empty result as "not found".
+   * Scientific names are matched case-insensitively. Each row holds the lookup value it matched, as it was given. A
+   * value that matches nothing has no row, and a name that matches several taxa has one row for each.
    *
-   * @param {FindTaxonFilters} filters
-   * @return {*}  {Promise<TaxonRecord[]>}
+   * @param {TaxonLookupValues} lookupValues - TSNs and scientific names to find.
+   * @return {*}  {Promise<TaxonLookupMatch[]>}
    * @memberof TaxonomyRepository
    */
-  async findTaxon(filters: FindTaxonFilters): Promise<TaxonRecord[]> {
-    if (filters.itis_tsn === undefined && filters.itis_scientific_name === undefined) {
+  async findTaxonLookupMatches(lookupValues: TaxonLookupValues): Promise<TaxonLookupMatch[]> {
+    if (!lookupValues.itis_tsns.length && !lookupValues.itis_scientific_names.length) {
       return [];
     }
 
-    const queryBuilder = getKnex()
-      .queryBuilder()
-      .select(taxonRecordColumns)
-      .from('taxon')
-      .whereNull('record_end_date')
-      .where((query) => {
-        if (filters.itis_tsn !== undefined) {
-          query.where('itis_tsn', filters.itis_tsn);
-        }
+    const sqlStatement = SQL`
+      SELECT
+        taxon.taxon_id,
+        taxon.itis_tsn AS lookup_itis_tsn,
+        NULL::text AS lookup_itis_scientific_name
+      FROM taxon
+      WHERE taxon.itis_tsn = ANY(${lookupValues.itis_tsns}::integer[])
+        AND taxon.record_end_date IS NULL
+      UNION ALL
+      SELECT
+        taxon.taxon_id,
+        NULL::integer AS lookup_itis_tsn,
+        lookup.itis_scientific_name AS lookup_itis_scientific_name
+      FROM unnest(${[...new Set(lookupValues.itis_scientific_names)]}::text[]) AS lookup(itis_scientific_name)
+      INNER JOIN taxon
+        ON LOWER(taxon.itis_scientific_name) = LOWER(lookup.itis_scientific_name)
+        AND taxon.record_end_date IS NULL;
+    `;
 
-        if (filters.itis_scientific_name !== undefined) {
-          query.orWhereRaw('LOWER(itis_scientific_name) = LOWER(?)', [filters.itis_scientific_name]);
-        }
-      });
-
-    const response = await this.connection.knex(queryBuilder, TaxonRecord);
+    const response = await this.connection.sql(sqlStatement, TaxonLookupMatch);
 
     return response.rows;
   }

@@ -11,20 +11,16 @@ export class ExpressionClauseRepository extends BaseRepository {
    * final clause order (`sequence`) for the owning expression.
    *
    * @param {CreateExpressionClause[]} payloads - Clause rows to insert.
-   * @return {Promise<ExpressionClause[]>} Inserted clause rows.
+   * @return {Promise<void>}
    * @throws {ApiExecuteSQLError} If the insert does not affect all payload rows.
    */
-  async insertExpressionClauses(payloads: CreateExpressionClause[]): Promise<ExpressionClause[]> {
+  async insertExpressionClauses(payloads: CreateExpressionClause[]): Promise<void> {
     if (payloads.length === 0) {
-      return [];
+      return;
     }
 
     const knex = getKnex();
-    const query = knex('expression_clause')
-      .insert(payloads)
-      .returning(['expression_clause_id', 'expression_id', 'sequence', 'predicate_id', 'child_expression_id']);
-
-    const response = await this.connection.knex(query, ExpressionClause);
+    const response = await this.connection.knex(knex('expression_clause').insert(payloads));
 
     if (response.rowCount !== payloads.length) {
       throw new ApiExecuteSQLError('Failed to insert expression_clause batch', [
@@ -32,8 +28,6 @@ export class ExpressionClauseRepository extends BaseRepository {
         `rowCount was ${response.rowCount}, expected ${payloads.length}`
       ]);
     }
-
-    return response.rows;
   }
 
   /**

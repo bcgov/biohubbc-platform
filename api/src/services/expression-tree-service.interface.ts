@@ -9,6 +9,8 @@ export type HashedExpressionTreePredicate = NormalizedExpressionTreePredicate & 
 
 export type HashedExpressionTree = Omit<NormalizedExpressionTree, 'clauses'> & {
   hash: string;
+  /** Levels of expressions from this one down: 1 when every clause is a predicate. */
+  height: number;
   clauses: HashedExpressionTreeClause[];
 };
 

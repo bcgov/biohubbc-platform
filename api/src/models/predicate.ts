@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { InternalTypedPredicate } from './expression-predicate';
 
 /**
  * Predicate anchor row tied to a feature property.
@@ -15,16 +16,18 @@ export const Predicate = z.object({
 
 export type Predicate = z.infer<typeof Predicate>;
 
-export const ResolvedPredicateAnchor = Predicate.extend({
-  inserted: z.boolean()
-});
-
-export type ResolvedPredicateAnchor = z.infer<typeof ResolvedPredicateAnchor>;
-
 export type PredicateResolveInput = Pick<
   Predicate,
   'feature_property_id' | 'blueprint_feature_type_property_id' | 'feature_property_type_id' | 'predicate_hash'
 >;
+
+/**
+ * Typed value to store for a predicate anchor.
+ */
+export interface CreatePredicatePayload {
+  predicate_id: string;
+  predicate: InternalTypedPredicate;
+}
 
 export const ReadPredicateNodeRow = z.object({
   predicate_id: z.guid(),

@@ -1,6 +1,12 @@
 import { ITIS_TSN_LOOKUP_BATCH_SIZE, ITIS_TSN_LOOKUP_DELAY_MS } from '../constants/taxonomy';
 import { IDBConnection } from '../database/db';
-import { AddItisTaxonRecord, FindTaxonFilters, TaxonParentLinkRecord, TaxonRecord } from '../models/taxon';
+import {
+  AddItisTaxonRecord,
+  TaxonLookupMatch,
+  TaxonLookupValues,
+  TaxonParentLinkRecord,
+  TaxonRecord
+} from '../models/taxon';
 import { TaxonomyRepository } from '../repositories/taxonomy-repository';
 import { getItisTaxonCommonNames } from '../utils/itis-utils';
 import { getLogger } from '../utils/logger';
@@ -78,17 +84,17 @@ export class TaxonomyService extends DBService {
   }
 
   /**
-   * Find locally cached taxon rows by TSN and/or scientific name.
+   * Find the locally cached taxa matching many TSNs and scientific names at once.
    *
-   * No rows is a valid empty result. Callers that need strict validation should enforce that at
-   * their own service boundary.
+   * Nothing is fetched from ITIS, and no rows is a valid empty result. Callers that need strict validation should
+   * enforce that at their own service boundary.
    *
-   * @param {FindTaxonFilters} filters Taxon lookup filters.
-   * @return {*}  {Promise<TaxonRecord[]>}
+   * @param {TaxonLookupValues} lookupValues TSNs and scientific names to find.
+   * @return {*}  {Promise<TaxonLookupMatch[]>} One row for each taxon a lookup value matched.
    * @memberof TaxonomyService
    */
-  async findTaxon(filters: FindTaxonFilters): Promise<TaxonRecord[]> {
-    return this.taxonRepository.findTaxon(filters);
+  async findTaxonLookupMatches(lookupValues: TaxonLookupValues): Promise<TaxonLookupMatch[]> {
+    return this.taxonRepository.findTaxonLookupMatches(lookupValues);
   }
 
   /**

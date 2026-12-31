@@ -41,7 +41,23 @@ export type TaxonRankPatchRecord = {
   rank: string | null;
 };
 
-export type FindTaxonFilters = {
-  itis_tsn?: ItisTsn;
-  itis_scientific_name?: string;
-};
+/**
+ * Values to find active taxa by, many at once.
+ */
+export interface TaxonLookupValues {
+  itis_tsns: ItisTsn[];
+  itis_scientific_names: string[];
+}
+
+/**
+ * One active taxon that matched a lookup value.
+ *
+ * The lookup value is returned as it was given: a TSN or a scientific name, with the other one null.
+ */
+export const TaxonLookupMatch = z.object({
+  taxon_id: z.number(),
+  lookup_itis_tsn: ItisTsn.nullable(),
+  lookup_itis_scientific_name: z.string().nullable()
+});
+
+export type TaxonLookupMatch = z.infer<typeof TaxonLookupMatch>;
