@@ -246,6 +246,8 @@ describe('FeaturePropertyRuleService', () => {
 
     it('accepts properties without rules', async () => {
       await service.assertFeaturePropertiesHaveNoRules([propertyId]);
+
+      expect(withRulesStub).to.have.been.calledOnceWithExactly([propertyId]);
     });
   });
 
