@@ -40,7 +40,28 @@ export interface FeaturePropertyRuleRequest {
   value: FeaturePropertyRuleValue;
   expression: ExpressionTree;
   /** The result the expression must have for the rule to apply. Defaults to true. */
-  expression_result?: boolean;
+  expressionResult?: boolean;
+}
+
+/**
+ * Rule as an administrator reads it. Its position is its place in the list.
+ */
+export type FeaturePropertyRuleListItem = Omit<FeaturePropertyRuleDetail, 'sort'>;
+
+/**
+ * Security rule whose expressions use a feature property.
+ */
+export interface FeaturePropertyRuleSecurityRule {
+  security_rule_id: number;
+  name: string;
+}
+
+/**
+ * A property's rules in order, with the security rules that use the property.
+ */
+export interface FeaturePropertyRuleList {
+  rules: FeaturePropertyRuleListItem[];
+  security_rules: FeaturePropertyRuleSecurityRule[];
 }
 
 /**

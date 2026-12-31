@@ -10,6 +10,7 @@ import { BlueprintFeatureTypePropertyService } from './blueprint-feature-type-pr
 import { BlueprintFeatureTypeService } from './blueprint-feature-type-service';
 import { BlueprintService } from './blueprint-service';
 import { DBService } from './db-service';
+import { FeaturePropertyRuleService } from './feature-property-rule-service';
 import { FeaturePropertyService } from './feature-property-service';
 import { FeatureTypeService } from './feature-type-service';
 
@@ -24,6 +25,7 @@ export class BlueprintCompositionService extends DBService {
   blueprintFeatureTypePropertyService: BlueprintFeatureTypePropertyService;
   featureTypeService: FeatureTypeService;
   featurePropertyService: FeaturePropertyService;
+  featurePropertyRuleService: FeaturePropertyRuleService;
 
   constructor(connection: IDBConnection) {
     super(connection);
@@ -32,6 +34,7 @@ export class BlueprintCompositionService extends DBService {
     this.blueprintFeatureTypePropertyService = new BlueprintFeatureTypePropertyService(connection);
     this.featureTypeService = new FeatureTypeService(connection);
     this.featurePropertyService = new FeaturePropertyService(connection);
+    this.featurePropertyRuleService = new FeaturePropertyRuleService(connection);
   }
 
   /**
@@ -117,6 +120,7 @@ export class BlueprintCompositionService extends DBService {
    * @param blueprintId Owning blueprint.
    * @param data Parent membership, global property and independent settings.
    * @returns Created blueprint property membership.
+   * @throws {ApiConflictError} If it would require a property that has rules.
    */
   async createBlueprintFeatureTypeProperty(blueprintId: number, data: CreateBlueprintFeaturePropertyAssignment) {
     await this.blueprintService.lockEditableBlueprint(blueprintId);
@@ -128,6 +132,9 @@ export class BlueprintCompositionService extends DBService {
       throw new ApiConflictError('Cannot assign properties to a deleted feature type');
     }
     await this.featurePropertyService.getFeatureProperty(data.featurePropertyId);
+    if (data.requiredValue) {
+      await this.featurePropertyRuleService.assertFeaturePropertiesHaveNoRules([data.featurePropertyId]);
+    }
     return this.blueprintFeatureTypePropertyService.createBlueprintFeatureTypeProperty(blueprintId, data);
   }
 
@@ -138,6 +145,7 @@ export class BlueprintCompositionService extends DBService {
    * @param assignmentId Assignment identifier.
    * @param data Supplied settings.
    * @returns Confirmed metadata.
+   * @throws {ApiConflictError} If it would require a property that has rules.
    */
   async updateBlueprintFeatureTypeProperty(
     blueprintId: number,
@@ -155,6 +163,9 @@ export class BlueprintCompositionService extends DBService {
     );
     if (row.record_end_date !== null || parent.record_end_date !== null) {
       throw new ApiConflictError('Cannot edit deleted property assignment');
+    }
+    if (data.requiredValue) {
+      await this.featurePropertyRuleService.assertFeaturePropertiesHaveNoRules([row.feature_property_id]);
     }
     return this.blueprintFeatureTypePropertyService.updateBlueprintFeatureTypeProperty(blueprintId, assignmentId, data);
   }

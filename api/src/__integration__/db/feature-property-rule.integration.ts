@@ -8,7 +8,7 @@
 // already changed the rules when it was refused is seen.
 //
 // Everything runs in a transaction that is ROLLED BACK after each test, except the simultaneous saves at the end: a
-// lock is only observable across sessions, so their properties are COMMITTED and deleted explicitly.
+// lock is only observable across sessions, so their properties and Blueprints are COMMITTED and deleted explicitly.
 //
 // Run: make test-db
 // Requires: make web (database must be running with seed data)
@@ -17,14 +17,19 @@ import { expect } from 'chai';
 import { randomInt, randomUUID } from 'node:crypto';
 import SQL from 'sql-template-strings';
 import { defaultPoolConfig, getAPIUserDBConnection, IDBConnection, initDBPool } from '../../database/db';
-import { ApiNotFoundError, ApiValidationError } from '../../errors/api-error';
+import { ApiConflictError, ApiNotFoundError, ApiValidationError } from '../../errors/api-error';
 import { ensureHTTPError } from '../../errors/http-error';
 import { ExpressionTree } from '../../models/expression-tree';
 import { FeaturePropertyRuleDetail, FeaturePropertyRuleRequest } from '../../models/feature-property-rule';
+import { BlueprintCompositionService } from '../../services/blueprint-composition-service';
 import { ExpressionTreeService } from '../../services/expression-tree-service';
 import { FeaturePropertyRuleService } from '../../services/feature-property-rule-service';
 import { allOf, anyOf, predicate } from '../helpers/test-expression-helpers';
-import { createAssignedFeatureProperty, createTaxon } from '../helpers/test-feature-property-helpers';
+import {
+  createAssignedFeatureProperty,
+  createTaxon,
+  featureTypeIdByName
+} from '../helpers/test-feature-property-helpers';
 
 /** Create a property that is not calculated. */
 async function createPlainProperty(connection: IDBConnection, propertyType: string): Promise<number> {
@@ -279,8 +284,8 @@ describe('Feature property rules (integration)', function () {
 
         const saved = await service.replaceFeaturePropertyRules(property, [
           { value: 'zebra', expression: nested },
-          { value: 'aspen', expression: when('2'), expression_result: false },
-          { value: 'moose', expression: when('3'), expression_result: true }
+          { value: 'aspen', expression: when('2'), expressionResult: false },
+          { value: 'moose', expression: when('3'), expressionResult: true }
         ]);
         const rules = await service.getFeaturePropertyRules(property);
 
@@ -312,7 +317,7 @@ describe('Feature property rules (integration)', function () {
         const property = await createCalculatedProperty(connection, 'string');
         const ruleA = { value: 'A', expression: when('a') };
         const ruleB = { value: 'B', expression: when('b') };
-        const ruleC = { value: 'C', expression: when('c'), expression_result: false };
+        const ruleC = { value: 'C', expression: when('c'), expressionResult: false };
 
         await service.replaceFeaturePropertyRules(property, [ruleA, ruleB, ruleC]);
         expect(withoutIds(await service.getFeaturePropertyRules(property))).to.eql([
@@ -343,7 +348,7 @@ describe('Feature property rules (integration)', function () {
       it('gives the same rules when the same list is saved twice, and when a list that was read is saved back', async () => {
         const property = await createCalculatedProperty(connection, 'string');
         const list: FeaturePropertyRuleRequest[] = [
-          { value: 'zebra', expression: when('1'), expression_result: false },
+          { value: 'zebra', expression: when('1'), expressionResult: false },
           { value: 'aspen', expression: when('2') }
         ];
         const expected = [
@@ -360,7 +365,11 @@ describe('Feature property rules (integration)', function () {
 
         await service.replaceFeaturePropertyRules(
           property,
-          read.map(({ value, expression, expression_result }) => ({ value, expression, expression_result }))
+          read.map(({ value, expression, expression_result }) => ({
+            value,
+            expression,
+            expressionResult: expression_result
+          }))
         );
         expect(withoutIds(await service.getFeaturePropertyRules(property)), 'saved back').to.eql(expected);
         expect(await getActiveRows(connection, property)).to.have.length(2);
@@ -699,17 +708,19 @@ describe('Feature property rules (integration)', function () {
   describe('two saves at the same time', () => {
     let firstConnection: IDBConnection;
     let secondConnection: IDBConnection;
-    // The second session's save. It never rejects: its error is kept in the outcome.
+    // The second session's work. It never rejects: its error is kept in the outcome.
     let secondSave: Promise<void> | undefined;
     // Committed fixtures, in ascending id order.
     let condition: number;
     let lowerProperty: number;
     let higherProperty: number;
     let committedPropertyIds: number[];
+    let committedBlueprintIds: number[];
 
     beforeEach(async () => {
       secondSave = undefined;
       committedPropertyIds = [];
+      committedBlueprintIds = [];
 
       await inCommittedSession(async (connection) => {
         condition = await createPlainProperty(connection, 'string');
@@ -785,16 +796,77 @@ describe('Feature property rules (integration)', function () {
           DELETE FROM predicate WHERE feature_property_id = ANY(${committedPropertyIds}::integer[]);
         `);
         await connection.sql(SQL`
+          DELETE FROM blueprint_feature_type_property
+          WHERE blueprint_feature_type_id IN (
+            SELECT blueprint_feature_type_id FROM blueprint_feature_type
+            WHERE blueprint_id = ANY(${committedBlueprintIds}::integer[])
+          );
+        `);
+        await connection.sql(SQL`
+          DELETE FROM blueprint_feature_type WHERE blueprint_id = ANY(${committedBlueprintIds}::integer[]);
+        `);
+        await connection.sql(SQL`DELETE FROM blueprint WHERE blueprint_id = ANY(${committedBlueprintIds}::integer[]);`);
+        await connection.sql(SQL`
           DELETE FROM feature_property WHERE feature_property_id = ANY(${committedPropertyIds}::integer[]);
         `);
       });
     }
 
+    /** Commit a draft Blueprint with one feature type, which has the given property as an optional one. */
+    async function commitDraftBlueprint(featurePropertyId: number) {
+      return inCommittedSession(async (connection) => {
+        const blueprint = await connection.sql(SQL`
+          INSERT INTO blueprint (version_number, name)
+          SELECT MAX(version_number) + 1, ${`Rules test ${randomUUID()}`} FROM blueprint
+          RETURNING blueprint_id;
+        `);
+        const blueprintId: number = blueprint.rows[0].blueprint_id;
+        committedBlueprintIds.push(blueprintId);
+
+        const featureTypeId = await featureTypeIdByName(connection, 'capture');
+        const featureType = await connection.sql(SQL`
+          INSERT INTO blueprint_feature_type (blueprint_id, feature_type_id)
+          VALUES (${blueprintId}, ${featureTypeId})
+          RETURNING blueprint_feature_type_id;
+        `);
+        const blueprintFeatureTypeId: number = featureType.rows[0].blueprint_feature_type_id;
+
+        const assignment = await connection.sql(SQL`
+          INSERT INTO blueprint_feature_type_property (blueprint_feature_type_id, feature_property_id, required_value)
+          VALUES (${blueprintFeatureTypeId}, ${featurePropertyId}, false)
+          RETURNING blueprint_feature_type_property_id;
+        `);
+        const assignmentId: number = assignment.rows[0].blueprint_feature_type_property_id;
+
+        return { blueprintId, blueprintFeatureTypeId, assignmentId };
+      });
+    }
+
+    /** Which properties a Blueprint's committed assignments hold, and whether each is required. */
+    async function readCommittedAssignments(blueprintId: number) {
+      return inCommittedSession(async (connection) => {
+        const { rows } = await connection.sql(SQL`
+          SELECT property.feature_property_id, property.required_value
+          FROM blueprint_feature_type_property property
+          JOIN blueprint_feature_type type USING (blueprint_feature_type_id)
+          WHERE type.blueprint_id = ${blueprintId}
+          ORDER BY property.blueprint_feature_type_property_id;
+        `);
+        return rows;
+      });
+    }
+
     /** Start a save in the second session without waiting for it, and record how it ends. */
     function startSecondSave(featurePropertyId: number, rules: FeaturePropertyRuleRequest[]) {
+      return startSecond(
+        new FeaturePropertyRuleService(secondConnection).replaceFeaturePropertyRules(featurePropertyId, rules)
+      );
+    }
+
+    /** Follow work running in the second session without waiting for it, and record how it ends. */
+    function startSecond(work: Promise<unknown>) {
       const outcome: { settled: boolean; error: unknown } = { settled: false, error: undefined };
-      secondSave = new FeaturePropertyRuleService(secondConnection)
-        .replaceFeaturePropertyRules(featurePropertyId, rules)
+      secondSave = work
         .then(() => undefined)
         .catch((error: unknown) => {
           outcome.error = error;
@@ -826,7 +898,7 @@ describe('Feature property rules (integration)', function () {
 
       const second = startSecondSave(lowerProperty, [
         { value: 'second one', expression: when('4') },
-        { value: 'second two', expression: when('5'), expression_result: false }
+        { value: 'second two', expression: when('5'), expressionResult: false }
       ]);
       await new Promise((resolve) => setTimeout(resolve, 1000));
       expect(second.settled, 'the second save waits for the first').to.be.false;
@@ -870,5 +942,59 @@ describe('Feature property rules (integration)', function () {
         expect(await readCommitted(secondProperty)).to.eql([]);
       });
     }
+
+    it('a rule save waits for a Blueprint edit that makes the property required, and is then refused', async () => {
+      const { blueprintId, assignmentId } = await commitDraftBlueprint(lowerProperty);
+
+      await new BlueprintCompositionService(firstConnection).updateBlueprintFeatureTypeProperty(
+        blueprintId,
+        assignmentId,
+        { requiredValue: true }
+      );
+
+      const second = startSecondSave(lowerProperty, [{ value: 'elk', expression: when('1') }]);
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      expect(second.settled, 'the rule save waits for the Blueprint edit').to.be.false;
+
+      await firstConnection.commit();
+      await secondSave;
+      expect(second.error).to.be.instanceOf(ApiConflictError);
+      await secondConnection.rollback();
+
+      expect(await readCommitted(lowerProperty)).to.eql([]);
+      expect(await readCommittedAssignments(blueprintId)).to.eql([
+        { feature_property_id: lowerProperty, required_value: true }
+      ]);
+    });
+
+    it('a Blueprint edit that requires the property waits for a rule save in flight, and is then refused', async () => {
+      const { blueprintId, blueprintFeatureTypeId } = await commitDraftBlueprint(lowerProperty);
+
+      await new FeaturePropertyRuleService(firstConnection).replaceFeaturePropertyRules(higherProperty, [
+        { value: 'elk', expression: when('1') }
+      ]);
+
+      const second = startSecond(
+        new BlueprintCompositionService(secondConnection).createBlueprintFeatureTypeProperty(blueprintId, {
+          blueprintFeatureTypeId,
+          featurePropertyId: higherProperty,
+          requiredValue: true
+        })
+      );
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      expect(second.settled, 'the Blueprint edit waits for the rule save').to.be.false;
+
+      await firstConnection.commit();
+      await secondSave;
+      expect(second.error).to.be.instanceOf(ApiConflictError);
+      await secondConnection.rollback();
+
+      expect(await readCommitted(higherProperty)).to.eql([
+        { sort: 1, value: 'elk', expression: when('1'), expression_result: true }
+      ]);
+      expect(await readCommittedAssignments(blueprintId)).to.eql([
+        { feature_property_id: lowerProperty, required_value: false }
+      ]);
+    });
   });
 });

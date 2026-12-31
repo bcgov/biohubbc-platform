@@ -45,6 +45,7 @@ describe('Blueprint composition service', () => {
   let service: BlueprintCompositionService;
   let types: sinon.SinonStubbedInstance<BlueprintFeatureTypeService>;
   let properties: sinon.SinonStubbedInstance<BlueprintFeatureTypePropertyService>;
+  let assertNoRules: sinon.SinonStub;
   beforeEach(() => {
     service = new BlueprintCompositionService(getMockDBConnection());
     types = sinon.stub(service.blueprintFeatureTypeService);
@@ -65,6 +66,7 @@ describe('Blueprint composition service', () => {
       calculated_value: false,
       type_name: 'string'
     });
+    assertNoRules = sinon.stub(service.featurePropertyRuleService, 'assertFeaturePropertiesHaveNoRules').resolves();
   });
   afterEach(() => sinon.restore());
   for (const state of [
@@ -144,6 +146,42 @@ describe('Blueprint composition service', () => {
     sinon.assert.calledWithExactly(properties.updateBlueprintFeatureTypeProperty, 1, 4, {
       requiredValue: false
     });
+    sinon.assert.notCalled(assertNoRules);
+  });
+  it('checks for rules under the lock and before the write when an assignment requires its property', async () => {
+    const lock = service.blueprintService.blueprintRepository.lockBlueprintAdministration as sinon.SinonStub;
+    await service.createBlueprintFeatureTypeProperty(1, {
+      blueprintFeatureTypeId: 2,
+      featurePropertyId: 5,
+      requiredValue: true
+    });
+    sinon.assert.callOrder(lock, assertNoRules, properties.createBlueprintFeatureTypeProperty);
+    sinon.assert.calledOnceWithExactly(assertNoRules, [5]);
+    sinon.resetHistory();
+    await service.updateBlueprintFeatureTypeProperty(1, 4, { requiredValue: true });
+    sinon.assert.callOrder(lock, assertNoRules, properties.updateBlueprintFeatureTypeProperty);
+    sinon.assert.calledOnceWithExactly(assertNoRules, [5]);
+  });
+  it('writes nothing when a property to require has rules', async () => {
+    assertNoRules.rejects(new ApiConflictError('Has rules'));
+    for (const write of [
+      () =>
+        service.createBlueprintFeatureTypeProperty(1, {
+          blueprintFeatureTypeId: 2,
+          featurePropertyId: 5,
+          requiredValue: true
+        }),
+      () => service.updateBlueprintFeatureTypeProperty(1, 4, { requiredValue: true })
+    ]) {
+      try {
+        await write();
+        expect.fail('Expected conflict');
+      } catch (error) {
+        expect(error).instanceOf(ApiConflictError);
+      }
+    }
+    sinon.assert.notCalled(properties.createBlueprintFeatureTypeProperty);
+    sinon.assert.notCalled(properties.updateBlueprintFeatureTypeProperty);
   });
   it('does not mutate a retired property assignment', async () => {
     properties.getBlueprintFeatureTypeProperty.resolves({ ...property, record_end_date: '2020-01-01' });

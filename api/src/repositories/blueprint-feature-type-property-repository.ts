@@ -1,13 +1,14 @@
 import { Knex } from 'knex';
 import { getKnex } from '../database/db';
 import { ApiExecuteSQLError, ApiNotFoundError } from '../errors/api-error';
-import { CreateBlueprintFeatureTypePropertyRecord } from '../models/blueprint';
+import { BlueprintSummary, CreateBlueprintFeatureTypePropertyRecord } from '../models/blueprint';
 import {
   BlueprintFeaturePropertyAssignment,
   BlueprintFeaturePropertyFilters,
   UpdateBlueprintFeaturePropertyAssignment
 } from '../models/blueprint-composition';
 import { CountResult } from '../models/count';
+import { FeaturePropertyId } from '../models/feature-property';
 import { ApiPaginationOptions } from '../zod-schema/pagination';
 import { BaseRepository } from './base-repository';
 
@@ -202,6 +203,57 @@ export class BlueprintFeatureTypePropertyRepository extends BaseRepository {
       .select(knex.raw('count(*)::integer as count'));
     const response = await this.connection.knex(query, CountResult);
     return response.rows[0];
+  }
+
+  /**
+   * Find the blueprints that are not retired, drafts and future ones included, and require a property.
+   *
+   * Deleted assignments, and assignments under a deleted feature type, do not count.
+   *
+   * @param featurePropertyId Global property identifier.
+   * @returns Each blueprint once, ordered by identifier; empty when none requires the property.
+   */
+  async findBlueprintsRequiringFeatureProperty(featurePropertyId: number): Promise<BlueprintSummary[]> {
+    const query = this.buildRequiredPropertyQuery()
+      .distinct('b.blueprint_id', 'b.name')
+      .where('a.feature_property_id', featurePropertyId)
+      .orderBy('b.blueprint_id', 'asc');
+    const response = await this.connection.knex(query, BlueprintSummary);
+    return response.rows;
+  }
+
+  /**
+   * Find the properties a blueprint requires, unless the blueprint is retired.
+   *
+   * Deleted assignments, and assignments under a deleted feature type, do not count.
+   *
+   * @param blueprintId Blueprint identifier.
+   * @returns Each property once; empty when the blueprint requires none.
+   */
+  async findRequiredFeaturePropertyIds(blueprintId: number): Promise<FeaturePropertyId[]> {
+    const query = this.buildRequiredPropertyQuery()
+      .distinct('a.feature_property_id')
+      .where('b.blueprint_id', blueprintId);
+    const response = await this.connection.knex(query, FeaturePropertyId);
+    return response.rows;
+  }
+
+  /**
+   * Build the query for the properties that blueprints require, which both directions of the check for rules share.
+   *
+   * Retired blueprints, deleted assignments, and assignments under a deleted feature type, do not count.
+   *
+   * @returns Query over assignments `a`, feature types `bft` and blueprints `b`, with nothing selected yet.
+   */
+  private buildRequiredPropertyQuery(): Knex.QueryBuilder {
+    const knex = getKnex();
+    return knex('blueprint_feature_type_property as a')
+      .join('blueprint_feature_type as bft', 'bft.blueprint_feature_type_id', 'a.blueprint_feature_type_id')
+      .join('blueprint as b', 'b.blueprint_id', 'bft.blueprint_id')
+      .where('a.required_value', true)
+      .whereNull('a.record_end_date')
+      .whereNull('bft.record_end_date')
+      .whereNull('b.record_end_date');
   }
 
   /**

@@ -2,14 +2,18 @@ import chai, { expect } from 'chai';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import { getMockDBConnection } from '../__mocks__/db';
-import { ApiGeneralError, ApiNotFoundError, ApiValidationError } from '../errors/api-error';
+import { FEATURE_PROPERTY_RULES_MAX_CLAUSE_COUNT } from '../constants/expression';
+import { ApiConflictError, ApiGeneralError, ApiNotFoundError, ApiValidationError } from '../errors/api-error';
 import { ExpressionTree, ExpressionTreePredicate } from '../models/expression-tree';
 import { FeatureProperty } from '../models/feature-property';
 import { FeaturePropertyRule } from '../models/feature-property-rule';
 import { FeaturePropertyRuleRepository } from '../repositories/feature-property-rule-repository';
+import { BlueprintFeatureTypePropertyService } from './blueprint-feature-type-property-service';
+import { BlueprintService } from './blueprint-service';
 import { ExpressionTreeService } from './expression-tree-service';
 import { FeaturePropertyRuleService } from './feature-property-rule-service';
 import { FeaturePropertyService } from './feature-property-service';
+import { SecurityRuleService } from './security-rule-service';
 
 chai.use(sinonChai);
 
@@ -61,6 +65,8 @@ describe('FeaturePropertyRuleService', () => {
   let writeExpressionsStub: sinon.SinonStub;
   let usedPropertiesStub: sinon.SinonStub;
   let readPredicatesStub: sinon.SinonStub;
+  let lockBlueprintsStub: sinon.SinonStub;
+  let requiredByStub: sinon.SinonStub;
 
   beforeEach(() => {
     service = new FeaturePropertyRuleService(getMockDBConnection());
@@ -92,6 +98,10 @@ describe('FeaturePropertyRuleService', () => {
     sinon
       .stub(ExpressionTreeService.prototype, 'readExpressionTrees')
       .resolves(new Map([['expression-1', allOf(condition('a'))]]));
+    lockBlueprintsStub = sinon.stub(BlueprintService.prototype, 'lockBlueprintAdministration').resolves('2026-12-31');
+    requiredByStub = sinon
+      .stub(BlueprintFeatureTypePropertyService.prototype, 'findBlueprintsRequiringFeatureProperty')
+      .resolves([]);
   });
 
   afterEach(() => sinon.restore());
@@ -134,8 +144,115 @@ describe('FeaturePropertyRuleService', () => {
     });
   });
 
+  describe('getFeaturePropertyRuleList', () => {
+    it('lists each security rule that uses the property once, from one lookup of all their expressions', async () => {
+      // Step 1: Three security rules, the first using the property in both of its expressions
+      sinon.stub(SecurityRuleService.prototype, 'getScreenableSecurityRules').resolves([
+        { security_rule_id: 1, name: 'Both expressions', expression_ids: ['expression-a', 'expression-b'] },
+        { security_rule_id: 2, name: 'Another property', expression_ids: ['expression-c'] },
+        { security_rule_id: 3, name: 'Second expression', expression_ids: ['expression-c', 'expression-d'] }
+      ]);
+      usedPropertiesStub.resolves([
+        { expression_id: 'expression-d', feature_property_id: propertyId },
+        { expression_id: 'expression-a', feature_property_id: propertyId },
+        { expression_id: 'expression-b', feature_property_id: propertyId },
+        { expression_id: 'expression-c', feature_property_id: conditionPropertyId }
+      ]);
+
+      // Step 2: Read the list
+      const result = await service.getFeaturePropertyRuleList(propertyId);
+
+      // Step 3: Verify the single lookup, the security rules in the order given, and rules without a position
+      expect(usedPropertiesStub).to.have.been.calledOnce;
+      expect(usedPropertiesStub.firstCall.args[0]).to.have.members([
+        'expression-a',
+        'expression-b',
+        'expression-c',
+        'expression-c',
+        'expression-d'
+      ]);
+      expect(result).to.eql({
+        rules: [
+          {
+            feature_property_rule_id: 'rule-1',
+            value: 'elk',
+            expression: allOf(condition('a')),
+            expression_result: true
+          }
+        ],
+        security_rules: [
+          { security_rule_id: 1, name: 'Both expressions' },
+          { security_rule_id: 3, name: 'Second expression' }
+        ]
+      });
+    });
+
+    it('fails without reading any rules when the property does not exist or is retired', async () => {
+      getPropertyStub.rejects(new ApiNotFoundError('not found'));
+
+      try {
+        await service.getFeaturePropertyRuleList(propertyId);
+        expect.fail();
+      } catch (error) {
+        expect(error).to.be.instanceOf(ApiNotFoundError);
+      }
+
+      expect(getRulesStub).to.not.have.been.called;
+    });
+  });
+
+  describe('updateFeaturePropertyRuleList', () => {
+    it('saves the list, then returns the saved rules without a position', async () => {
+      sinon.stub(SecurityRuleService.prototype, 'getScreenableSecurityRules').resolves([]);
+      const rules = [{ value: 'elk', expression: allOf(condition('a')) }];
+      const replaceStub = sinon.stub(service, 'replaceFeaturePropertyRules').resolves([
+        {
+          feature_property_rule_id: 'rule-2',
+          sort: 1,
+          value: 'elk',
+          expression: allOf(condition('a')),
+          expression_result: true
+        }
+      ]);
+
+      const result = await service.updateFeaturePropertyRuleList(propertyId, rules);
+
+      expect(replaceStub).to.have.been.calledOnceWithExactly(propertyId, rules);
+      expect(result.rules).to.eql([
+        {
+          feature_property_rule_id: 'rule-2',
+          value: 'elk',
+          expression: allOf(condition('a')),
+          expression_result: true
+        }
+      ]);
+    });
+  });
+
+  describe('assertFeaturePropertiesHaveNoRules', () => {
+    it('names the properties that have rules', async () => {
+      withRulesStub.resolves([{ feature_property_id: conditionPropertyId }]);
+
+      try {
+        await service.assertFeaturePropertiesHaveNoRules([propertyId, conditionPropertyId]);
+        expect.fail();
+      } catch (error) {
+        expect(error).to.be.instanceOf(ApiConflictError);
+        expect((error as ApiConflictError).errors).to.eql([{ feature_property_id: conditionPropertyId }]);
+      }
+
+      expect(withRulesStub).to.have.been.calledOnceWithExactly([propertyId, conditionPropertyId]);
+    });
+
+    it('accepts properties without rules', async () => {
+      await service.assertFeaturePropertiesHaveNoRules([propertyId]);
+
+      expect(withRulesStub).to.have.been.calledOnceWithExactly([propertyId]);
+    });
+  });
+
   describe('replaceFeaturePropertyRules', () => {
-    it('takes the lock before anything else, and ends the old rules only after every check', async () => {
+    it('takes the rules lock first and the Blueprint lock just before it reads the Blueprints, and ends the old rules only after every check', async () => {
       await service.replaceFeaturePropertyRules(propertyId, [{ value: 'elk', expression: allOf(condition('a')) }]);
 
       sinon.assert.callOrder(
@@ -146,6 +263,8 @@ describe('FeaturePropertyRuleService', () => {
         usedPropertiesStub,
         withRulesStub,
         withRulesUsingStub,
+        lockBlueprintsStub,
+        requiredByStub,
         deleteStub,
         insertStub,
         getRulesStub
@@ -155,7 +274,7 @@ describe('FeaturePropertyRuleService', () => {
     it('stores each value as an Equals predicate on the property, with positions from 1 and a result of true unless given', async () => {
       await service.replaceFeaturePropertyRules(propertyId, [
         { value: 'elk', expression: allOf(condition('a')) },
-        { value: 'deer', expression: allOf(condition('b')), expression_result: false }
+        { value: 'deer', expression: allOf(condition('b')), expressionResult: false }
       ]);
 
       const valuePredicate = {
@@ -174,20 +293,62 @@ describe('FeaturePropertyRuleService', () => {
       ]);
     });
 
-    it('ends the rules and stores nothing for an empty list', async () => {
+    it('ends the rules, stores nothing and does not make Blueprint edits wait for an empty list', async () => {
       const result = await service.replaceFeaturePropertyRules(propertyId, []);
 
       expect(result).to.eql([]);
       expect(deleteStub).to.have.been.calledOnceWithExactly(propertyId);
       expect(writePredicatesStub).to.not.have.been.called;
       expect(insertStub).to.not.have.been.called;
+      expect(lockBlueprintsStub).to.not.have.been.called;
+      expect(requiredByStub).to.not.have.been.called;
+    });
+
+    it('names the Blueprints that require the property', async () => {
+      requiredByStub.resolves([{ blueprint_id: 3, name: 'Wildlife' }]);
+
+      try {
+        await service.replaceFeaturePropertyRules(propertyId, [{ value: 'elk', expression: allOf(condition('a')) }]);
+        expect.fail();
+      } catch (error) {
+        expect(error).to.be.instanceOf(ApiConflictError);
+        expect((error as ApiConflictError).errors).to.eql([{ blueprint_id: 3, name: 'Wildlife' }]);
+      }
+
+      expect(requiredByStub).to.have.been.calledOnceWithExactly(propertyId);
+    });
+
+    it('counts conditions and nested groups across all the rules, and accepts a list that is exactly at the limit', async () => {
+      // The second rule adds three: a condition, a nested group, and the condition in that group.
+      const rules = [
+        { value: 'elk', expression: allOf(...Array(FEATURE_PROPERTY_RULES_MAX_CLAUSE_COUNT - 3).fill(condition('a'))) },
+        { value: 'moose', expression: allOf(condition('b'), allOf(condition('c'))) }
+      ];
+
+      await service.replaceFeaturePropertyRules(propertyId, rules);
+      expect(insertStub).to.have.been.calledOnce;
+
+      rules[0].expression.clauses.push(condition('a'));
+
+      try {
+        await service.replaceFeaturePropertyRules(propertyId, rules);
+        expect.fail();
+      } catch (error) {
+        expect(error).to.be.instanceOf(ApiValidationError);
+        expect((error as ApiValidationError).message).to.include(String(FEATURE_PROPERTY_RULES_MAX_CLAUSE_COUNT));
+      }
+
+      // Refused before it waits for the lock or stores anything.
+      expect(lockStub).to.have.been.calledOnce;
+      expect(writePredicatesStub).to.have.been.calledOnce;
+      expect(insertStub).to.have.been.calledOnce;
     });
 
     const refusals: {
       name: string;
       arrange: () => void;
       expression?: ExpressionTree;
-      error: typeof ApiNotFoundError | typeof ApiValidationError;
+      error: typeof ApiConflictError | typeof ApiNotFoundError | typeof ApiValidationError;
     }[] = [
       {
         name: 'the property does not exist or is retired',
@@ -221,6 +382,11 @@ describe('FeaturePropertyRuleService', () => {
         error: ApiValidationError
       },
       {
+        name: 'an expression uses a property that does not exist',
+        arrange: () => writeExpressionsStub.rejects(new ApiNotFoundError('metadata not found')),
+        error: ApiValidationError
+      },
+      {
         name: 'an expression uses the property itself',
         arrange: () =>
           usedPropertiesStub.resolves([{ expression_id: 'expression-1', feature_property_id: propertyId }]),
@@ -235,6 +401,11 @@ describe('FeaturePropertyRuleService', () => {
         name: 'the rules of another property use this one',
         arrange: () => withRulesUsingStub.resolves([{ feature_property_id: 9 }]),
         error: ApiValidationError
+      },
+      {
+        name: 'a Blueprint requires the property',
+        arrange: () => requiredByStub.resolves([{ blueprint_id: 3, name: 'Wildlife' }]),
+        error: ApiConflictError
       }
     ];
 

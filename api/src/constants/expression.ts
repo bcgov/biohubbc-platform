@@ -58,3 +58,16 @@ export const SupportedRulePropertyTypes = new Set<string>([
   FEATURE_PROPERTY_TYPE.BOOLEAN,
   FEATURE_PROPERTY_TYPE.TAXON
 ]);
+
+/**
+ * Most rules one save of a calculated property can hold.
+ */
+export const FEATURE_PROPERTY_RULES_MAX_COUNT = 1000;
+
+/**
+ * Most conditions and nested groups one save of a calculated property's rules can hold, over all its rules. A save runs
+ * inside the request and makes other rule saves and Blueprint edits wait, so this limits how long a save of ordinary
+ * rules takes. Nesting depth, which adds queries for each level, is not limited. It must also stay under 16,384: each is
+ * a row of four values in one insert, and PostgreSQL takes at most 65,535 values in a statement.
+ */
+export const FEATURE_PROPERTY_RULES_MAX_CLAUSE_COUNT = 2000;

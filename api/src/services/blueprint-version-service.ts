@@ -4,6 +4,7 @@ import { BlueprintFeatureTypePropertyService } from './blueprint-feature-type-pr
 import { BlueprintFeatureTypeService } from './blueprint-feature-type-service';
 import { BlueprintService } from './blueprint-service';
 import { DBService } from './db-service';
+import { FeaturePropertyRuleService } from './feature-property-rule-service';
 import { FeatureTypePropertyFeatureService } from './feature-type-property-feature-service';
 
 /**
@@ -17,6 +18,7 @@ export class BlueprintVersionService extends DBService {
   blueprintFeatureTypeService: BlueprintFeatureTypeService;
   blueprintFeatureTypePropertyService: BlueprintFeatureTypePropertyService;
   featureTypePropertyFeatureService: FeatureTypePropertyFeatureService;
+  featurePropertyRuleService: FeaturePropertyRuleService;
 
   constructor(connection: IDBConnection) {
     super(connection);
@@ -24,6 +26,7 @@ export class BlueprintVersionService extends DBService {
     this.blueprintFeatureTypeService = new BlueprintFeatureTypeService(connection);
     this.blueprintFeatureTypePropertyService = new BlueprintFeatureTypePropertyService(connection);
     this.featureTypePropertyFeatureService = new FeatureTypePropertyFeatureService(connection);
+    this.featurePropertyRuleService = new FeaturePropertyRuleService(connection);
   }
 
   /**
@@ -31,11 +34,19 @@ export class BlueprintVersionService extends DBService {
    *
    * @param data New blueprint metadata and optional parent.
    * @returns Created blueprint metadata after all copies succeed.
+   * @throws {ApiConflictError} If the copy would require a property that has rules.
    */
   async createBlueprint(data: CreateBlueprint): Promise<Blueprint> {
     const blueprint = await this.blueprintService.createBlueprint(data);
     if (data.parentBlueprintId != null) {
       await this.copyBlueprintComposition(data.parentBlueprintId, blueprint.blueprint_id);
+      // A retired parent does not stop the properties it requires from being given rules, so its copy can require one.
+      const requiredProperties = await this.blueprintFeatureTypePropertyService.findRequiredFeaturePropertyIds(
+        blueprint.blueprint_id
+      );
+      await this.featurePropertyRuleService.assertFeaturePropertiesHaveNoRules(
+        requiredProperties.map((property) => property.feature_property_id)
+      );
     }
     return blueprint;
   }
@@ -52,6 +63,7 @@ export class BlueprintVersionService extends DBService {
     overrides: CreateBlueprintVersionRecord
   ): Promise<AdminBlueprint> {
     const blueprint = await this.blueprintService.createBlueprintVersionMetadata(sourceBlueprintId, overrides);
+    // No check for rules, unlike createBlueprint: the source is not retired, so no property it requires can have any.
     await this.copyBlueprintComposition(sourceBlueprintId, blueprint.blueprint_id);
     return blueprint;
   }

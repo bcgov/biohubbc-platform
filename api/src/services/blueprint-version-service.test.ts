@@ -1,6 +1,7 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
 import { getMockDBConnection } from '../__mocks__/db';
+import { ApiConflictError } from '../errors/api-error';
 import { Blueprint } from '../models/blueprint';
 import { BlueprintVersionService } from './blueprint-version-service';
 
@@ -22,6 +23,8 @@ describe('BlueprintVersionService', () => {
   let copyTypes: sinon.SinonStub;
   let copyProperties: sinon.SinonStub;
   let copyTargets: sinon.SinonStub;
+  let findRequired: sinon.SinonStub;
+  let assertNoRules: sinon.SinonStub;
 
   beforeEach(() => {
     service = new BlueprintVersionService(getMockDBConnection());
@@ -32,6 +35,10 @@ describe('BlueprintVersionService', () => {
       .stub(service.blueprintFeatureTypePropertyService, 'copyBlueprintFeatureTypeProperties')
       .resolves();
     copyTargets = sinon.stub(service.featureTypePropertyFeatureService, 'copyBlueprintReferenceTargets').resolves();
+    findRequired = sinon
+      .stub(service.blueprintFeatureTypePropertyService, 'findRequiredFeaturePropertyIds')
+      .resolves([{ feature_property_id: 5 }, { feature_property_id: 6 }]);
+    assertNoRules = sinon.stub(service.featurePropertyRuleService, 'assertFeaturePropertiesHaveNoRules').resolves();
   });
   afterEach(() => sinon.restore());
 
@@ -43,6 +50,20 @@ describe('BlueprintVersionService', () => {
     for (const copy of [copyTypes, copyProperties, copyTargets]) {
       sinon.assert.calledOnceWithExactly(copy, 1, 2);
     }
+  });
+
+  it('refuses a copy that requires a property with rules, checking the new blueprint after the copy', async () => {
+    const conflict = new ApiConflictError('Has rules');
+    assertNoRules.rejects(conflict);
+    try {
+      await service.createBlueprint({ name: 'Next', parentBlueprintId: 1 });
+      expect.fail('Expected conflict');
+    } catch (error) {
+      expect(error).equal(conflict);
+    }
+    sinon.assert.callOrder(copyProperties, findRequired, assertNoRules);
+    sinon.assert.calledOnceWithExactly(findRequired, 2);
+    sinon.assert.calledOnceWithExactly(assertNoRules, [5, 6]);
   });
 
   it('leaves composition empty without a parent', async () => {

@@ -1,11 +1,13 @@
 import { BLUEPRINT_PROPERTY_SORT_FIELDS } from '../constants/blueprint';
 import { IDBConnection } from '../database/db';
 import { ApiConflictError, ApiValidationError } from '../errors/api-error';
+import { BlueprintSummary } from '../models/blueprint';
 import {
   BlueprintFeaturePropertyFilters,
   CreateBlueprintFeaturePropertyAssignment,
   UpdateBlueprintFeaturePropertyAssignment
 } from '../models/blueprint-composition';
+import { FeaturePropertyId } from '../models/feature-property';
 import { BlueprintFeatureTypePropertyRepository } from '../repositories/blueprint-feature-type-property-repository';
 import { makePaginationResponse } from '../utils/pagination';
 import { ApiPaginationOptions } from '../zod-schema/pagination';
@@ -72,6 +74,26 @@ export class BlueprintFeatureTypePropertyService extends DBService {
       blueprintId,
       blueprintFeatureTypePropertyId
     );
+  }
+
+  /**
+   * Find the blueprints that are not retired, drafts and future ones included, and require a property.
+   *
+   * @param featurePropertyId Global property identifier.
+   * @returns Each blueprint once; empty when none requires the property.
+   */
+  async findBlueprintsRequiringFeatureProperty(featurePropertyId: number): Promise<BlueprintSummary[]> {
+    return this.blueprintFeatureTypePropertyRepository.findBlueprintsRequiringFeatureProperty(featurePropertyId);
+  }
+
+  /**
+   * Find the properties a blueprint requires, unless the blueprint is retired.
+   *
+   * @param blueprintId Blueprint identifier.
+   * @returns Each property once; empty when the blueprint requires none.
+   */
+  async findRequiredFeaturePropertyIds(blueprintId: number): Promise<FeaturePropertyId[]> {
+    return this.blueprintFeatureTypePropertyRepository.findRequiredFeaturePropertyIds(blueprintId);
   }
 
   /**
