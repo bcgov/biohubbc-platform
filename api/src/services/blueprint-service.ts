@@ -172,6 +172,15 @@ export class BlueprintService extends DBService {
   }
 
   /**
+   * Make other administrative blueprint writes wait until the transaction ends, without editing a blueprint.
+   *
+   * @returns Database date used throughout the administrative operation.
+   */
+  async lockBlueprintAdministration(): Promise<string> {
+    return this.blueprintRepository.lockBlueprintAdministration();
+  }
+
+  /**
    * Lock administration before validating metadata or composition edits.
    *
    * @param blueprintId Owning blueprint.

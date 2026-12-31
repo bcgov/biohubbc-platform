@@ -57,6 +57,12 @@ export const Blueprint = z.object({
 });
 export type Blueprint = z.infer<typeof Blueprint>;
 
+/**
+ * Identifies a blueprint by id and name, without its lifecycle or lineage.
+ */
+export const BlueprintSummary = Blueprint.pick({ blueprint_id: true, name: true });
+export type BlueprintSummary = z.infer<typeof BlueprintSummary>;
+
 export interface CreateBlueprint {
   name: string;
   description?: string | null;
