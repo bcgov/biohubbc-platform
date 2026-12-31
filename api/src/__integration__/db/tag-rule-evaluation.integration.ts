@@ -25,7 +25,7 @@ import { TagRuleService } from '../../services/tag-rule-service';
 import { TagService } from '../../services/tag-service';
 import { TicketService } from '../../services/ticket-service';
 import { TicketTagService } from '../../services/ticket-tag-service';
-import { allOf, predicate } from '../helpers/test-expression-helpers';
+import { allOf, anyOf, predicate } from '../helpers/test-expression-helpers';
 import {
   createAssignedFeatureProperty,
   createTaxon,
@@ -319,6 +319,148 @@ describe('Tag rule evaluation (integration)', function () {
       await createRule(unrelatedTaxonTag, allOf(predicate(taxonProperty.featurePropertyId, 'Equals', tsnBase + 2)));
 
       expect(await evaluate(ticket.ticket_id)).to.have.members([sharedPropertyTag, ancestorTaxonTag]);
+    });
+
+    async function createRequestTicket(expression: ExpressionTree): Promise<string> {
+      const ticket = await new TicketService(connection).createTicket({
+        subject: `tag-rule-${randomUUID()}`,
+        description: null,
+        priority: 'medium',
+        systemUserIds: []
+      });
+      await new DataRequestService(connection).createDataRequestForTicket(ticket.ticket_id, {
+        requested_by: connection.systemUserId(),
+        reason: 'Tag rule integration test',
+        system_user_ids: [],
+        featureTypes: ['survey'],
+        expression
+      });
+      return ticket.ticket_id;
+    }
+
+    async function createProperty(propertyType: 'string' | 'taxon'): Promise<number> {
+      return (await createAssignedFeatureProperty(connection, propertyType, ['survey'])).featurePropertyId;
+    }
+
+    async function getRuleExpressionId(tagRuleId: string): Promise<string> {
+      const { rows } = await connection.sql(SQL`SELECT expression_id FROM tag_rule WHERE tag_rule_id = ${tagRuleId}`);
+      return rows[0].expression_id;
+    }
+
+    async function getRequestExpressionId(ticketId: string): Promise<string> {
+      const { rows } = await connection.sql(SQL`
+        SELECT pe.expression_id
+        FROM data_request dr
+        JOIN download d ON d.download_id = dr.download_id
+        JOIN policy_expression pe ON pe.policy_id = d.policy_id
+        WHERE dr.ticket_id = ${ticketId}
+      `);
+      return rows[0].expression_id;
+    }
+
+    /**
+     * Check that an expression is stored as one property and one nested expression holding the given properties.
+     */
+    async function expectStoredNested(expressionId: string, rootPropertyId: number, nestedPropertyIds: number[]) {
+      const { rows } = await connection.sql(SQL`
+        SELECT root_p.feature_property_id AS root_property_id, nested_p.feature_property_id AS nested_property_id
+        FROM expression_clause root_ec
+        LEFT JOIN predicate root_p ON root_p.predicate_id = root_ec.predicate_id
+        LEFT JOIN expression_clause nested_ec ON nested_ec.expression_id = root_ec.child_expression_id
+        LEFT JOIN predicate nested_p ON nested_p.predicate_id = nested_ec.predicate_id
+        WHERE root_ec.expression_id = ${expressionId}
+      `);
+      expect(rows).to.have.deep.members([
+        { root_property_id: rootPropertyId, nested_property_id: null },
+        ...nestedPropertyIds.map((id) => ({ root_property_id: null, nested_property_id: id }))
+      ]);
+    }
+
+    it('matches a property nested in both the rule and the request', async () => {
+      const [shared, requestRoot, requestNested, ruleRoot, ruleNested, otherNested] = [
+        await createProperty('string'),
+        await createProperty('string'),
+        await createProperty('string'),
+        await createProperty('string'),
+        await createProperty('string'),
+        await createProperty('string')
+      ];
+      const ticketId = await createRequestTicket(
+        allOf(
+          predicate(requestRoot, 'Equals', 'a'),
+          anyOf(predicate(shared, 'Equals', 'elk'), predicate(requestNested, 'Equals', 'b'))
+        )
+      );
+      const matchingTag = await createTag('NestedShared');
+      const otherTag = await createTag('NestedOther');
+      const matchingRule = await createRule(
+        matchingTag,
+        allOf(
+          predicate(ruleRoot, 'Equals', 'a'),
+          anyOf(predicate(shared, 'Equals', 'deer'), predicate(ruleNested, 'Equals', 'b'))
+        )
+      );
+      const otherRule = await createRule(
+        otherTag,
+        allOf(
+          predicate(ruleRoot, 'Equals', 'a'),
+          anyOf(predicate(otherNested, 'Equals', 'elk'), predicate(ruleNested, 'Equals', 'b'))
+        )
+      );
+      await expectStoredNested(await getRequestExpressionId(ticketId), requestRoot, [shared, requestNested]);
+      await expectStoredNested(await getRuleExpressionId(matchingRule), ruleRoot, [shared, ruleNested]);
+      await expectStoredNested(await getRuleExpressionId(otherRule), ruleRoot, [otherNested, ruleNested]);
+
+      expect(await evaluate(ticketId)).to.eql([matchingTag]);
+    });
+
+    it('matches an ancestor taxon nested in both the rule and the request', async () => {
+      const taxonProperty = await createProperty('taxon');
+      const [requestRoot, requestNested, ruleRoot, ruleNested] = [
+        await createProperty('string'),
+        await createProperty('string'),
+        await createProperty('string'),
+        await createProperty('string')
+      ];
+      const tsnBase = 1_900_000_000 + Math.floor(Math.random() * 90_000_000);
+      const parentTaxonId = await createTaxon(connection, `Parent ${runId}`, null, tsnBase);
+      const childTaxonId = await createTaxon(connection, `Child ${runId}`, null, tsnBase + 1);
+      await createTaxon(connection, `Unrelated ${runId}`, null, tsnBase + 2);
+      await connection.sql(SQL`UPDATE taxon SET parent_taxon_id = ${parentTaxonId} WHERE taxon_id = ${childTaxonId}`);
+
+      const ticketId = await createRequestTicket(
+        allOf(
+          predicate(requestRoot, 'Equals', 'a'),
+          anyOf(predicate(taxonProperty, 'Equals', tsnBase + 1), predicate(requestNested, 'Equals', 'b'))
+        )
+      );
+      const nestedTaxonRule = (tsn: number) =>
+        allOf(
+          predicate(ruleRoot, 'Equals', 'a'),
+          anyOf(predicate(taxonProperty, 'Equals', tsn), predicate(ruleNested, 'Equals', 'b'))
+        );
+      const ancestorTag = await createTag('NestedAncestor');
+      const unrelatedTag = await createTag('NestedUnrelated');
+      const ancestorRule = await createRule(ancestorTag, nestedTaxonRule(tsnBase));
+      const unrelatedRule = await createRule(unrelatedTag, nestedTaxonRule(tsnBase + 2));
+      await expectStoredNested(await getRequestExpressionId(ticketId), requestRoot, [taxonProperty, requestNested]);
+      await expectStoredNested(await getRuleExpressionId(ancestorRule), ruleRoot, [taxonProperty, ruleNested]);
+      await expectStoredNested(await getRuleExpressionId(unrelatedRule), ruleRoot, [taxonProperty, ruleNested]);
+
+      expect(await evaluate(ticketId)).to.eql([ancestorTag]);
+    });
+
+    it('matches a taxon Exists rule to a request with Exists on the same property, not to one naming a taxon', async () => {
+      const taxonProperty = await createProperty('taxon');
+      const tsn = 1_900_000_000 + Math.floor(Math.random() * 90_000_000);
+      await createTaxon(connection, `Named ${runId}`, null, tsn);
+      const existsTicketId = await createRequestTicket(allOf(predicate(taxonProperty, 'Exists')));
+      const namedTicketId = await createRequestTicket(allOf(predicate(taxonProperty, 'Equals', tsn)));
+      const tagId = await createTag('TaxonExists');
+      await createRule(tagId, allOf(predicate(taxonProperty, 'Exists')));
+
+      expect(await evaluate(existsTicketId)).to.eql([tagId]);
+      expect(await evaluate(namedTicketId)).to.eql([]);
     });
   });
 });

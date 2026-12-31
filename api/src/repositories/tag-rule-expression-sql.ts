@@ -6,8 +6,10 @@
  */
 
 import { Knex } from 'knex';
+import { getKnex } from '../database/db';
 import { NormalizedExpressionTree } from '../models/expression-tree-internal';
 import { TicketSubmissionUploadScope } from '../models/tag-rule';
+import { buildExpressionPredicatesQuery } from './expression-reference-sql';
 import { buildSubmissionUploadFeatureIdsSubquery } from './submission-upload-feature-search';
 
 /**
@@ -32,57 +34,60 @@ export function orWhereSubmissionUploadMatchesExpression(
 }
 
 /**
- * Condition that one of the ticket's active data requests has an expression referring to what the rule expression
- * refers to: a non-taxon predicate on the same property, or a taxon predicate on one of the rule's taxa or a
- * descendant of one.
+ * Finds the property of every predicate the given expressions use, and the taxon of those that name one.
  *
- * Both expression trees are walked from their stored roots. Taxon lineage walks up from each request taxon, so the
- * cost follows the depth of the hierarchy rather than the size of the rule taxa's subtrees.
+ * The taxon is read by a subquery, not a join: with 50,000 or more stored predicates, a join here made the planner read
+ * all of `predicate_taxon` for each rule. A predicate has at most one active taxon row (`predicate_taxon_nuk1`).
+ *
+ * @param {Knex.QueryBuilder} expressionIdsQuery Query returning the ids to start from, in an `expression_id` column.
+ * @param {Knex} knex Knex instance used to build the query.
+ * @returns {Knex.QueryBuilder} Query returning feature_property_id and taxon_id rows; taxon_id is null when none is named.
+ */
+function buildPredicateTaxaQuery(expressionIdsQuery: Knex.QueryBuilder, knex: Knex): Knex.QueryBuilder {
+  const taxonIdQuery = knex('predicate_taxon as px')
+    .select('px.taxon_id')
+    .where('px.predicate_id', knex.ref('pr.predicate_id'))
+    .whereNull('px.record_end_date');
+
+  return knex
+    .select('pr.feature_property_id', taxonIdQuery.as('taxon_id'))
+    .from(buildExpressionPredicatesQuery(expressionIdsQuery, knex).as('pr'));
+}
+
+/**
+ * Condition that one of the ticket's active data requests has an expression referring to what the rule expression
+ * refers to: a predicate on the same property where neither names a taxon (a taxon `Exists` names none), or a taxon
+ * predicate on one of the rule's taxa or a descendant of one.
+ *
+ * Both expressions are read by `buildPredicateTaxaQuery`, starting from the rule's expression and from the ticket's
+ * requests; their properties and taxa are compared here. Taxon lineage walks up from each request taxon, so the cost
+ * follows the depth of the hierarchy rather than the size of the rule taxa's subtrees.
  *
  * @param {Knex.QueryBuilder} builder Where-builder of the ticket query (alias `t`).
  * @param {string} expressionId Root expression id of the rule.
  * @returns {void}
  */
 export function orWhereDataRequestReferencesExpression(builder: Knex.QueryBuilder, expressionId: string): void {
+  const knex = getKnex();
+  const ruleExpressionIdsQuery = knex.select(knex.raw('?::uuid AS expression_id', [expressionId]));
+  const requestExpressionIdsQuery = knex('data_request as dr')
+    .select('pe.expression_id')
+    .join('download as d', 'd.download_id', 'dr.download_id')
+    .join('policy_statement as ps', 'ps.policy_id', 'd.policy_id')
+    .join('policy_expression as pe', 'pe.policy_expression_id', 'ps.policy_expression_id')
+    .where('dr.ticket_id', knex.ref('t.ticket_id'))
+    .whereNull('dr.record_end_date')
+    .whereNull('d.record_end_date')
+    .whereNull('ps.record_end_date')
+    .whereNull('pe.record_end_date');
+
   builder.orWhereRaw(
     `EXISTS (
-      WITH RECURSIVE rule_expression(expression_id) AS (
-        SELECT ?::uuid
-        UNION
-        SELECT ec.child_expression_id
-        FROM expression_clause ec
-        JOIN rule_expression re ON re.expression_id = ec.expression_id
-        WHERE ec.child_expression_id IS NOT NULL
-          AND ec.record_end_date IS NULL
-      ),
-      rule_predicate AS (
-        SELECT pr.feature_property_id, px.taxon_id
-        FROM rule_expression re
-        JOIN expression_clause ec ON ec.expression_id = re.expression_id AND ec.record_end_date IS NULL
-        JOIN predicate pr ON pr.predicate_id = ec.predicate_id
-        LEFT JOIN predicate_taxon px ON px.predicate_id = pr.predicate_id AND px.record_end_date IS NULL
-      ),
-      request_expression(expression_id) AS (
-        SELECT pe.expression_id
-        FROM data_request dr
-        JOIN download d ON d.download_id = dr.download_id AND d.record_end_date IS NULL
-        JOIN policy_statement ps ON ps.policy_id = d.policy_id AND ps.record_end_date IS NULL
-        JOIN policy_expression pe ON pe.policy_expression_id = ps.policy_expression_id AND pe.record_end_date IS NULL
-        WHERE dr.ticket_id = t.ticket_id
-          AND dr.record_end_date IS NULL
-        UNION
-        SELECT ec.child_expression_id
-        FROM expression_clause ec
-        JOIN request_expression re ON re.expression_id = ec.expression_id
-        WHERE ec.child_expression_id IS NOT NULL
-          AND ec.record_end_date IS NULL
+      WITH RECURSIVE rule_predicate AS (
+        ?
       ),
       request_predicate AS (
-        SELECT pr.feature_property_id, px.taxon_id
-        FROM request_expression re
-        JOIN expression_clause ec ON ec.expression_id = re.expression_id AND ec.record_end_date IS NULL
-        JOIN predicate pr ON pr.predicate_id = ec.predicate_id
-        LEFT JOIN predicate_taxon px ON px.predicate_id = pr.predicate_id AND px.record_end_date IS NULL
+        ?
       ),
       request_taxon_lineage(taxon_id, parent_taxon_id) AS (
         SELECT tx.taxon_id, tx.parent_taxon_id
@@ -93,6 +98,8 @@ export function orWhereDataRequestReferencesExpression(builder: Knex.QueryBuilde
         FROM taxon tx
         JOIN request_taxon_lineage l ON tx.taxon_id = l.parent_taxon_id
       )
+      -- A condition that names no taxon (including a taxon Exists) is compared by property, one that names a taxon by
+      -- lineage. The two never match each other.
       SELECT 1
       FROM rule_predicate rp
       WHERE (
@@ -106,6 +113,6 @@ export function orWhereDataRequestReferencesExpression(builder: Knex.QueryBuilde
         AND EXISTS (SELECT 1 FROM request_taxon_lineage l WHERE l.taxon_id = rp.taxon_id)
       )
     )`,
-    [expressionId]
+    [buildPredicateTaxaQuery(ruleExpressionIdsQuery, knex), buildPredicateTaxaQuery(requestExpressionIdsQuery, knex)]
   );
 }

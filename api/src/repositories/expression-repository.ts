@@ -1,8 +1,9 @@
 import { getKnex } from '../database/db';
 import { ApiExecuteSQLError, ApiNotFoundError } from '../errors/api-error';
-import { Expression, ResolvedExpressionAnchor } from '../models/expression';
+import { Expression, ExpressionFeatureProperty, ResolvedExpressionAnchor } from '../models/expression';
 import { LogicalOperator } from '../models/logical-operator';
 import { BaseRepository } from './base-repository';
+import { buildExpressionPredicatesQuery } from './expression-reference-sql';
 
 export class ExpressionRepository extends BaseRepository {
   /**
@@ -134,6 +135,33 @@ export class ExpressionRepository extends BaseRepository {
       }
       return row;
     });
+  }
+
+  /**
+   * Fetch the feature properties used by each expression, at any level of nesting.
+   *
+   * A property used several times in one expression is returned once. Ids are not checked: an unknown id returns no
+   * rows, the same as an expression with no active clauses, and an ended expression is still read. A caller that relies
+   * on an expression using no properties must check first that the id exists.
+   *
+   * @param {string[]} expressionIds - Expression identifiers.
+   * @return {Promise<ExpressionFeatureProperty[]>} Feature properties, each with the expression id that was passed in.
+   */
+  async getExpressionFeatureProperties(expressionIds: string[]): Promise<ExpressionFeatureProperty[]> {
+    if (expressionIds.length === 0) {
+      return [];
+    }
+
+    const knex = getKnex();
+    const expressionIdsQuery = knex.select(
+      knex.raw('unnest(?::uuid[]) AS expression_id', [[...new Set(expressionIds)]])
+    );
+    const query = knex
+      .distinct('expression_predicate.expression_id', 'expression_predicate.feature_property_id')
+      .from(buildExpressionPredicatesQuery(expressionIdsQuery, knex).as('expression_predicate'));
+
+    const response = await this.connection.knex(query, ExpressionFeatureProperty);
+    return response.rows;
   }
 
   /**
